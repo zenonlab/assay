@@ -454,7 +454,7 @@ fn report(b: &Bench) {
     if !m.queued_red.is_empty() {
         say(&format!("BACKGROUND REDS: {}", m.queued_red.join(" ")));
         if let Some(v) = b.state.read("full-green") {
-            say(&format!("   last GREEN full suite: {}; the regression is in the commits after it", &v[..v.len().min(7)]));
+            say(&format!("   last GREEN full suite: tree {}; the regression is in the changes after it", &v[..v.len().min(7)]));
         }
     }
     if !m.flaky.is_empty() {
@@ -489,7 +489,10 @@ fn finish(b: &mut Bench, code: i32) -> i32 {
         say(&format!("test time charged: {seconds} s (green tests only; pause {} x that time)", b.s.quota.ratio));
     }
     if let (Some(step), None) = (b.queue_step.clone(), &b.mutation) {
-        let commit = assay_git::head(&b.root).unwrap_or_default();
+        // WARNING: a full suite is the suite of a TREE, never of a commit: the tests play the folder as it is,
+        // so naming the run after HEAD certified a tree nobody tested (seen 2026-12-04: files edited while the
+        // suite of a commit ran). `background` re-measures the tree after each test (C12).
+        let commit = b.tree.clone();
         if !commit.is_empty() && full_due(&b.state, &commit, assay_os::now(), b.s.quota.ratio) {
             if let Some(st) = b.s.steps.iter().find(|s| s.name == step).cloned() {
                 if let Ok(all) = universe(b, &st) {
@@ -501,7 +504,8 @@ fn finish(b: &mut Bench, code: i32) -> i32 {
                     }
                     let _ = save(&b.state, &m);
                     let _ = b.state.write("full-running", &format!("{commit} {}", assay_os::now()));
-                    say(&format!("full suite of commit {} queued in the background (never waited for)", &commit[..7.min(commit.len())]));
+                    let _ = b.state.remove("full-mixed");
+                    say(&format!("full suite of tree {} queued in the background (never waited for)", &commit[..7.min(commit.len())]));
                 }
             }
         }
@@ -743,6 +747,17 @@ fn background(dir: &Path, step: &str) -> i32 {
         let cut = (cut..t.len()).find(|&i| t.is_char_boundary(i)).unwrap_or(t.len());
         let _ = assay_state::write_atomic(&p, &t[cut..]);
     };
+    // The tree a running full suite certifies: any other tree seen at the start or after a test makes the
+    // suite MIXED (C12). Residual, declared: an edit made AND undone within one test is not seen.
+    let full_tree = |b: &Bench| b.state.read("full-running").and_then(|r| r.split_whitespace().next().map(str::to_string));
+    let check_tree = |b: &mut Bench| {
+        if let Some(f) = full_tree(b) {
+            if measure(b).is_err() || plan::full_is_mixed(&f, &b.tree) {
+                let _ = b.state.write("full-mixed", &b.tree);
+            }
+        }
+    };
+    check_tree(&mut b);
     loop {
         let mem = memory(&b.state);
         let Some(t) = mem.queued.first().cloned() else { break };
@@ -778,6 +793,7 @@ fn background(dir: &Path, step: &str) -> i32 {
             let _ = shell(&b, &format!("{after} < \"{}\"", log.display()), st.limit_ms);
         }
         journal(&b, &format!("end of {t}"), &r.output);
+        check_tree(&mut b);
         if played.iter().all(|o| o.verdict == Verdict::Unknown) {
             break;
         }
@@ -789,12 +805,17 @@ fn background(dir: &Path, step: &str) -> i32 {
         let w: Vec<&str> = r.split_whitespace().collect();
         if let (Some(c), Some(Ok(start))) = (w.first(), w.get(1).map(|s| s.parse::<u64>())) {
             let end = assay_os::now();
-            let _ = b.state.write("full", &format!("{c} {end} {}", end.saturating_sub(start)));
-            if b.state.lines("queued-red").is_empty() {
+            let mixed = b.state.exists("full-mixed");
+            let id = if mixed { plan::MIXED } else { c };
+            let _ = b.state.write("full", &format!("{id} {end} {}", end.saturating_sub(start)));
+            if mixed {
+                journal(&b, "full suite NOT certified: the tree changed while it ran (the next one is due after the pause)", "");
+            } else if b.state.lines("queued-red").is_empty() {
                 let _ = b.state.write("full-green", c);
             }
         }
         let _ = b.state.remove("full-running");
+        let _ = b.state.remove("full-mixed");
     }
     let Some(idle) = b.s.idle.clone() else { return GREEN };
     let ended = assay_os::now();

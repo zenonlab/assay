@@ -79,6 +79,15 @@ pub fn full_suite_due(running: bool, last: Option<(&str, u64, u64)>, commit: &st
     }
 }
 
+/// Name of a full suite that saw more than one tree: it certifies none (never equal to a tree id).
+pub const MIXED: &str = "mixed";
+
+/// A full suite certifies the tree it was queued for; seeing any other tree (unreadable included,
+/// empty) makes it mixed.
+pub fn full_is_mixed(full_tree: &str, seen: &str) -> bool {
+    seen.is_empty() || seen != full_tree
+}
+
 /// Formats `{tests}` of a command line: each name through `arg` (`{}` = the name), or `all` when the
 /// selection is everything.
 pub fn command_line(run: &str, names: Option<&[String]>, arg: &str, all: &str) -> String {
@@ -194,6 +203,14 @@ mod tests {
         assert!(!full_suite_due(false, Some(("c1", 100, 60)), "c1", 99_999, 30), "one per commit");
         assert!(!full_suite_due(false, Some(("c0", 100, 60)), "c1", 100 + 30 * 60 - 1, 30));
         assert!(full_suite_due(false, Some(("c0", 100, 60)), "c1", 100 + 30 * 60, 30));
+    }
+
+    #[test]
+    fn a_full_suite_certifies_only_the_tree_it_saw() {
+        assert!(!full_is_mixed("t1", "t1"));
+        assert!(full_is_mixed("t1", "t2"), "a file edited during the suite");
+        assert!(full_is_mixed("t1", ""), "an unreadable tree certifies nothing");
+        assert!(full_suite_due(false, Some((MIXED, 100, 60)), "t1", 100 + 30 * 60, 30), "a mixed suite is redone after the pause");
     }
 
     #[test]

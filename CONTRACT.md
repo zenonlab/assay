@@ -39,7 +39,9 @@ C11 Background queue: one test at a time, one background run (kernel lock), yiel
     takes over, resumes at the next bench; "queue empty" is never said while tests wait; timestamped,
     capped journal.
 C12 Full suite: no manual command; queued in the background on exit when none is running, one per
-    commit, pause `ratio` x its duration; report = background reds + last commit with a green full suite.
+    TREE (never a commit: the tests play the folder; the tree is re-measured after each test, any change =
+    a MIXED suite that certifies nothing), pause `ratio` x its duration; report = background reds + last
+    tree with a green full suite.
 C13 Time budget per step (single source), overrun = ALARM: the bench goes on then ends RED with the order
     to shorten; never raise the budget; a slow step does not set its mark.
 C14 Automatic mutation: the first line ADDED since the last green, outside comments and tests, carrying a

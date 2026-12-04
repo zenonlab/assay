@@ -23,19 +23,45 @@ fn output(mut c: Command, what: &str) -> Result<String, String> {
 
 /// Git tree of the folder as it is now, uncommitted and untracked files (outside .gitignore) included.
 /// `tmp`: a throwaway index file, owned by this call.
+/// WARNING (speed, measured 2026-12-04 on a repository on a Windows drive seen from WSL: 7.6 s ⇒ ~1 s, same tree):
+/// the throwaway index starts as a COPY of the user's index, whose stat cache spares re-reading every
+/// file; never `read-tree HEAD` into an empty index (every file hashed again). The copy KEEPS the
+/// original's mtime: git's racy-file rule (an entry not older than its index is re-read) stays exact.
+/// `core.checkStat=minimal` + `core.trustCtime=false` (git-config, documented for an index written by
+/// another system): a Windows-written cache is trusted on whole-second mtime and size, never on inode or
+/// owner, which differ across the two systems and would make every entry look dirty again.
 pub fn tree(root: &Path, tmp: &Path) -> Result<String, String> {
     let _ = std::fs::remove_file(tmp);
     let with_index = |args: &[&str]| {
         let mut c = git(root);
-        c.env("GIT_INDEX_FILE", tmp).args(args);
+        c.env("GIT_INDEX_FILE", tmp).args(["-c", "core.checkStat=minimal", "-c", "core.trustCtime=false"]).args(args);
         c
     };
-    // A repository without commits has no HEAD: an empty index, `add -A` is enough.
-    let _ = with_index(&["read-tree", "HEAD"]).output();
+    if !seed_index(root, tmp) {
+        // No usable index (a repository without commits has no HEAD either: then the empty index is enough).
+        let _ = with_index(&["read-tree", "HEAD"]).output();
+    }
     output(with_index(&["add", "-A"]), "add (throwaway index)")?;
     let t = output(with_index(&["write-tree"]), "write-tree")?;
     let _ = std::fs::remove_file(tmp);
     Ok(t)
+}
+
+/// Copies the user's index to `tmp` with its mtime (see `tree`); false when there is none to copy.
+fn seed_index(root: &Path, tmp: &Path) -> bool {
+    let mut c = git(root);
+    c.args(["rev-parse", "--git-path", "index"]);
+    let Ok(p) = output(c, "rev-parse --git-path") else { return false };
+    let real = root.join(p);
+    let Ok(when) = std::fs::metadata(&real).and_then(|m| m.modified()) else { return false };
+    if std::fs::copy(&real, tmp).is_err() {
+        return false;
+    }
+    if std::fs::File::options().write(true).open(tmp).and_then(|f| f.set_modified(when)).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(tmp); // a copy without the original's mtime would break the racy rule
+    false
 }
 
 /// Paths changed from `base` to `tree`; `None` if `base` is not a known tree (⇒ rerun everything).
@@ -185,6 +211,44 @@ mod tests {
         assert_eq!(changed(&d, "not-a-tree", &t2), None, "unknown base: rerun everything");
         let status = git(&d).args(["status", "--porcelain"]).output().unwrap().stdout;
         assert_eq!(String::from_utf8_lossy(&status).trim(), "?? a.txt", "the user's index is intact");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The tree from the copied index equals the tree from scratch (`read-tree HEAD` + `add -A`), in every
+    /// state the user's index can be in, the racy one included (same size, same second, after staging).
+    #[test]
+    fn the_seeded_tree_equals_the_tree_from_scratch() {
+        let d = std::env::temp_dir().join(format!("assay-git-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let g = |args: &[&str]| assert!(git(&d).args(args).output().unwrap().status.success(), "git {args:?}");
+        let scratch = || {
+            let ix = d.join(".git").join("scratch-index");
+            let _ = std::fs::remove_file(&ix);
+            let run = |a: &[&str]| git(&d).env("GIT_INDEX_FILE", &ix).args(a).output().unwrap();
+            run(&["read-tree", "HEAD"]);
+            run(&["add", "-A"]);
+            String::from_utf8_lossy(&run(&["write-tree"]).stdout).trim().to_string()
+        };
+        let tmp = d.join(".git").join("assay-index");
+        g(&["init", "-q"]);
+        g(&["config", "user.email", "t@t"]);
+        g(&["config", "user.name", "t"]);
+        for f in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(d.join(f), "1\n").unwrap();
+        }
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "a"]);
+        assert_eq!(tree(&d, &tmp).unwrap(), scratch(), "clean");
+        std::fs::write(d.join("a.txt"), "2\n").unwrap(); // modified, unstaged
+        std::fs::remove_file(d.join("b.txt")).unwrap(); // deleted
+        std::fs::write(d.join("new.txt"), "n\n").unwrap(); // untracked
+        assert_eq!(tree(&d, &tmp).unwrap(), scratch(), "modified, deleted, untracked");
+        g(&["add", "c.txt"]);
+        std::fs::write(d.join("c.txt"), "3\n").unwrap(); // racy: staged then rewritten, same size, same second
+        assert_eq!(tree(&d, &tmp).unwrap(), scratch(), "racy entry re-read");
+        let status = git(&d).args(["status", "--porcelain"]).output().unwrap().stdout;
+        assert!(String::from_utf8_lossy(&status).contains(" M a.txt"), "the user's index is intact");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
