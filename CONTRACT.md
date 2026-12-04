@@ -54,3 +54,6 @@ C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
 `cargo test`) and `.githooks/` (`git config core.hooksPath .githooks`) refuse otherwise.
+The public repository receives `tools/publish.sh` only: the current tree as ONE commit on top of the
+public main, under the publishing identity, tree and message scanned first; the working history stays
+on the machine.
