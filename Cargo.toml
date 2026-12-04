@@ -1,0 +1,18 @@
+# assay: one test bench for every project (CONTRACT.md). A workspace of small crates, one idea each,
+# so a change recompiles only what depends on it.
+# WARNING: ZERO external crates. Cargo.lock lists workspace members only (gate: crates/assay-gates).
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.release]
+incremental = true

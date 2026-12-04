@@ -1,0 +1,114 @@
+//! `assay probe`: the PURE decisions alone, one call each, on the files of a folder, so another
+//! implementation of the same contract (a project's former bench) can be fed the same inputs and
+//! compared to assay, decision by decision (differential tests: the proof of zero regression).
+//! WARNING: no decision is written here: each command only reads files, calls the library, writes back.
+//!   assay probe choose <dir> <budget ms> <first-rank budgets>
+//!       reads `tests` (`name ceiling-ms` per line: the tests that exist), `priority`, `selection`, and the
+//!       memory (`durations`, `queued`, `queued-red`); prints the foreground, writes the new `queued`.
+//!   assay probe record <dir> <code key> <date>        runner output on stdin; updates the memory files.
+//!   assay probe quota <file> <now> <ratio> <full> balance | may | pay [all]
+//!       balance: prints it; may: exit 0, or 4 with `balance minutes`; pay: runner output on stdin,
+//!       charges its greens (`all`: every test played), writes the new reading, prints the seconds.
+
+use std::io::Read;
+
+use assay_queue::{Request, choose};
+use assay_quota::{Reading, Settings, balance, cost, may_run, pay};
+use assay_state::State;
+
+use crate::{memory, plan, save};
+
+const GREEN: i32 = 0;
+const REFUSED: i32 = 2;
+const QUOTA: i32 = 4;
+
+fn number<T: std::str::FromStr>(v: &str, what: &str) -> Result<T, String> {
+    v.parse().map_err(|_| format!("REFUSED: {what} \"{v}\" is not a number"))
+}
+
+fn words(st: &State, name: &str) -> Vec<String> {
+    st.lines(name).iter().flat_map(|l| l.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect()
+}
+
+fn choose_cmd(a: &[String]) -> Result<i32, String> {
+    let [dir, budget, first] = a else { return Err("usage: assay probe choose <dir> <budget ms> <first-rank budgets>".into()) };
+    let st = State::new(dir.as_str()).map_err(|e| e.to_string())?;
+    let tests: Vec<(String, u64)> = st
+        .lines("tests")
+        .iter()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            Some((w.next()?.to_string(), w.next()?.parse().ok()?))
+        })
+        .collect();
+    let mut mem = memory(&st);
+    let (priority, selection) = (words(&st, "priority"), words(&st, "selection"));
+    let exists = |t: &str| tests.iter().any(|(n, _)| n == t);
+    let measured = |t: &str| mem.measured(t);
+    let ceiling = |t: &str| tests.iter().find(|(n, _)| n == t).map(|(_, c)| *c).unwrap_or(0);
+    let (front, back) = choose(&Request {
+        budget_ms: number(budget, "budget")?,
+        first_rank_budgets: number(first, "first-rank budgets")?,
+        priority: &priority,
+        selection: &selection,
+        queued: &mem.queued,
+        queued_red: &mem.queued_red,
+        exists: &exists,
+        measured: &measured,
+        ceiling_ms: &ceiling,
+    });
+    mem.queued = back;
+    save(&st, &mem)?;
+    println!("{}", front.join(" "));
+    Ok(GREEN)
+}
+
+fn record_cmd(a: &[String]) -> Result<i32, String> {
+    let [dir, key, date] = a else { return Err("usage: assay probe record <dir> <code key> <date> < runner-output".into()) };
+    let st = State::new(dir.as_str()).map_err(|e| e.to_string())?;
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
+    let mut mem = memory(&st);
+    mem.record(&plan::outcomes(&input), key, date);
+    save(&st, &mem)?;
+    Ok(GREEN)
+}
+
+fn quota_cmd(a: &[String]) -> Result<i32, String> {
+    let usage = "usage: assay probe quota <file> <now> <ratio> <full> balance | may | pay [all]";
+    let (Some(file), Some(now), Some(ratio), Some(full), Some(what)) = (a.first(), a.get(1), a.get(2), a.get(3), a.get(4)) else { return Err(usage.into()) };
+    let s = Settings { ratio: number(ratio, "ratio")?, full: number(full, "full")? };
+    let now: u64 = number(now, "now")?;
+    let reading = std::fs::read_to_string(file).ok().and_then(|t| Reading::parse(&t));
+    match (what.as_str(), a.get(5)) {
+        ("balance", None) => println!("{}", balance(s, reading, now)),
+        ("may", None) => {
+            if let Err(r) = may_run(s, reading, now) {
+                println!("{} {}", r.balance, r.minutes);
+                return Ok(QUOTA);
+            }
+        }
+        ("pay", all) if all.is_none_or(|w| w == "all") => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let seconds = cost(&plan::outcomes(&input), all.is_some());
+            std::fs::write(file, pay(s, reading, now, seconds).render()).map_err(|e| e.to_string())?;
+            println!("{seconds}");
+        }
+        _ => return Err(usage.into()),
+    }
+    Ok(GREEN)
+}
+
+pub fn probe(args: &[String]) -> i32 {
+    let r = match args.first().map(String::as_str) {
+        Some("choose") => choose_cmd(&args[1..]),
+        Some("record") => record_cmd(&args[1..]),
+        Some("quota") => quota_cmd(&args[1..]),
+        _ => Err("usage: assay probe choose | record | quota (see `assay probe` in probe.rs)".into()),
+    };
+    r.unwrap_or_else(|e| {
+        println!("{e}");
+        REFUSED
+    })
+}

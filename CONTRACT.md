@@ -1,0 +1,56 @@
+# assay: the contract
+
+assay was born from a 1,016-line shell test bench (2026-11-29 to 2026-12-03). This file is the CONTRACT:
+each line is a capability of that original bench which assay MUST keep, carried by a test that would go
+red if it disappeared. A capability dropped is written here with its reason.
+
+## What is COMMON (here) and what stays with the PROJECT
+- Common: everything that DECIDES (what to replay, in which order, when to refuse, what to charge, what
+  to mutate).
+- Project: how to RUN a test (a command declared in `assay.conf`), its words (header tags, mutation
+  operators, neutral paths), and its own hardware (a VM, a coverage map): plugged in as commands, never
+  copied here. Nothing project-specific is written in this repository (gate: `crates/assay-gates`).
+- OS knowledge (detaching a process, the machine-wide lock, time): ONE crate, `assay-os`. Nowhere else.
+
+## Capabilities (C1...)
+C1  "Last green" mark PER STEP = git tree of the folder's state, uncommitted work included (throwaway
+    index: the user's index is never touched), in `.git/assay/<step>`. Red = mark unchanged: everything
+    changed since the last green is replayed next time.
+C2  Code key = the tree WITHOUT the paths declared neutral (bench lists, docs): editing a list or a doc is
+    never a "fix" (neither for flaky detection nor for repair).
+C3  PURE selection per step from the changed paths: by covered paths in test headers (path, directory,
+    pattern `*.css`, the project's "all" word); by the Cargo crate graph (touched crate + its dependents);
+    when in doubt, EVERYTHING; paths without effect (`*.md`) run nothing.
+C4  BOUNDED foreground: the step's budget; rank 0 (new, changed, never measured) up to
+    `first-rank-budgets` budgets, rank 1 background reds, rank 2 this change, rank 3 the queue; equal rank:
+    shortest first, then by name; the first always runs; everything else goes to the background queue, nothing is lost.
+    A queue's test is a test file, or a crate (`select crates`: no header, ceiling = the step's).
+C5  Estimated duration = the LONGEST of the last 3 greens; never measured = the test's declared ceiling.
+C6  Stop at the first red in the foreground.
+C7  Test-time quota: a reservoir refilled by one second every `ratio` seconds, capped at `full`; only
+    green is charged, once; a mutation run charges everything it plays; settings in the project's file,
+    missing or not a whole number => REFUSED (never a default).
+C8  A quota refusal names the NEXT TASK (the first open line of the project's work list), never "wait".
+C9  Repair: empty reservoir BUT background reds AND code key changed since the last red => the reds ALONE
+    replay; unchanged code => refused.
+C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key, date, red message),
+    cleared only by a command that writes the cause.
+C11 Background queue: one test at a time, one background run (kernel lock), yields as soon as a bench
+    takes over, resumes at the next bench; "queue empty" is never said while tests wait; timestamped,
+    capped journal.
+C12 Full suite: no manual command; queued in the background on exit when none is running, one per
+    commit, pause `ratio` x its duration; report = background reds + last commit with a green full suite.
+C13 Time budget per step (single source), overrun = ALARM: the bench goes on then ends RED with the order
+    to shorten; never raise the budget; a slow step does not set its mark.
+C14 Automatic mutation: the first line ADDED since the last green, outside comments and tests, carrying a
+    swappable operator from the project's list (chain swaps refused on binding lines); original kept, put
+    back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
+    full suite on mutated code.
+C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
+C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute.
+C17 The bench reads its whole configuration before acting (refusal before any test runs).
+C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END.
+
+## Publishing
+English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
+`cargo test`) and `.githooks/` (`git config core.hooksPath .githooks`) refuse otherwise.

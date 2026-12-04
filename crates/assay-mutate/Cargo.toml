@@ -1,0 +1,11 @@
+[package]
+name = "assay-mutate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+assay-state = { path = "../assay-state" }

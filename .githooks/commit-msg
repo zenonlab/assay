@@ -1,0 +1,11 @@
+#!/bin/sh
+# A commit message is English: a Latin letter with a diacritic (the witness of another language) is
+# refused. Matched by BYTES (UTF-8 lead bytes 0xC3-0xC5 = Latin-1 Supplement and Latin Extended-A), so
+# the check is identical on every OS and locale; typographic symbols (arrows, dashes) pass.
+set -eu
+accent=$(printf '[\303\304\305]')
+if LC_ALL=C grep -n "$accent" "$1" | LC_ALL=C grep -v '^[0-9]*:#' >&2; then
+  echo "commit-msg REFUSED: the message is not English (lines above)" >&2
+  exit 1
+fi
+exit 0

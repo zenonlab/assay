@@ -1,0 +1,20 @@
+[package]
+name = "assay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "assay"
+path = "src/main.rs"
+doctest = false
+
+[dependencies]
+assay-config = { path = "../assay-config" }
+assay-git = { path = "../assay-git" }
+assay-mutate = { path = "../assay-mutate" }
+assay-os = { path = "../assay-os" }
+assay-queue = { path = "../assay-queue" }
+assay-quota = { path = "../assay-quota" }
+assay-select = { path = "../assay-select" }
+assay-state = { path = "../assay-state" }

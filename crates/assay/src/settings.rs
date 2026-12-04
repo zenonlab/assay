@@ -1,0 +1,206 @@
+//! The project's `assay.conf`, read ONCE and WHOLE before any test runs (C17): a missing or malformed
+//! setting refuses the bench before it touches anything.
+
+use assay_config::{Config, Step};
+use assay_mutate::Rules;
+use assay_quota::Settings as Quota;
+
+/// How a step finds its tests and plays them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// One command over the selection; its exit code is the verdict.
+    Batch,
+    /// One test at a time through the queue (foreground within the budget, the rest in the background),
+    /// verdicts read from the runner's `assay:` lines. Charged to the quota.
+    Queue,
+    /// Run only when the fingerprint printed by `fingerprint` changed (a deployment, a build).
+    Prepare,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Select {
+    /// Test files matching `tests`, chosen by the paths their header covers.
+    Covers,
+    /// Cargo crates (`manifests`), chosen by the crate graph.
+    Crates,
+    /// The project's own selector: changed paths on stdin, names or `all` on stdout.
+    Command(String),
+    Always,
+}
+
+#[derive(Clone, Debug)]
+pub struct StepSettings {
+    pub name: String,
+    pub kind: Kind,
+    pub select: Select,
+    pub tests: Vec<String>,
+    pub manifests: Vec<String>,
+    pub covers_tag: String,
+    pub ceiling_tag: String,
+    pub all_word: String,
+    pub all_if: Vec<String>,
+    pub no_effect: Vec<String>,
+    /// Command line; `{tests}` = the selection, each name formatted by `test-arg` (`{}` = the name).
+    pub run: String,
+    pub test_arg: String,
+    /// What `{tests}` becomes when everything is selected.
+    pub all_args: String,
+    pub budget_ms: u64,
+    /// Typed exceptions: `name ms`; the run elects one by printing `assay-budget <name>`.
+    pub exceptions: Vec<(String, u64)>,
+    pub limit_ms: u64,
+    pub ceiling_ms: u64,
+    /// A word whose preceding number counts tests run (`passed;`): zero counted = red (no false green).
+    pub count_word: Option<String>,
+    pub fingerprint: Option<String>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub after_budget_ms: u64,
+    pub unknown_code: Option<i32>,
+    /// Steps that must run in the same bench for this one to run (e.g. a queue needs its deployment).
+    pub only_with: Vec<String>,
+    /// Batch step that also judges a mutation (`mutation judge`): its red `red-word` = mutation seen.
+    pub judges_mutation: bool,
+    pub red_word: Option<String>,
+    /// Queue step: foreground time kept for the step's own preparation, out of its budget.
+    pub reserve_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub shell: Vec<String>,
+    pub quota: Quota,
+    pub first_rank_budgets: u64,
+    pub neutral: Vec<String>,
+    pub work_list: String,
+    pub work_item: String,
+    pub refusal_skips: Vec<String>,
+    pub order_skips: Vec<String>,
+    pub on_exit: Option<String>,
+    pub detach: Vec<String>,
+    pub idle_seconds: u64,
+    pub idle: Option<String>,
+    pub mutate: Rules,
+    pub mutate_paths: Vec<String>,
+    pub mutate_first: Option<String>,
+    pub mutate_history: u64,
+    pub blind_note: String,
+    pub steps: Vec<StepSettings>,
+}
+
+fn opt(s: &Step, name: &str) -> Option<String> {
+    s.text(name).ok().map(str::to_string)
+}
+
+fn pairs(words: &[String], name: &str) -> Result<Vec<(String, String)>, String> {
+    if words.len() % 2 != 0 {
+        return Err(format!("REFUSED: assay.conf `{name}` takes pairs (from to)"));
+    }
+    Ok(words.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect())
+}
+
+fn step(s: &Step) -> Result<StepSettings, String> {
+    let kind = match s.text("kind")? {
+        "batch" => Kind::Batch,
+        "queue" => Kind::Queue,
+        "prepare" => Kind::Prepare,
+        k => return Err(format!("REFUSED: step {}: kind \"{k}\" is not batch, queue or prepare", s.name)),
+    };
+    let select = match (&kind, s.text("select")) {
+        (Kind::Prepare, _) => Select::Always,
+        (_, Ok("covers")) => Select::Covers,
+        (_, Ok("crates")) => Select::Crates,
+        (_, Ok("always")) => Select::Always,
+        (_, Ok(c)) if c.starts_with("command ") => Select::Command(c["command ".len()..].trim().to_string()),
+        (_, Ok(c)) => return Err(format!("REFUSED: step {}: select \"{c}\" is not covers, crates, always or command <line>", s.name)),
+        (_, Err(e)) => return Err(e),
+    };
+    let needs = |k: &str| s.text(k).map(str::to_string);
+    // A crate queue has no test file, hence no header: its tags are only asked of file tests.
+    let covers = matches!(select, Select::Covers) || (kind == Kind::Queue && !matches!(select, Select::Crates));
+    let exceptions = pairs(&s.words("exceptions"), "exceptions")?
+        .into_iter()
+        .map(|(n, v)| v.parse().map(|ms| (n.clone(), ms)).map_err(|_| format!("REFUSED: step {}: exception {n} is not a whole number", s.name)))
+        .collect::<Result<_, _>>()?;
+    Ok(StepSettings {
+        name: s.name.clone(),
+        select: select.clone(),
+        tests: s.words("tests"),
+        manifests: s.words("manifests"),
+        covers_tag: if covers { needs("covers-tag")? } else { String::new() },
+        ceiling_tag: if kind == Kind::Queue && covers { needs("ceiling-tag")? } else { String::new() },
+        all_word: if covers { needs("all-word")? } else { String::new() },
+        all_if: s.words("all-if"),
+        no_effect: s.words("no-effect"),
+        run: needs("run")?,
+        test_arg: opt(s, "test-arg").unwrap_or_else(|| "{}".into()),
+        all_args: opt(s, "all-args").unwrap_or_default(),
+        budget_ms: s.number("budget")?,
+        exceptions,
+        limit_ms: s.number("limit")?,
+        ceiling_ms: if kind == Kind::Queue { s.number("ceiling")? } else { 0 },
+        count_word: opt(s, "count-word"),
+        fingerprint: if kind == Kind::Prepare { Some(needs("fingerprint")?) } else { None },
+        before: opt(s, "before"),
+        after: opt(s, "after"),
+        after_budget_ms: if s.has("after") { s.number("after-budget")? } else { 0 },
+        unknown_code: if s.has("unknown-code") { Some(s.number("unknown-code")? as i32) } else { None },
+        only_with: s.words("only-with"),
+        judges_mutation: s.text("mutation") == Ok("judge"),
+        red_word: opt(s, "red-word"),
+        reserve_ms: if kind == Kind::Queue { s.number("reserve")? } else { 0 },
+        kind,
+    })
+}
+
+pub fn read(c: &Config) -> Result<Settings, String> {
+    let steps = c.steps.iter().map(step).collect::<Result<Vec<_>, _>>()?;
+    if steps.is_empty() {
+        return Err("REFUSED: assay.conf declares no step".into());
+    }
+    for s in &steps {
+        if let Some(u) = s.only_with.iter().find(|u| !steps.iter().any(|t| &t.name == *u)) {
+            return Err(format!("REFUSED: step {}: only-with names unknown step {u}", s.name));
+        }
+    }
+    let shell = c.words("shell");
+    if shell.is_empty() {
+        return Err("REFUSED: setting \"shell\" missing from assay.conf (project)".into());
+    }
+    let ratio = c.number("ratio")?;
+    if ratio == 0 {
+        return Err("REFUSED: ratio 0 would mean an endless quota".into());
+    }
+    let detach = c.words("detach");
+    if detach.is_empty() {
+        return Err("REFUSED: setting \"detach\" missing from assay.conf (`native`, or a command prefix)".into());
+    }
+    let has_queue = steps.iter().any(|s| s.kind == Kind::Queue);
+    Ok(Settings {
+        shell,
+        quota: Quota { ratio, full: c.number("full")? as i64 },
+        first_rank_budgets: if has_queue { c.number("first-rank-budgets")? } else { 0 },
+        neutral: c.words("neutral"),
+        work_list: c.text("work-list")?.to_string(),
+        work_item: c.text("work-item")?.to_string(),
+        refusal_skips: c.words("refusal-skips"),
+        order_skips: c.words("order-skips"),
+        on_exit: c.text("on-exit").ok().map(str::to_string),
+        detach,
+        idle_seconds: if c.text("idle").is_ok() { c.number("idle-seconds")? } else { 0 },
+        idle: c.text("idle").ok().map(str::to_string),
+        mutate: Rules {
+            swaps: pairs(&c.words("mutate-swaps"), "mutate-swaps")?,
+            skip_lines: c.words("mutate-skip-lines"),
+            chain_swaps: c.words("mutate-chain-swaps"),
+            binding_words: c.words("mutate-binding-words"),
+            test_files: c.words("mutate-test-files"),
+            test_marker: c.text("mutate-test-marker").ok().map(str::to_string),
+        },
+        mutate_paths: c.words("mutate-paths"),
+        mutate_first: c.text("mutate-first").ok().map(str::to_string),
+        mutate_history: if c.words("mutate-swaps").is_empty() { 0 } else { c.number("mutate-history")? },
+        blind_note: c.text("blind-note").map(str::to_string).unwrap_or_default(),
+        steps,
+    })
+}

@@ -1,0 +1,168 @@
+//! Pure decisions of the bench, kept apart from the I/O so each one is tested alone.
+
+use assay_state::{Outcome, Verdict};
+
+/// Runner protocol: `assay: <test> green|red|unknown <millis>` per test played, and
+/// `assay-red: <test> <message>` for the first red line of a test (C16).
+pub fn outcomes(output: &str) -> Vec<Outcome> {
+    let mut out: Vec<Outcome> = Vec::new();
+    for l in output.lines().map(|l| l.trim_end_matches('\r')) {
+        if let Some(rest) = l.strip_prefix("assay: ") {
+            let w: Vec<&str> = rest.split_whitespace().collect();
+            let verdict = match w.get(1) {
+                Some(&"green") => Verdict::Green,
+                Some(&"red") => Verdict::Red,
+                Some(&"unknown") => Verdict::Unknown,
+                _ => continue,
+            };
+            let Some(millis) = w.get(2).and_then(|m| m.parse().ok()) else { continue };
+            out.push(Outcome { test: w[0].to_string(), verdict, millis, message: String::new() });
+        }
+    }
+    for l in output.lines().map(|l| l.trim_end_matches('\r')) {
+        if let Some((test, message)) = l.strip_prefix("assay-red: ").and_then(|r| r.split_once(' ')) {
+            if let Some(o) = out.iter_mut().find(|o| o.test == test && o.message.is_empty()) {
+                o.message = message.trim().to_string();
+            }
+        }
+    }
+    out
+}
+
+/// The budget a run elected among the step's typed exceptions (`assay-budget <name>`), or the plain
+/// budget. An undeclared name is a REFUSAL: an exception is a closed list, never free text.
+pub fn budget(output: &str, plain: u64, exceptions: &[(String, u64)]) -> Result<(String, u64), String> {
+    match output.lines().rev().find_map(|l| l.trim_end_matches('\r').strip_prefix("assay-budget ")) {
+        None => Ok(("budget".into(), plain)),
+        Some(n) => exceptions
+            .iter()
+            .find(|(e, _)| e == n.trim())
+            .map(|(e, ms)| (e.clone(), *ms))
+            .ok_or_else(|| format!("REFUSED: the run elected budget \"{}\", which assay.conf does not declare", n.trim())),
+    }
+}
+
+/// Steps whose marks a run asked to reset (`assay-reset <step>`): their state is no longer what they set.
+pub fn resets(output: &str) -> Vec<String> {
+    output.lines().filter_map(|l| l.trim_end_matches('\r').strip_prefix("assay-reset ")).map(|s| s.trim().to_string()).collect()
+}
+
+/// Sum of the numbers right before `word` (`3 passed;` ⇒ 3): how many tests a batch really ran.
+pub fn counted(output: &str, word: &str) -> u64 {
+    output
+        .lines()
+        .flat_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (1..w.len()).filter(|&i| w[i] == word).filter_map(|i| w[i - 1].parse::<u64>().ok()).collect::<Vec<_>>()
+        })
+        .sum()
+}
+
+/// First work item (`<item> text`) whose text starts with none of `skips` (C8).
+pub fn next_task(list: &str, item: &str, skips: &[String]) -> Option<String> {
+    let prefix = format!("{item} ");
+    list.lines()
+        .filter_map(|l| l.trim_end_matches('\r').strip_prefix(&prefix))
+        .find(|t| !skips.iter().any(|s| t.starts_with(s.as_str())))
+        .map(str::to_string)
+}
+
+/// FULL SUITE (C12): due when none is running, this commit has not had one, and `ratio` times the last
+/// suite's duration has passed since it ended. `last` = `commit end duration`.
+pub fn full_suite_due(running: bool, last: Option<(&str, u64, u64)>, commit: &str, now: u64, ratio: u64) -> bool {
+    if running {
+        return false;
+    }
+    match last {
+        None => true,
+        Some((c, end, dur)) => c != commit && now >= end + ratio * dur,
+    }
+}
+
+/// Formats `{tests}` of a command line: each name through `arg` (`{}` = the name), or `all` when the
+/// selection is everything.
+pub fn command_line(run: &str, names: Option<&[String]>, arg: &str, all: &str) -> String {
+    let tests = match names {
+        None => all.to_string(),
+        Some(n) => n.iter().map(|t| arg.replace("{}", t)).collect::<Vec<_>>().join(" "),
+    };
+    run.replace("{tests}", &tests)
+}
+
+/// Lines kept to SAY why a step went red: the red word, panics, errors. None of them (a runner killed
+/// by its own budget, a crash without a word) ⇒ the last 5 lines: a red is never shown empty.
+pub fn red_lines(output: &str, word: Option<&str>) -> String {
+    let marked: Vec<&str> = output
+        .lines()
+        .filter(|l| word.is_some_and(|w| l.contains(w)) || l.contains("panicked") || l.starts_with("error") || l.starts_with("RED"))
+        .take(20)
+        .collect();
+    if !marked.is_empty() {
+        return marked.join("\n");
+    }
+    let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(5)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_red_is_never_shown_empty() {
+        assert_eq!(red_lines("ok\ntest x ... FAILED\nmore", Some("FAILED")), "test x ... FAILED");
+        // Seen 2026-12-04: the runner stopped by its own budget printed no red word, the bench said nothing.
+        let killed = "a\nb\nc\nd\ne\nOVER BUDGET: cargo test ran past 40 s\n\n";
+        assert_eq!(red_lines(killed, Some("FAILED")), "b\nc\nd\ne\nOVER BUDGET: cargo test ran past 40 s");
+    }
+
+    #[test]
+    fn the_runner_protocol_is_read() {
+        let o = outcomes("noise\nassay: 17-a green 8200\nassay: 18-b red 900\nRED stuff\nassay-red: 18-b window missing\nassay: 19-c unknown 0\nassay: bad\n");
+        assert_eq!(o.len(), 3);
+        assert_eq!((o[0].test.as_str(), o[0].verdict, o[0].millis), ("17-a", Verdict::Green, 8200));
+        assert_eq!((o[1].verdict, o[1].message.as_str()), (Verdict::Red, "window missing"));
+        assert_eq!(o[2].verdict, Verdict::Unknown);
+    }
+
+    #[test]
+    fn a_typed_exception_is_elected_or_refused() {
+        let e = vec![("deps".to_string(), 30_000)];
+        assert_eq!(budget("x\n", 20_000, &e), Ok(("budget".into(), 20_000)));
+        assert_eq!(budget("assay-budget deps\n", 20_000, &e), Ok(("deps".into(), 30_000)));
+        assert!(budget("assay-budget free\n", 20_000, &e).unwrap_err().contains("does not declare"));
+        assert_eq!(resets("assay-reset program\nassay-reset package\n"), vec!["program", "package"]);
+    }
+
+    #[test]
+    fn tests_run_are_counted() {
+        let o = "test result: ok. 3 passed; 0 failed\ntest result: ok. 4 passed; 1 failed\n";
+        assert_eq!(counted(o, "passed;"), 7);
+        assert_eq!(counted("nothing", "passed;"), 0);
+    }
+
+    #[test]
+    fn the_next_task_skips_the_declared_kinds() {
+        let l = "# header\n- (bench) needs the VM\n- (owner) waits\n- write the doc\n";
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(next_task(l, "-", &s(&["(bench)", "(owner)"])), Some("write the doc".into()));
+        assert_eq!(next_task(l, "-", &s(&["(owner)"])), Some("(bench) needs the VM".into()));
+        assert_eq!(next_task("", "-", &[]), None);
+    }
+
+    #[test]
+    fn the_full_suite_waits_ratio_times_its_duration() {
+        assert!(full_suite_due(false, None, "c1", 0, 30));
+        assert!(!full_suite_due(true, None, "c1", 0, 30));
+        assert!(!full_suite_due(false, Some(("c1", 100, 60)), "c1", 99_999, 30), "one per commit");
+        assert!(!full_suite_due(false, Some(("c0", 100, 60)), "c1", 100 + 30 * 60 - 1, 30));
+        assert!(full_suite_due(false, Some(("c0", 100, 60)), "c1", 100 + 30 * 60, 30));
+    }
+
+    #[test]
+    fn command_lines_are_built() {
+        let n = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(command_line("cargo test {tests}", Some(&n), "-p {}", ""), "cargo test -p a -p b");
+        assert_eq!(command_line("cargo test {tests}", None, "-p {}", "--workspace"), "cargo test --workspace");
+    }
+}

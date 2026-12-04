@@ -1,0 +1,19 @@
+#!/bin/sh
+# Nothing is committed unless the repository is provably free of personal data.
+# Two judges: the shared personal-data scanner (names, emails, machine IPs in tracked files) and this
+# repository's own gates (English, no machine path, no private word, zero external crate).
+# Settings (environment), REQUIRED, never guessed:
+#   PERSONAL_DATA_GUARD_TERMS_FILE  the maintainer's private list, kept OUTSIDE the repository
+#   PERSONAL_DATA_GUARD_SCANNER     path of the scanner's bin/scan.js
+# Enable once per clone: git config core.hooksPath .githooks
+set -eu
+die() { echo "pre-commit REFUSED: $*" >&2; exit 1; }
+[ -n "${PERSONAL_DATA_GUARD_TERMS_FILE:-}" ] && [ -r "$PERSONAL_DATA_GUARD_TERMS_FILE" ] || die "PERSONAL_DATA_GUARD_TERMS_FILE unset or unreadable: nothing is committed without the private list"
+[ -n "${PERSONAL_DATA_GUARD_SCANNER:-}" ] && [ -f "$PERSONAL_DATA_GUARD_SCANNER" ] || die "PERSONAL_DATA_GUARD_SCANNER does not name the scanner (bin/scan.js)"
+node "$PERSONAL_DATA_GUARD_SCANNER" <&- || die "personal data found, or the scan could not measure (read above)"
+# A machine that builds on a RAM disk sets ASSAY_TARGET: the gates then build there, never on its SSD.
+if [ -n "${ASSAY_TARGET:-}" ]; then
+  powershell -NoProfile -File tools/compile-in-ram.ps1 test -q -p assay-gates <&- >&2 || die "the repository gates are red (read above)"
+else
+  cargo test -q -p assay-gates <&- >&2 || die "the repository gates are red (read above)"
+fi
