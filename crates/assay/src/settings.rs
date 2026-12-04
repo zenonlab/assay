@@ -84,6 +84,8 @@ pub struct Settings {
     pub mutate_paths: Vec<String>,
     pub mutate_first: Option<String>,
     pub mutate_history: u64,
+    /// Paths whose commits make the history window (`mutate-history-paths`, default `mutate-paths`).
+    pub mutate_history_paths: Vec<String>,
     pub blind_note: String,
     pub steps: Vec<StepSettings>,
 }
@@ -116,6 +118,11 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         (_, Err(e)) => return Err(e),
     };
     let needs = |k: &str| s.text(k).map(str::to_string);
+    // A tag or a word: ONE word, quotes allowed (`'# covers:'`: a `#` outside quotes opens a comment).
+    let word = |k: &str| match s.words(k).as_slice() {
+        [w] => Ok(w.clone()),
+        _ => Err(format!("REFUSED: step {}: `{k}` takes one word (quote it if it holds a space or a #)", s.name)),
+    };
     // A crate queue has no test file, hence no header: its tags are only asked of file tests.
     let covers = matches!(select, Select::Covers) || (kind == Kind::Queue && !matches!(select, Select::Crates));
     let exceptions = pairs(&s.words("exceptions"), "exceptions")?
@@ -127,9 +134,10 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         select: select.clone(),
         tests: s.words("tests"),
         manifests: s.words("manifests"),
-        covers_tag: if covers { needs("covers-tag")? } else { String::new() },
-        ceiling_tag: if kind == Kind::Queue && covers { needs("ceiling-tag")? } else { String::new() },
-        all_word: if covers { needs("all-word")? } else { String::new() },
+        covers_tag: if covers { word("covers-tag")? } else { String::new() },
+        ceiling_tag: if kind == Kind::Queue && covers { word("ceiling-tag")? } else { String::new() },
+        // The project's "everything" word: in test headers (covers) AND in a selector's answer (command).
+        all_word: if covers || matches!(select, Select::Command(_)) { word("all-word")? } else { String::new() },
         all_if: s.words("all-if"),
         no_effect: s.words("no-effect"),
         run: needs("run")?,
@@ -192,12 +200,14 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         mutate: Rules {
             swaps: pairs(&c.words("mutate-swaps"), "mutate-swaps")?,
             skip_lines: c.words("mutate-skip-lines"),
+            skip_containing: c.words("mutate-skip-containing"),
             chain_swaps: c.words("mutate-chain-swaps"),
             binding_words: c.words("mutate-binding-words"),
             test_files: c.words("mutate-test-files"),
-            test_marker: c.text("mutate-test-marker").ok().map(str::to_string),
+            test_marker: c.words("mutate-test-marker").into_iter().next(),
         },
         mutate_paths: c.words("mutate-paths"),
+        mutate_history_paths: match c.words("mutate-history-paths") { w if w.is_empty() => c.words("mutate-paths"), w => w },
         mutate_first: c.text("mutate-first").ok().map(str::to_string),
         mutate_history: if c.words("mutate-swaps").is_empty() { 0 } else { c.number("mutate-history")? },
         blind_note: c.text("blind-note").map(str::to_string).unwrap_or_default(),

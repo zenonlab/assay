@@ -19,6 +19,8 @@ pub struct Rules {
     pub swaps: Vec<(String, String)>,
     /// A line starting with one of these (after indentation) is never mutated (comments, attributes).
     pub skip_lines: Vec<String>,
+    /// A line holding one of these ANYWHERE is never mutated (e.g. `#[test]` after other text).
+    pub skip_containing: Vec<String>,
     /// A swap among these is refused on a line holding one of `binding_words` or starting with one of
     /// them (e.g. `&& ||` in a Rust `if let` chain, where `||` does not compile).
     pub chain_swaps: Vec<String>,
@@ -62,7 +64,7 @@ impl Rules {
     /// The swap to apply on this line, or none.
     pub fn swap(&self, t: &str) -> Option<(String, String)> {
         let s = t.trim_start();
-        if self.skip_lines.iter().any(|p| s.starts_with(p.as_str())) {
+        if self.skip_lines.iter().any(|p| s.starts_with(p.as_str())) || self.skip_containing.iter().any(|p| t.contains(p.as_str())) {
             return None;
         }
         self.swaps
@@ -82,9 +84,12 @@ impl Rules {
     pub fn choose(&self, added: &[(String, usize, String)], in_tests: &dyn Fn(&str, usize) -> bool, rank: &dyn Fn(&str) -> u8, matches: &dyn Fn(&str, &str) -> bool) -> Option<Mutation> {
         let mut c: Vec<(u8, Mutation)> = added
             .iter()
-            .filter(|(f, l, _)| !self.test_files.iter().any(|p| matches(p, f)) && !in_tests(f, *l))
+            // Cheap tests first: the swap and the file pattern; `in_tests` reads the file (git) last.
             .filter_map(|(f, l, t)| {
                 let (from, to) = self.swap(t)?;
+                if self.test_files.iter().any(|p| matches(p, f)) || in_tests(f, *l) {
+                    return None;
+                }
                 Some((rank(f), Mutation { file: f.clone(), line: *l, from, to }))
             })
             .collect();
@@ -155,6 +160,7 @@ mod tests {
         Rules {
             swaps: pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
             skip_lines: v(&["//", "#["]),
+            skip_containing: v(&["#[test]"]),
             chain_swaps: v(&["&&", "||"]),
             binding_words: v(&["let"]),
             test_files: v(&["*/tests/*", "*/tests.rs"]),
@@ -175,6 +181,7 @@ mod tests {
         assert_eq!(r.swap("    if a || b {"), s("||", "&&"));
         assert_eq!(r.swap("    // a == b"), None);
         assert_eq!(r.swap("    #[cfg(test)]"), None);
+        assert_eq!(r.swap("    fn t() {} #[test] fn u() { a == b }"), None, "a marker anywhere on the line: never mutated");
         assert_eq!(r.swap("        && b"), None, "condition continuation: never && <=> ||");
         assert_eq!(r.swap("    if let Some(x) = y && x > 0 {"), None, "if let: || does not compile");
         assert_eq!(mutate("if a <= b {", "<=", ">"), Some("if a > b {".to_string()));

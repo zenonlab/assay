@@ -11,6 +11,8 @@
 //!       charges its greens (`all`: every test played), writes the new reading, prints the seconds.
 //!   assay probe full <dir> <commit> <now> <ratio>
 //!       reads `full-running` and `full`; prints `due` or `not-due` (the bench's own reader, `full_due`).
+//!   assay probe mutate <base tree> <tree> [first]      (run in the project: its assay.conf)
+//!       prints `file line from to`, the mutation the lines added from base to tree offer, or nothing.
 
 use std::io::Read;
 
@@ -110,13 +112,31 @@ fn full_cmd(a: &[String]) -> Result<i32, String> {
     Ok(GREEN)
 }
 
+fn mutate_cmd(a: &[String]) -> Result<i32, String> {
+    let usage = "usage: assay probe mutate <base tree> <tree> [first]   (in the project, its assay.conf)";
+    let (Some(base), Some(tree)) = (a.first(), a.get(1)) else { return Err(usage.into()) };
+    let only_first = match a.get(2).map(String::as_str) {
+        None => false,
+        Some("first") => true,
+        Some(_) => return Err(usage.into()),
+    };
+    let (root, state, s) = crate::load(&std::env::current_dir().map_err(|e| e.to_string())?)?;
+    let b = crate::Bench { root, state, s, tree: tree.clone(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
+    let first = crate::first_ranked(&b)?;
+    if let Some(m) = crate::mutation_on(&b, &first, base, only_first) {
+        println!("{} {} {} {}", m.file, m.line, m.from, m.to);
+    }
+    Ok(GREEN)
+}
+
 pub fn probe(args: &[String]) -> i32 {
     let r = match args.first().map(String::as_str) {
+        Some("mutate") => mutate_cmd(&args[1..]),
         Some("full") => full_cmd(&args[1..]),
         Some("choose") => choose_cmd(&args[1..]),
         Some("record") => record_cmd(&args[1..]),
         Some("quota") => quota_cmd(&args[1..]),
-        _ => Err("usage: assay probe choose | record | quota | full (see `assay probe` in probe.rs)".into()),
+        _ => Err("usage: assay probe choose | record | quota | full | mutate (see `assay probe` in probe.rs)".into()),
     };
     r.unwrap_or_else(|e| {
         println!("{e}");

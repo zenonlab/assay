@@ -115,10 +115,11 @@ pub fn code_key(entries: &[(String, String)], neutral: &dyn Fn(&str) -> bool) ->
     format!("{h:016x}")
 }
 
-/// Lines ADDED from `base` to `tree` in these paths: `(file, line number, text)`.
+/// Lines ADDED from `base` to `tree` in these paths: `(file, line number, text)`. Renames ARE followed
+/// (`--find-renames`, stated: never the reader's `diff.renames`): moved code is not new code to break.
 pub fn added(root: &Path, base: &str, tree: &str, paths: &[String]) -> Result<Vec<(String, usize, String)>, String> {
     let mut c = git(root);
-    c.args(["diff", "-U0", "--no-renames", base, tree, "--"]).args(paths);
+    c.args(["diff", "-U0", "--find-renames", base, tree, "--"]).args(paths);
     Ok(parse_added(&output(c, "diff -U0")?))
 }
 

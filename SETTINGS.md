@@ -1,0 +1,73 @@
+# assay.conf
+
+The one file that differs between projects, at the repository root. Read WHOLE before anything runs: a
+missing or malformed setting is a named refusal, never a default.
+
+```text
+# comment (also at the end of a line, outside quotes)
+<name> <value...>            a project setting
+step <name>                  opens a step; its settings follow until the next `step`
+```
+
+A list is split on whitespace; quote a word to keep a space or a `#` in it (`'#[test]'`). Every command
+runs through `shell`, in the repository root, with `ASSAY_TREE` (the tree under test), `ASSAY_STATE` (the
+state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a selector, `ASSAY_BASE`.
+
+## Project
+| Setting | Value |
+|---|---|
+| `shell` | Command prefix that runs a command line (`sh -c`). Required. |
+| `ratio` | Quota: the reservoir of test seconds refills by one second every `ratio` real seconds. Above 0. |
+| `full` | Seconds the reservoir holds when full (`ratio 30, full 1`: one minute of green tests buys a 30-minute pause). |
+| `neutral` | Path patterns that never change the code key (docs, lists): editing them is never a fix. |
+| `work-list` | The project's task list; the bench ends with the next task. |
+| `work-item` | The prefix of a task line (`-`). |
+| `refusal-skips` | Task prefixes skipped when the quota refuses (tasks that need a bench). |
+| `order-skips` | Task prefixes never given as the next order (decisions that wait for a human). |
+| `on-exit` | Command run on every exit of the bench. Optional. |
+| `detach` | How the background queue leaves: `native`, or a command prefix (`systemd-run ...`). |
+| `idle`, `idle-seconds` | Command run when the background queue has been empty that long (stop a VM). Optional. |
+| `first-rank-budgets` | Queue: how many budgets a never-measured or changed test may take in the foreground. |
+| `blind-note` | Task written to `work-list` when a mutation goes unseen; `{mutation}` and `{tests}` filled. |
+
+## Automatic mutation (`assay run --mutate auto`)
+| Setting | Value |
+|---|---|
+| `mutate-swaps` | Pairs `from to`, tried in order: a word matches whole words, a symbol matches between spaces. |
+| `mutate-skip-lines` | A line starting with one of these (after indentation) is never mutated. |
+| `mutate-skip-containing` | A line holding one of these anywhere is never mutated. |
+| `mutate-chain-swaps`, `mutate-binding-words` | A swap among the chain operators is refused on a line starting with one of them or holding a binding word (`if let` chains). |
+| `mutate-test-files` | Path patterns of test files, never mutated. |
+| `mutate-test-marker` | A line after one holding this marker is test code, never mutated. |
+| `mutate-paths` | Path patterns that may be mutated (also the git pathspec of the diff). |
+| `mutate-first` | Command printing the patterns of first-ranked files (cheapest to rebuild). Optional. |
+| `mutate-history` | How many commits back a mutation may be looked for when nothing changed since the last green. |
+| `mutate-history-paths` | Paths whose commits make that window (default: `mutate-paths`). |
+
+## Steps
+| Setting | Value |
+|---|---|
+| `kind` | `batch` (one command, exit code = verdict), `queue` (one test at a time, foreground within the budget, the rest in the background, charged to the quota) or `prepare` (runs when its fingerprint changes). |
+| `select` | `covers` (test headers), `crates` (Cargo graph), `always`, or `command <line>`: changed paths on stdin, test names or `all-word` on stdout. |
+| `tests` | Path patterns of the step's test files. |
+| `manifests` | `select crates`: patterns of the Cargo manifests. |
+| `covers-tag`, `ceiling-tag` | Header prefixes of a test file: the paths it covers, its ceiling in seconds. |
+| `all-word` | The word meaning "everything", in a header or a selector's answer. |
+| `all-if`, `no-effect` | Paths that select everything; paths that select nothing. |
+| `run` | Command line; `{tests}` = the selection, each name formatted by `test-arg` (`{}` = the name). |
+| `test-arg`, `all-args` | Format of one selected test; what `{tests}` becomes when everything is selected. |
+| `budget` | Milliseconds; a slower run is an alarm: the bench goes on and ends red. |
+| `exceptions` | Typed budgets `name ms`; a run elects one by printing `assay-budget <name>`. |
+| `limit` | Milliseconds after which the command is stopped. |
+| `ceiling` | Queue: the ceiling of a test without one in its header. |
+| `reserve` | Queue: foreground time kept for the step's own preparation, out of its budget. |
+| `count-word` | The word after the number of tests run (`passed;`): zero counted is red. |
+| `fingerprint` | Prepare: command printing what the target holds; a change runs the step. A run may print `assay-reset <step>`. |
+| `before`, `after`, `after-budget` | Queue: command before playing; command reading the played output on stdin, and its budget. |
+| `unknown-code` | Exit code meaning "target unreachable": unknown, never green. |
+| `only-with` | Steps that must run in the same bench for this one to run. |
+| `mutation` | `judge`: this batch step also judges a mutation; `red-word` in its output = seen. |
+| `red-word` | The word of a red line, recalled before the verdict. |
+
+A queue's runner prints `assay: <test> green|red|unknown <ms>` per test played, and `assay-red: <test> <message>`
+for the first red line of a test (recalled before the verdict, kept with a flaky test).

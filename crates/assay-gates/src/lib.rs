@@ -81,6 +81,30 @@ pub fn external_crates(lock: &str) -> Vec<String> {
         .collect()
 }
 
+/// The assay.conf keys a source reads: the literal of every `text(`, `words(`, `number(`, `has(`,
+/// `needs(`, `word(` call and of `opt(s, "...")`.
+pub fn setting_keys(source: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for call in ["text(\"", "words(\"", "number(\"", "has(\"", "needs(\"", "word(\"", "opt(s, \""] {
+        for (i, _) in source.match_indices(call) {
+            let rest = &source[i + call.len()..];
+            if let Some(end) = rest.find('"') {
+                let k = &rest[..end];
+                if !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '-') && !keys.iter().any(|x| x == k) {
+                    keys.push(k.to_string());
+                }
+            }
+        }
+    }
+    keys.sort();
+    keys
+}
+
+/// The keys a reference never names as `` `key` ``.
+pub fn undocumented(keys: &[String], doc: &str) -> Vec<String> {
+    keys.iter().filter(|k| !doc.contains(&format!("`{k}`"))).cloned().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +170,17 @@ mod tests {
             hits.extend(private_words(&p, &terms).into_iter().map(|_| format!("{p}: a private word in the path")));
         }
         report("PRIVATE WORD in a tracked file (the term itself is never printed)", hits);
+    }
+
+    #[test]
+    fn every_setting_is_documented() {
+        assert_eq!(setting_keys("a.text(\"ratio\") s.words(\"x-y\") opt(s, \"red-word\") Ok(\"batch\")"), ["ratio", "red-word", "x-y"]);
+        assert_eq!(undocumented(&["ratio".into(), "full".into()], "| `ratio` | x |"), ["full"]);
+        let src = std::fs::read_to_string(root().join("crates/assay/src/settings.rs")).expect("settings.rs");
+        let keys = setting_keys(&src);
+        assert!(keys.len() >= 40, "anti-vacuity: only {} keys read from settings.rs", keys.len());
+        let doc = std::fs::read_to_string(root().join("SETTINGS.md")).expect("SETTINGS.md");
+        report("SETTING read by settings.rs but missing from SETTINGS.md", undocumented(&keys, &doc));
     }
 
     #[test]

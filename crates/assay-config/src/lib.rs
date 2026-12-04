@@ -80,8 +80,28 @@ fn number(m: &BTreeMap<String, String>, at: &str, name: &str) -> Result<u64, Str
     v.parse().map_err(|_| format!("REFUSED: setting \"{name}\" is not a whole number in assay.conf ({at}): \"{v}\""))
 }
 
+/// A list: words split on whitespace OUTSIDE quotes, quotes removed (`'#[test]'` = one word `#[test]`,
+/// the only way to write a `#` that is not a comment).
 fn words(m: &BTreeMap<String, String>, name: &str) -> Vec<String> {
-    m.get(name).map(|v| v.split_whitespace().map(str::to_string).collect()).unwrap_or_default()
+    let Some(v) = m.get(name) else { return Vec::new() };
+    let (mut out, mut cur, mut quote, mut open) = (Vec::new(), String::new(), None, false);
+    for ch in v.chars() {
+        match (quote, ch) {
+            (None, '\'' | '"') => (quote, open) = (Some(ch), true),
+            (Some(q), _) if ch == q => quote = None,
+            (None, c) if c.is_whitespace() => {
+                if open || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                open = false;
+            }
+            (_, c) => cur.push(c),
+        }
+    }
+    if open || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 impl Config {
@@ -130,6 +150,12 @@ mod tests {
         assert_eq!(s.number("budget"), Ok(10000));
         assert_eq!(s.text("run"), Ok("sh -c 'echo # not a comment' {test}"));
         assert_eq!(c.step("unit").unwrap().number("budget"), Ok(60000));
+    }
+
+    #[test]
+    fn a_list_word_may_be_quoted_to_carry_a_hash() {
+        let c = parse("marks // '#[test]' \"#[cfg(test)]\" '' # a comment\n").unwrap();
+        assert_eq!(c.words("marks"), ["//", "#[test]", "#[cfg(test)]", ""]);
     }
 
     #[test]

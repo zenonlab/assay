@@ -14,7 +14,8 @@ differs between projects lives in ONE file at the project's root, `assay.conf`.
 - Automatic mutation: one added line is mutated; a test must go red.
 - Budgets: a slow step is an alarm, not a wall.
 
-Zero external crates. Linux, macOS and Windows. Capabilities and their tests: [CONTRACT.md](CONTRACT.md).
+Zero external crates. Linux, macOS and Windows. Every setting: [SETTINGS.md](SETTINGS.md). Capabilities and
+their tests: [CONTRACT.md](CONTRACT.md).
 
 ## Contributing
 `git config core.hooksPath .githooks` once per clone: commits are refused unless the personal-data

@@ -41,6 +41,8 @@ struct Bench {
     played: Vec<Outcome>,
     mutation: Option<String>,
     queue_step: Option<String>,
+    /// The steps of this bench (`ASSAY_STEPS`, space-separated): a command can tell which others run with it.
+    steps: String,
 }
 
 fn say(t: &str) {
@@ -48,7 +50,16 @@ fn say(t: &str) {
 }
 
 fn shell(b: &Bench, line: &str, limit_ms: u64) -> Result<assay_os::Ran, String> {
-    let env = vec![("ASSAY_TREE".to_string(), b.tree.clone()), ("ASSAY_STATE".to_string(), b.state.path("").display().to_string())];
+    shell_with(b, line, limit_ms, vec![])
+}
+
+/// Every project command sees the bench's tree, state folder and steps; a selector also sees its base.
+fn shell_with(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String)>) -> Result<assay_os::Ran, String> {
+    env.extend([
+        ("ASSAY_TREE".to_string(), b.tree.clone()),
+        ("ASSAY_STATE".to_string(), b.state.path("").display().to_string()),
+        ("ASSAY_STEPS".to_string(), b.steps.clone()),
+    ]);
     assay_os::run(&b.s.shell, line, &b.root, &env, Duration::from_millis(limit_ms))
 }
 
@@ -96,10 +107,10 @@ fn date() -> String {
     assay_os::now().to_string()
 }
 
-/// Paths changed since the step's last green; `None` = everything (no mark, unknown mark).
-fn changed(b: &Bench, step: &str) -> Option<Vec<String>> {
-    let base = b.state.read(step)?;
-    assay_git::changed(&b.root, &base, &b.tree)
+/// Paths changed from `base` (a step's last green, or the tree before a mutation); `None` = everything
+/// (no mark, unknown mark).
+fn changed(b: &Bench, base: Option<&str>) -> Option<Vec<String>> {
+    assay_git::changed(&b.root, base?, &b.tree)
 }
 
 /// The test files of a step, with their header.
@@ -141,8 +152,10 @@ fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
 }
 
 /// Selection of a step from these changed paths (`None` = everything changed).
-fn select(b: &Bench, st: &StepSettings, paths: Option<Vec<String>>) -> Result<Choice, String> {
-    let Some(paths) = paths else { return Ok(Choice::All) };
+/// The tests a step replays for the changes from `base`; a selector command reads the changed paths on
+/// its input and the base in `ASSAY_BASE`.
+fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, String> {
+    let Some(paths) = changed(b, base) else { return Ok(Choice::All) };
     match &st.select {
         Select::Always => Ok(Choice::All),
         Select::Covers => Ok(assay_select::by_coverage(&paths, &covered(b, st)?.into_iter().map(|c| c.0).collect::<Vec<_>>(), &st.all_if, &st.no_effect, &st.all_word)),
@@ -150,12 +163,13 @@ fn select(b: &Bench, st: &StepSettings, paths: Option<Vec<String>>) -> Result<Ch
         Select::Command(line) => {
             let input = b.state.path("changed.tmp");
             std::fs::write(&input, paths.join("\n")).map_err(|e| e.to_string())?;
-            let r = shell(b, &format!("{line} < \"{}\"", input.display()), st.limit_ms)?;
+            let env = vec![("ASSAY_BASE".to_string(), base.unwrap_or_default().to_string())];
+            let r = shell_with(b, &format!("{line} < \"{}\"", input.display()), st.limit_ms, env)?;
             if r.code != Some(0) {
                 return Err(format!("REFUSED: selector of step {} failed:\n{}", st.name, r.output));
             }
             let names: Vec<String> = r.output.split_whitespace().map(str::to_string).collect();
-            Ok(if names.iter().any(|n| n == "all") { Choice::All } else { Choice::These(names) })
+            Ok(if names.iter().any(|n| *n == st.all_word) { Choice::All } else { Choice::These(names) })
         }
     }
 }
@@ -172,8 +186,8 @@ fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> bool {
 
 use plan::red_lines;
 
-fn batch(b: &mut Bench, st: &StepSettings, base: Option<Vec<String>>) -> Result<Option<i32>, String> {
-    let choice = select(b, st, base)?;
+fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Option<i32>, String> {
+    let choice = select(b, st, base.as_deref())?;
     let names = match &choice {
         Choice::These(n) if n.is_empty() => {
             say("nothing to replay");
@@ -236,6 +250,11 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     let start = Instant::now();
     let r = shell(b, &st.run, st.limit_ms)?;
     let ms = start.elapsed().as_millis() as u64;
+    if r.code.is_some() && r.code == st.unknown_code {
+        say(&red_lines(&r.output, None));
+        say(&format!("UNKNOWN: {} could not reach its target (code {:?}); nothing played", st.name, r.code));
+        return Ok(Some(UNKNOWN));
+    }
     if r.code != Some(0) {
         say(&r.output.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
         say(&format!("BENCH RED: {} (code {:?})", st.name, r.code));
@@ -263,18 +282,18 @@ enum Front {
 fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<i32>, String> {
     let tests = universe(b, st)?;
     let exists = |t: &str| tests.iter().any(|(c, _)| c.name == t);
-    let base = changed(b, &st.name);
+    let mark = b.state.read(&st.name);
+    let base = changed(b, mark.as_deref());
     let selection: Vec<String> = match front_kind {
         Front::Named(t) if !exists(t) => return Err(format!("REFUSED: unknown test {t}")),
         Front::Named(t) => vec![t.clone()],
         Front::Auto(base_tree) => {
-            let paths = assay_git::changed(&b.root, base_tree, &b.tree);
-            match select(b, st, paths)? {
+            match select(b, st, Some(base_tree))? {
                 Choice::These(n) if !n.is_empty() => n,
                 _ => return Err("REFUSED: the mutation selects all or nothing: name a test (--mutate <test>)".into()),
             }
         }
-        _ => match select(b, st, base.clone())? {
+        _ => match select(b, st, mark.as_deref())? {
             Choice::All => tests.iter().map(|(c, _)| c.name.clone()).collect(),
             Choice::These(n) => n,
         },
@@ -442,7 +461,6 @@ fn report(b: &Bench) {
     }
 }
 
-/// Every exit path of `run` (C14, C7, C12, C11).
 /// Is a full suite due, from the state files: `full-running` (an EMPTY file = none running, like the
 /// original's `-s`) and `full` (`<commit> <end> <duration>` of the last one). One reader for the bench
 /// and for `assay probe full`, so the differential test judges the code the bench runs.
@@ -455,6 +473,7 @@ pub(crate) fn full_due(st: &assay_state::State, commit: &str, now: u64, ratio: u
     plan::full_suite_due(st.read("full-running").is_some(), last, commit, now, ratio)
 }
 
+/// Every exit path of `run` (C14, C7, C12, C11).
 fn finish(b: &mut Bench, code: i32) -> i32 {
     let _ = b.state.remove("front");
     if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
@@ -546,7 +565,7 @@ fn run(dir: &Path, args: &[String]) -> i32 {
         say(&format!("REFUSED: unknown step {unknown}"));
         return REFUSED;
     }
-    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None };
+    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
     if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
         say(&m);
     }
@@ -564,6 +583,7 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
     measure(b)?;
     let names: Vec<&str> = chosen.iter().map(|s| s.name.as_str()).collect();
     let chosen: Vec<&StepSettings> = chosen.iter().filter(|s| s.only_with.iter().all(|w| names.contains(&w.as_str()))).collect();
+    b.steps = chosen.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" ");
     let charged = chosen.iter().any(|s| s.kind == Kind::Queue);
     let mut front = Front::Normal;
     if charged {
@@ -608,13 +628,24 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
         None => {}
     }
     report(b);
+    // A queue with nothing to play (no selection, nothing queued, no background red) needs no preparation:
+    // deployments are skipped, the queue says "nothing to replay" and sets its mark (never a deployment for nothing).
+    let idle = match (&front, chosen.iter().find(|s| s.kind == Kind::Queue)) {
+        (Front::Normal, Some(q)) => {
+            let m = memory(&b.state);
+            m.queued.is_empty() && m.queued_red.is_empty() && matches!(select(b, q, b.state.read(&q.name).as_deref())?, Choice::These(ref n) if n.is_empty())
+        }
+        _ => false,
+    };
     for st in chosen {
+        if idle && st.kind == Kind::Prepare {
+            continue;
+        }
         say(&format!("\n== {}", st.name));
         let result = match (&st.kind, &front) {
-            (Kind::Batch, Front::Normal | Front::Repair) => batch(b, st, changed(b, &st.name))?,
+            (Kind::Batch, Front::Normal | Front::Repair) => batch(b, st, b.state.read(&st.name))?,
             (Kind::Batch, Front::Auto(before)) if st.judges_mutation => {
-                let paths = assay_git::changed(&b.root, before, &b.tree);
-                batch(b, st, paths)?
+                batch(b, st, Some(before.clone()))?
             }
             (Kind::Batch, _) => None,
             (Kind::Prepare, _) => prepare(b, st)?,
@@ -645,24 +676,39 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
 
 /// The mutation: a line added since the queue step's last green; otherwise the most recent change of
 /// the mutable paths that offers one (`mutate-history` commits), first-ranked files over the window first.
-fn choose_mutation(b: &Bench, step: &str) -> Result<Option<(String, assay_mutate::Mutation)>, String> {
-    let first: Vec<String> = match &b.s.mutate_first {
+/// The patterns of the first-ranked files (`mutate-first`, the project's command), or none.
+fn first_ranked(b: &Bench) -> Result<Vec<String>, String> {
+    Ok(match &b.s.mutate_first {
         Some(cmd) => shell(b, cmd, 60_000)?.output.split_whitespace().map(str::to_string).collect(),
         None => vec![],
-    };
+    })
+}
+
+/// The mutation offered by the lines added from `base` to the bench's tree (`only_first`: first-ranked
+/// files only). One function for the bench and for `assay probe mutate`.
+fn mutation_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Option<assay_mutate::Mutation> {
     let rank = |f: &str| if first.iter().any(|p| assay_select::matches(p, f)) { 0 } else { 1 };
-    let in_tests = |f: &str, l: usize| assay_git::show(&b.root, &b.tree, f).map(|t| b.s.mutate.after_test_marker(&t, l)).unwrap_or(true);
-    let try_base = |base: &str, only_first: bool| -> Option<assay_mutate::Mutation> {
-        let added = assay_git::added(&b.root, base, &b.tree, &b.s.mutate_paths).ok()?;
-        let added: Vec<_> = added.into_iter().filter(|(f, _, _)| b.s.mutate_paths.iter().any(|p| assay_select::matches(p, f)) && (!only_first || rank(f) == 0)).collect();
-        b.s.mutate.choose(&added, &in_tests, &rank, &assay_select::matches)
+    // One `git show` per FILE, never per line (a big diff = hundreds of added lines).
+    let texts = std::cell::RefCell::new(std::collections::HashMap::<String, Option<String>>::new());
+    let in_tests = |f: &str, l: usize| {
+        let mut t = texts.borrow_mut();
+        let text = t.entry(f.to_string()).or_insert_with(|| assay_git::show(&b.root, &b.tree, f).ok());
+        text.as_deref().map(|t| b.s.mutate.after_test_marker(t, l)).unwrap_or(true)
     };
+    let added = assay_git::added(&b.root, base, &b.tree, &b.s.mutate_paths).ok()?;
+    let added: Vec<_> = added.into_iter().filter(|(f, _, _)| b.s.mutate_paths.iter().any(|p| assay_select::matches(p, f)) && (!only_first || rank(f) == 0)).collect();
+    b.s.mutate.choose(&added, &in_tests, &rank, &assay_select::matches)
+}
+
+fn choose_mutation(b: &Bench, step: &str) -> Result<Option<(String, assay_mutate::Mutation)>, String> {
+    let first = first_ranked(b)?;
+    let try_base = |base: &str, only_first: bool| mutation_on(b, &first, base, only_first);
     if let Some(base) = b.state.read(step) {
         if let Some(m) = try_base(&base, false) {
             return Ok(Some((base, m)));
         }
     }
-    let history = assay_git::commits_touching(&b.root, b.s.mutate_history, &b.s.mutate_paths);
+    let history = assay_git::commits_touching(&b.root, b.s.mutate_history, &b.s.mutate_history_paths);
     for only_first in [true, false] {
         for c in &history {
             if let Some(base) = assay_git::tree_of(&b.root, &format!("{c}^")) {
@@ -685,7 +731,7 @@ fn background(dir: &Path, step: &str) -> i32 {
     };
     let Some(st) = s.steps.iter().find(|x| x.name == step).cloned() else { return REFUSED };
     let Ok(Some(lock)) = assay_os::try_lock(&state.path("background.lock")) else { return GREEN };
-    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None };
+    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
     if measure(&mut b).is_err() {
         return REFUSED;
     }
@@ -805,7 +851,7 @@ fn start(dir: &Path, args: &[String]) -> i32 {
     let log = state.path("bench.log");
     let mut a = vec!["body".to_string(), log.display().to_string()];
     a.extend(args.iter().cloned());
-    let b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None };
+    let b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
     let me = match exe() {
         Ok(m) => m,
         Err(e) => {

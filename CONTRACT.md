@@ -45,11 +45,16 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
 C14 Automatic mutation: the first line ADDED since the last green, outside comments and tests, carrying a
     swappable operator from the project's list (chain swaps refused on binding lines); original kept, put
     back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
-    full suite on mutated code.
+    full suite on mutated code. Nothing added since then: the most recent change of the window
+    (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed.
 C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
 C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute.
 C17 The bench reads its whole configuration before acting (refusal before any test runs).
 C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END.
+C19 A queue with nothing to play runs no preparation (no deployment for nothing); a preparation whose
+    target is unreachable (`unknown-code`) = unknown, never green.
+C20 Every decision has an `assay probe` (choose, record, quota, full, mutate): a project's former bench is
+    fed the same inputs and compared decision by decision (differential proof of zero regression).
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
