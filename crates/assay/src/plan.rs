@@ -114,6 +114,13 @@ pub fn detached_args(verb: &str, root: &str, rest: &[String]) -> Vec<String> {
     a
 }
 
+/// Input of a selector command: one changed path per line, EVERY line ended by `\n`. WARNING: never
+/// `join("\n")`: a shell `while read` drops a last line without its newline, so ONE changed file selected
+/// nothing (seen 2026-12-04: a static check edited, "nothing to replay", the bench GREEN on code never run).
+pub fn selector_input(paths: &[String]) -> String {
+    paths.iter().map(|p| format!("{p}\n")).collect()
+}
+
 /// The command line a detach prefix runs: every word quoted (a root may hold a space).
 pub fn detached_line(prefix: &[String], me: &str, args: &[String]) -> String {
     format!("{} \"{me}\" {}", prefix.join(" "), args.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" "))
@@ -129,6 +136,13 @@ mod tests {
         assert_eq!(a, ["body", "/my repo", "/my repo/.git/assay/bench.log", "--steps", "x"]);
         let l = detached_line(&["systemd-run".into(), "--quiet".into()], "/bin/assay", &detached_args("background", "/my repo", &["vm".into()]));
         assert_eq!(l, "systemd-run --quiet \"/bin/assay\" \"background\" \"/my repo\" \"vm\"");
+    }
+
+    #[test]
+    fn every_changed_path_reaches_a_line_reader() {
+        assert_eq!(selector_input(&["tests/a.sh".into()]), "tests/a.sh\n", "one path: its line is ended");
+        assert_eq!(selector_input(&["a".into(), "b".into()]), "a\nb\n");
+        assert_eq!(selector_input(&[]), "");
     }
 
     #[test]

@@ -163,7 +163,7 @@ fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, St
         Select::Crates => Ok(assay_select::by_crates(&paths, &crates(b, st)?, &st.no_effect)),
         Select::Command(line) => {
             let input = b.state.path("changed.tmp");
-            std::fs::write(&input, paths.join("\n")).map_err(|e| e.to_string())?;
+            std::fs::write(&input, plan::selector_input(&paths)).map_err(|e| e.to_string())?;
             let env = vec![("ASSAY_BASE".to_string(), base.unwrap_or_default().to_string())];
             let r = shell_with(b, &format!("{line} < \"{}\"", input.display()), st.limit_ms, env)?;
             if r.code != Some(0) {
