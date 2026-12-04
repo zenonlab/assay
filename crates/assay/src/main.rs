@@ -443,6 +443,18 @@ fn report(b: &Bench) {
 }
 
 /// Every exit path of `run` (C14, C7, C12, C11).
+/// Is a full suite due, from the state files: `full-running` (an EMPTY file = none running, like the
+/// original's `-s`) and `full` (`<commit> <end> <duration>` of the last one). One reader for the bench
+/// and for `assay probe full`, so the differential test judges the code the bench runs.
+pub(crate) fn full_due(st: &assay_state::State, commit: &str, now: u64, ratio: u64) -> bool {
+    let last = st.read("full");
+    let last = last.as_deref().and_then(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        Some((w.first().copied()?, w.get(1)?.parse().ok()?, w.get(2)?.parse().ok()?))
+    });
+    plan::full_suite_due(st.read("full-running").is_some(), last, commit, now, ratio)
+}
+
 fn finish(b: &mut Bench, code: i32) -> i32 {
     let _ = b.state.remove("front");
     if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
@@ -458,12 +470,7 @@ fn finish(b: &mut Bench, code: i32) -> i32 {
     }
     if let (Some(step), None) = (b.queue_step.clone(), &b.mutation) {
         let commit = assay_git::head(&b.root).unwrap_or_default();
-        let last = b.state.read("full");
-        let last = last.as_deref().and_then(|l| {
-            let w: Vec<&str> = l.split_whitespace().collect();
-            Some((w.first().copied()?, w.get(1)?.parse().ok()?, w.get(2)?.parse().ok()?))
-        });
-        if !commit.is_empty() && plan::full_suite_due(b.state.exists("full-running"), last, &commit, assay_os::now(), b.s.quota.ratio) {
+        if !commit.is_empty() && full_due(&b.state, &commit, assay_os::now(), b.s.quota.ratio) {
             if let Some(st) = b.s.steps.iter().find(|s| s.name == step).cloned() {
                 if let Ok(all) = universe(b, &st) {
                     let mut m = memory(&b.state);

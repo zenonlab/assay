@@ -9,6 +9,8 @@
 //!   assay probe quota <file> <now> <ratio> <full> balance | may | pay [all]
 //!       balance: prints it; may: exit 0, or 4 with `balance minutes`; pay: runner output on stdin,
 //!       charges its greens (`all`: every test played), writes the new reading, prints the seconds.
+//!   assay probe full <dir> <commit> <now> <ratio>
+//!       reads `full-running` and `full`; prints `due` or `not-due` (the bench's own reader, `full_due`).
 
 use std::io::Read;
 
@@ -100,12 +102,21 @@ fn quota_cmd(a: &[String]) -> Result<i32, String> {
     Ok(GREEN)
 }
 
+fn full_cmd(a: &[String]) -> Result<i32, String> {
+    let [dir, commit, now, ratio] = a else { return Err("usage: assay probe full <dir> <commit> <now> <ratio>".into()) };
+    let st = State::new(dir.as_str()).map_err(|e| e.to_string())?;
+    let due = crate::full_due(&st, commit, number(now, "now")?, number(ratio, "ratio")?);
+    println!("{}", if due { "due" } else { "not-due" });
+    Ok(GREEN)
+}
+
 pub fn probe(args: &[String]) -> i32 {
     let r = match args.first().map(String::as_str) {
+        Some("full") => full_cmd(&args[1..]),
         Some("choose") => choose_cmd(&args[1..]),
         Some("record") => record_cmd(&args[1..]),
         Some("quota") => quota_cmd(&args[1..]),
-        _ => Err("usage: assay probe choose | record | quota (see `assay probe` in probe.rs)".into()),
+        _ => Err("usage: assay probe choose | record | quota | full (see `assay probe` in probe.rs)".into()),
     };
     r.unwrap_or_else(|e| {
         println!("{e}");
