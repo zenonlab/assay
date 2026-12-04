@@ -138,8 +138,20 @@ mod tests {
         if cfg!(windows) { vec!["cmd".into(), "/C".into()] } else { vec!["sh".into(), "-c".into()] }
     }
 
+    /// WARNING: the tests that START a process and the lock test NEVER run at the same time. A `flock`
+    /// belongs to the open file description; a child forked by a neighbour test holds a copy of it until
+    /// its `exec`, so a lock just dropped is still held for that instant (macOS CI, 2026-12-04: the lock
+    /// test red once, green before and after on the same code). Not a bench defect: a bench holds its
+    /// lock while it starts commands, and a refused second bench is the intended answer.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn a_run_reports_code_output_and_time() {
+        let _s = serial();
         let d = std::env::temp_dir();
         let r = run(&sh(), "echo hello && exit 3", &d, &[("ASSAY_X".into(), "1".into())], Duration::from_secs(20)).unwrap();
         assert_eq!(r.code, Some(3));
@@ -149,6 +161,7 @@ mod tests {
 
     #[test]
     fn the_limit_stops_the_tree() {
+        let _s = serial();
         let d = std::env::temp_dir();
         let line = if cfg!(windows) { "ping -n 30 127.0.0.1 > NUL" } else { "sleep 30" };
         let r = run(&sh(), line, &d, &[], Duration::from_millis(300)).unwrap();
@@ -158,7 +171,8 @@ mod tests {
 
     #[test]
     fn the_lock_is_exclusive_and_released_on_drop() {
-        let p = std::env::temp_dir().join(format!("assay-lock-{}", std::process::id()));
+        let _s = serial();
+        let p =std::env::temp_dir().join(format!("assay-lock-{}", std::process::id()));
         let a = try_lock(&p).unwrap();
         assert!(a.is_some());
         assert!(try_lock(&p).unwrap().is_none(), "second holder refused");
