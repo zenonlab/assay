@@ -104,9 +104,32 @@ pub fn red_lines(output: &str, word: Option<&str>) -> String {
     lines[lines.len().saturating_sub(5)..].join("\n")
 }
 
+/// Arguments of EVERY detached run (`body`, `background`): the verb, then the repository root, then the
+/// rest. WARNING: the root is PASSED, never taken from the working directory: a detach prefix
+/// (`systemd-run`) starts the process in `/` (seen 2026-12-04: the bench ended `not a git repository`, and
+/// the background queue never ran). A new detached verb goes through here, never its own vector.
+pub fn detached_args(verb: &str, root: &str, rest: &[String]) -> Vec<String> {
+    let mut a = vec![verb.to_string(), root.to_string()];
+    a.extend(rest.iter().cloned());
+    a
+}
+
+/// The command line a detach prefix runs: every word quoted (a root may hold a space).
+pub fn detached_line(prefix: &[String], me: &str, args: &[String]) -> String {
+    format!("{} \"{me}\" {}", prefix.join(" "), args.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_detached_run_carries_its_root() {
+        let a = detached_args("body", "/my repo", &["/my repo/.git/assay/bench.log".into(), "--steps".into(), "x".into()]);
+        assert_eq!(a, ["body", "/my repo", "/my repo/.git/assay/bench.log", "--steps", "x"]);
+        let l = detached_line(&["systemd-run".into(), "--quiet".into()], "/bin/assay", &detached_args("background", "/my repo", &["vm".into()]));
+        assert_eq!(l, "systemd-run --quiet \"/bin/assay\" \"background\" \"/my repo\" \"vm\"");
+    }
 
     #[test]
     fn a_red_is_never_shown_empty() {

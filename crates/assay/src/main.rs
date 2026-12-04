@@ -3,7 +3,8 @@
 //!                                                     3 unknown, 4 quota refusal: C15)
 //!   assay start [run options]                         the bench detached, log in the state directory
 //!   assay status                                      verdict, reds, ORDER and END of the detached bench
-//!   assay background <step>                           plays the background queue (started by `run`)
+//!   assay background <root> <step>                    plays the background queue (started by `run`;
+//!                                                     the root is passed: `plan::detached_args`)
 //!   assay flaky-fixed <test> "<cause>"               clears a flaky test with its written cause (C10)
 //!   assay check                                       reads assay.conf whole, runs nothing
 //! WARNING: the configuration is read WHOLE before anything runs (C17); every exit path goes through
@@ -524,12 +525,11 @@ fn exe() -> Result<PathBuf, String> {
 
 fn background_start(b: &Bench, step: &str) -> Result<(), String> {
     let me = exe()?;
-    let args = vec!["background".to_string(), step.to_string()];
+    let args = plan::detached_args("background", &b.root.display().to_string(), &[step.to_string()]);
     if b.s.detach.first().map(String::as_str) == Some("native") {
         assay_os::detach(&me, &args, &b.root, &b.state.path("background.log"))?;
     } else {
-        let line = format!("{} \"{}\" {}", b.s.detach.join(" "), me.display(), args.join(" "));
-        shell(b, &line, 60_000)?;
+        shell(b, &plan::detached_line(&b.s.detach, &me.display().to_string(), &args), 60_000)?;
     }
     Ok(())
 }
@@ -849,9 +849,10 @@ fn start(dir: &Path, args: &[String]) -> i32 {
         }
     };
     let log = state.path("bench.log");
-    let mut a = vec!["body".to_string(), log.display().to_string()];
-    a.extend(args.iter().cloned());
-    let b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
+    let mut rest = vec![log.display().to_string()];
+    rest.extend(args.iter().cloned());
+    let a = plan::detached_args("body", &root.display().to_string(), &rest);
+    let b =Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
     let me = match exe() {
         Ok(m) => m,
         Err(e) => {
@@ -862,7 +863,7 @@ fn start(dir: &Path, args: &[String]) -> i32 {
     let r = if b.s.detach.first().map(String::as_str) == Some("native") {
         assay_os::detach(&me, &a, &b.root, &b.state.path("body.log")).map(|_| ())
     } else {
-        shell(&b, &format!("{} \"{}\" {}", b.s.detach.join(" "), me.display(), a.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" ")), 60_000).map(|_| ())
+        shell(&b, &plan::detached_line(&b.s.detach, &me.display().to_string(), &a), 60_000).map(|_| ())
     };
     match r {
         Ok(()) => {
@@ -919,9 +920,9 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("run") => run(&dir, &args[1..]),
         Some("start") => start(&dir, &args[1..]),
-        Some("body") if args.len() >= 2 => body(&dir, &args[1], &args[2..]),
+        Some("body") if args.len() >= 3 => body(Path::new(&args[1]), &args[2], &args[3..]),
         Some("status") => status(&dir),
-        Some("background") if args.len() == 2 => background(&dir, &args[1]),
+        Some("background") if args.len() == 3 => background(Path::new(&args[1]), &args[2]),
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
         Some("probe") => probe::probe(&args[1..]),
         Some("check") => match load(&dir) {
