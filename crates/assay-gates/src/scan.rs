@@ -65,6 +65,14 @@ pub fn parse_exceptions(text: &str) -> Result<Vec<Exception>, String> {
 /// Every finding of the gates on `files` (path, text), then every dead exception.
 /// `terms` = private words (never printed), `identity` = this machine's account names (never printed).
 pub fn judge(files: &[(String, String)], terms: &[String], identity: &[String], ex: &[Exception]) -> Vec<String> {
+    judge_only(files, terms, identity, ex, &GATES)
+}
+
+/// `judge` restricted to the `selected` gates: findings of the others are not reported, and an exception
+/// of a gate not selected is neither used nor dead (another run judges it).
+pub fn judge_only(files: &[(String, String)], terms: &[String], identity: &[String], ex: &[Exception], selected: &[&str]) -> Vec<String> {
+    let ex: Vec<Exception> = ex.iter().filter(|e| selected.contains(&e.gate.as_str())).cloned().collect();
+    let ex = &ex[..];
     let mut used = vec![false; ex.len()];
     let mut out = Vec::new();
     for (path, text) in files {
@@ -81,7 +89,7 @@ pub fn judge(files: &[(String, String)], terms: &[String], identity: &[String], 
             hits.push(("private-word", vec![0]));
         }
         for (gate, lines) in hits {
-            if lines.is_empty() {
+            if lines.is_empty() || !selected.contains(&gate) {
                 continue;
             }
             if let Some(i) = ex.iter().position(|e| e.covers(gate, path)) {
@@ -135,6 +143,26 @@ pub fn tracked(dir: &Path) -> Result<(String, Vec<(String, String)>), String> {
 /// The whole command: (exit code, report lines). Settings come from the environment, never guessed:
 /// `PERSONAL_DATA_GUARD_TERMS_FILE` (private list, absent = generic mode, said), account and home.
 pub fn run(dir: &Path, env: &dyn Fn(&str) -> Option<String>) -> (i32, Vec<String>) {
+    run_only(dir, env, &GATES)
+}
+
+/// Parses `--only a,b`: every name must be a gate (an unknown name is refused BY NAME, never ignored).
+pub fn parse_only(list: &str) -> Result<Vec<&'static str>, String> {
+    let mut out = Vec::new();
+    for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+        match GATES.iter().find(|g| **g == name) {
+            Some(g) => out.push(*g),
+            None => return Err(format!("unknown gate `{name}` (one of: {})", GATES.join(", "))),
+        }
+    }
+    if out.is_empty() {
+        return Err("--only names no gate".into());
+    }
+    Ok(out)
+}
+
+/// `run` restricted to the `selected` gates (`assay gates --only email,private-word`).
+pub fn run_only(dir: &Path, env: &dyn Fn(&str) -> Option<String>, selected: &[&str]) -> (i32, Vec<String>) {
     let (root, files) = match tracked(dir) {
         Ok(x) => x,
         Err(e) => return (2, vec![format!("assay gates: CANNOT MEASURE: {e}")]),
@@ -160,7 +188,7 @@ pub fn run(dir: &Path, env: &dyn Fn(&str) -> Option<String>) -> (i32, Vec<String
     let account = env("USER").or_else(|| env("USERNAME"));
     let home = env("HOME").or_else(|| env("USERPROFILE"));
     let identity = personal::identity(account.as_deref(), home.as_deref());
-    let found = judge(&files, &terms, &identity, &ex);
+    let found = judge_only(&files, &terms, &identity, &ex, selected);
     if found.is_empty() {
         notes.push(format!("assay gates: {} tracked files, clean ({} exceptions)", files.len(), ex.len()));
         (0, notes)
@@ -206,5 +234,11 @@ mod tests {
         let path = format!("/{}/x/y", "home");
         let r = judge(&[f("c.md", &format!("{mail}\n{ip}\n{path}"))], &[], &[], &[]);
         assert_eq!(r, vec!["c.md:3: machine-path", "c.md:1: email", "c.md:2: fleet-ip"]);
+        let ex = parse_exceptions("english z.md translation not selected, never dead\n").unwrap();
+        let only = judge_only(&[f("c.md", &format!("{mail}\n{ip}\n{path}"))], &[], &[], &ex, &["email"]);
+        assert_eq!(only, vec!["c.md:1: email"]);
+        assert_eq!(parse_only("email, fleet-ip"), Ok(vec!["email", "fleet-ip"]));
+        assert!(parse_only("email,spelling").is_err(), "unknown gate refused by name");
+        assert!(parse_only(" , ").is_err(), "empty selection refused");
     }
 }

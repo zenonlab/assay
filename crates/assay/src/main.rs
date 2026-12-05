@@ -971,6 +971,27 @@ fn status(dir: &Path) -> i32 {
     GREEN
 }
 
+/// `assay gates [--only gate,gate]` (C21): a project may run a subset (an oracle judged for personal data only).
+fn gates(dir: &Path, rest: &[String]) -> i32 {
+    let selected = match rest {
+        [] => assay_gates::scan::GATES.to_vec(),
+        [flag, list] if flag == "--only" => match assay_gates::scan::parse_only(list) {
+            Ok(g) => g,
+            Err(e) => {
+                say(&format!("assay gates: REFUSED: {e}"));
+                return 2;
+            }
+        },
+        _ => {
+            say("usage: assay gates [--only gate,gate]");
+            return 2;
+        }
+    };
+    let (code, lines) = assay_gates::scan::run_only(dir, &|k| std::env::var(k).ok().filter(|v| !v.is_empty()), &selected);
+    lines.iter().for_each(|l| say(l));
+    code
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -983,11 +1004,7 @@ fn main() {
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
         Some("probe") => probe::probe(&args[1..]),
         // The shared gates (English, machine paths, personal data) on the tracked files: 0 clean, 1 findings, 2 cannot measure.
-        Some("gates") => {
-            let (code, lines) = assay_gates::scan::run(&dir, &|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
-            lines.iter().for_each(|l| say(l));
-            code
-        }
+        Some("gates") => gates(&dir, &args[1..]),
         Some("check") => match load(&dir) {
             Ok(_) => {
                 say("assay.conf read whole: OK");
@@ -999,7 +1016,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | flaky-fixed <test> \"<cause>\" | check | gates");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | flaky-fixed <test> \"<cause>\" | check | gates [--only a,b]");
             REFUSED
         }
     };

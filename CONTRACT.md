@@ -67,7 +67,8 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     excluded), no word of the private list (`PERSONAL_DATA_GUARD_TERMS_FILE`; absent = generic mode, said).
     A private term is never printed. Exceptions TYPED in `.assay-gates` (`<gate> <path> <type> <reason>`,
     types translation, fixture, covered, oracle); a dead exception is red. Exit 0 clean, 1 findings, 2 could
-    not measure. Tests: `crates/assay-gates` (`personal`, `scan`, `the_repository_passes_its_own_gates`).
+    not measure. `--only a,b` judges a subset (exceptions of the other gates neither used nor dead). Tests:
+    `crates/assay-gates` (`personal`, `scan`, `the_repository_passes_its_own_gates`).
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
