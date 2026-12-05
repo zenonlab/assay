@@ -22,7 +22,14 @@ fn output(mut c: Command, what: &str) -> Result<String, String> {
 }
 
 /// Git tree of the folder as it is now, uncommitted and untracked files (outside .gitignore) included.
-/// `tmp`: a throwaway index file, owned by this call.
+/// The throwaway index of THIS process in `dir`. WARNING: never one shared name: the detached queue and a
+/// foreground bench measure the same folder at the same time, and git refuses the second one
+/// (`index.tmp.lock: File exists`, seen 2026-12-05). `tree` removes the file at both ends.
+pub fn throwaway_index(dir: &Path) -> std::path::PathBuf {
+    dir.join(format!("index.tmp.{}", std::process::id()))
+}
+
+/// `tmp`: a throwaway index file, owned by this call (`throwaway_index`).
 /// WARNING (speed, measured 2026-12-04 on a repository on a Windows drive seen from WSL: 7.6 s ⇒ ~1 s, same tree):
 /// the throwaway index starts as a COPY of the user's index, whose stat cache spares re-reading every
 /// file; never `read-tree HEAD` into an empty index (every file hashed again). The copy KEEPS the
@@ -211,6 +218,24 @@ mod tests {
         assert_eq!(changed(&d, "not-a-tree", &t2), None, "unknown base: rerun everything");
         let status = git(&d).args(["status", "--porcelain"]).output().unwrap().stdout;
         assert_eq!(String::from_utf8_lossy(&status).trim(), "?? a.txt", "the user's index is intact");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Two processes measure the same folder at once: another process's throwaway index being in use (its `.lock`
+    /// held) never stops this one, while a SHARED name would be refused by git.
+    #[test]
+    fn a_measure_never_waits_for_another_process() {
+        let d = std::env::temp_dir().join(format!("assay-git-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(git(&d).args(["init", "-q"]).output().unwrap().status.success());
+        std::fs::write(d.join("a.txt"), "1\n").unwrap();
+        let dir = d.join(".git");
+        let other = dir.join("index.tmp.4294967295");
+        std::fs::write(other.with_extension("4294967295.lock"), "").unwrap();
+        assert!(tree(&d, &throwaway_index(&dir)).is_ok(), "the other process's lock does not touch ours");
+        assert!(tree(&d, &other).is_err(), "a shared name is refused while in use: the defect this naming closes");
+        assert_ne!(throwaway_index(&dir), dir.join("index.tmp"), "never the old shared name");
         let _ = std::fs::remove_dir_all(&d);
     }
 

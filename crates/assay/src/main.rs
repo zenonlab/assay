@@ -79,7 +79,7 @@ fn neutral(s: &Settings) -> impl Fn(&str) -> bool + '_ {
 }
 
 fn measure(b: &mut Bench) -> Result<(), String> {
-    b.tree = assay_git::tree(&b.root, &b.state.path("index.tmp"))?;
+    b.tree = assay_git::tree(&b.root, &assay_git::throwaway_index(&b.state.path("")))?;
     let files = assay_git::files(&b.root, &b.tree)?;
     b.key = assay_git::code_key(&files, &neutral(&b.s));
     Ok(())
