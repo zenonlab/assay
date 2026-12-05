@@ -46,8 +46,11 @@ struct Bench {
     steps: String,
 }
 
+/// One report line. A reader that closed early (`assay gates | head`) is not an error of the bench: the write
+/// failure is dropped (println! panicked on the broken pipe), the exit code stays the verdict.
 fn say(t: &str) {
-    println!("{t}");
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout(), "{t}");
 }
 
 fn shell(b: &Bench, line: &str, limit_ms: u64) -> Result<assay_os::Ran, String> {
@@ -155,6 +158,14 @@ fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
 /// Selection of a step from these changed paths (`None` = everything changed).
 /// The tests a step replays for the changes from `base`; a selector command reads the changed paths on
 /// its input and the base in `ASSAY_BASE`.
+/// Refusal of a failed selector, never mute: it names the cause (time limit or exit code), the time taken and the
+/// selector's own output (an empty output said as such).
+fn selector_refusal(step: &str, r: &assay_os::Ran, limit_ms: u64) -> String {
+    let cause = if r.timed_out { format!("time limit {limit_ms} ms reached") } else { format!("exit code {:?}", r.code) };
+    let output = if r.output.trim().is_empty() { "(no output)" } else { r.output.trim_end() };
+    format!("REFUSED: selector of step {step} failed: {cause} after {} ms:\n{output}", r.millis)
+}
+
 fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, String> {
     let Some(paths) = changed(b, base) else { return Ok(Choice::All) };
     match &st.select {
@@ -166,8 +177,8 @@ fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, St
             std::fs::write(&input, plan::selector_input(&paths)).map_err(|e| e.to_string())?;
             let env = vec![("ASSAY_BASE".to_string(), base.unwrap_or_default().to_string())];
             let r = shell_with(b, &format!("{line} < \"{}\"", input.display()), st.limit_ms, env)?;
-            if r.code != Some(0) {
-                return Err(format!("REFUSED: selector of step {} failed:\n{}", st.name, r.output));
+            if r.timed_out || r.code != Some(0) {
+                return Err(selector_refusal(&st.name, &r, st.limit_ms));
             }
             let names: Vec<String> = r.output.split_whitespace().map(str::to_string).collect();
             Ok(if names.iter().any(|n| *n == st.all_word) { Choice::All } else { Choice::These(names) })
@@ -264,7 +275,9 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     let (which, budget) = plan::budget(&r.output, st.budget_ms, &st.exceptions)?;
     say(&format!("{} done ({ms} ms, {which})", st.name));
     // A deployment mark is kept even when slow: it states what the target really holds.
-    hold(b, &st.name, &which, ms, budget);
+    if !hold(b, &st.name, &which, ms, budget) {
+        say(&plan::slow_words(&r.output));
+    }
     b.state.write(&st.name, &fp).map_err(|e| e.to_string())?;
     for step in plan::resets(&r.output) {
         b.state.remove(&step).map_err(|e| e.to_string())?;
@@ -322,20 +335,10 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     }
     let front: Vec<String> = match front_kind {
         Front::Named(_) | Front::Auto(_) => selection.clone(),
-        Front::Repair => {
-            let reds: Vec<String> = mem.queued_red.iter().filter(|t| exists(t)).cloned().collect();
-            for t in selection.iter().chain(mem.queued.clone().iter()) {
-                if !reds.contains(t) && !mem.queued.contains(t) {
-                    mem.queued.push(t.clone());
-                }
-            }
-            mem.queued.retain(|t| !reds.contains(t));
-            reds
-        }
-        Front::Normal => {
+        Front::Repair | Front::Normal => {
             let measured = |t: &str| mem.measured(t);
             let ceiling = |t: &str| tests.iter().find(|(c, _)| c.name == t).and_then(|(_, c)| *c).unwrap_or(st.ceiling_ms);
-            let (front, back) = assay_queue::choose(&Request {
+            let r = Request {
                 budget_ms: st.budget_ms.saturating_sub(st.reserve_ms),
                 first_rank_budgets: b.s.first_rank_budgets,
                 priority: &priority,
@@ -345,7 +348,9 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
                 exists: &exists,
                 measured: &measured,
                 ceiling_ms: &ceiling,
-            });
+            };
+            // Repair (C9): the reds alone; the rest queued by rank, like a normal run would rank it.
+            let (front, back) = if matches!(front_kind, Front::Repair) { assay_queue::repair(&r) } else { assay_queue::choose(&r) };
             mem.queued = back;
             front
         }
@@ -533,9 +538,28 @@ fn background_start(b: &Bench, step: &str) -> Result<(), String> {
     if b.s.detach.first().map(String::as_str) == Some("native") {
         assay_os::detach(&me, &args, &b.root, &b.state.path("background.log"))?;
     } else {
-        shell(b, &plan::detached_line(&b.s.detach, &me.display().to_string(), &args), 60_000)?;
+        let r = shell(b, &plan::detached_line(&b.s.detach, &me.display().to_string(), &args), 60_000)?;
+        if r.code != Some(0) {
+            return Err(format!("BACKGROUND NOT STARTED (code {:?}): {} tests wait in the queue until the next bench. {}", r.code, b.state.lines("queued").len(), r.output.trim()));
+        }
     }
     Ok(())
+}
+
+/// C11: a background run that only WAITS to switch the hardware off keeps the detached slot (one unit
+/// name), so the new queue could not start (paid 2026-12-05: 71 tests stalled 10 min, start refused in
+/// silence). Ended here ONLY on proof: its kernel lock is held, and the PID was written under it.
+fn end_idle(state: &assay_state::State) {
+    let p = state.path("idle.lock");
+    if !matches!(assay_os::try_lock(&p), Ok(None)) {
+        return;
+    }
+    let Some(pid) = state.read("idle").and_then(|t| t.trim().parse::<u32>().ok()) else { return };
+    match assay_os::terminate(pid) {
+        // Waits for its death: the kernel releases the lock then.
+        Ok(()) => drop(assay_os::lock(&p)),
+        Err(e) => say(&format!("idle background run not ended: {e}")),
+    }
 }
 
 fn run(dir: &Path, args: &[String]) -> i32 {
@@ -550,6 +574,7 @@ fn run(dir: &Path, args: &[String]) -> i32 {
         say("REFUSED: another bench runs on this repository");
         return REFUSED;
     };
+    end_idle(&state);
     let mut steps: Option<Vec<String>> = None;
     let mut mutate: Option<String> = None;
     let mut i = 0;
@@ -641,9 +666,14 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
         }
         _ => false,
     };
-    for st in chosen {
+    let takeover = plan::takeover_at(&chosen.iter().map(|s| &s.kind).collect::<Vec<_>>(), idle);
+    for (i, st) in chosen.into_iter().enumerate() {
         if idle && st.kind == Kind::Prepare {
             continue;
+        }
+        // C11: the background yields BEFORE the first deployment, not only at the queue (it holds the hardware).
+        if takeover == Some(i) {
+            b.state.write("front", &std::process::id().to_string()).map_err(|e| e.to_string())?;
         }
         say(&format!("\n== {}", st.name));
         let result = match (&st.kind, &front) {
@@ -819,9 +849,15 @@ fn background(dir: &Path, step: &str) -> i32 {
     }
     let Some(idle) = b.s.idle.clone() else { return GREEN };
     let ended = assay_os::now();
+    // The idle waiter holds `idle.lock` and writes its PID UNDER it: a new bench ends it (`end_idle`) instead
+    // of finding the detached slot busy (C11).
+    let Ok(Some(idle_lock)) = assay_os::try_lock(&b.state.path("idle.lock")) else { return GREEN };
+    let _ = b.state.write("idle", &std::process::id().to_string());
     drop(lock);
     // DECLARED wait: "nobody wants the hardware any more" is undecidable from here (contract C11).
     std::thread::sleep(Duration::from_secs(b.s.idle_seconds));
+    // Released BEFORE the idle command: a bench never ends this run in the middle of switching the hardware off.
+    drop(idle_lock);
     let last = b.state.read("last-run").and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
     if !b.state.exists("front") && last <= ended {
         let _ = shell(&b, &idle, 600_000);
@@ -946,6 +982,12 @@ fn main() {
         Some("background") if args.len() == 3 => background(Path::new(&args[1]), &args[2]),
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
         Some("probe") => probe::probe(&args[1..]),
+        // The shared gates (English, machine paths, personal data) on the tracked files: 0 clean, 1 findings, 2 cannot measure.
+        Some("gates") => {
+            let (code, lines) = assay_gates::scan::run(&dir, &|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+            lines.iter().for_each(|l| say(l));
+            code
+        }
         Some("check") => match load(&dir) {
             Ok(_) => {
                 say("assay.conf read whole: OK");
@@ -957,9 +999,25 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | flaky-fixed <test> \"<cause>\" | check");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | flaky-fixed <test> \"<cause>\" | check | gates");
             REFUSED
         }
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::selector_refusal;
+
+    /// A failed selector is never a mute refusal: cause, time and output (or its absence) are named.
+    #[test]
+    fn selector_refusal_names_its_cause() {
+        let r = assay_os::Ran { code: None, timed_out: true, millis: 60_012, output: String::new() };
+        let m = selector_refusal("statique", &r, 60_000);
+        assert!(m.contains("time limit 60000 ms reached") && m.contains("after 60012 ms") && m.ends_with("(no output)"), "{m}");
+        let r = assay_os::Ran { code: Some(2), timed_out: false, millis: 15, output: "bad pattern\n".into() };
+        let m = selector_refusal("vm", &r, 60_000);
+        assert!(m.contains("exit code Some(2)") && m.ends_with("bad pattern"), "{m}");
+    }
 }

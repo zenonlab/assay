@@ -47,6 +47,17 @@ pub fn resets(output: &str) -> Vec<String> {
     output.lines().filter_map(|l| l.trim_end_matches('\r').strip_prefix("assay-reset ")).map(|s| s.trim().to_string()).collect()
 }
 
+/// What a SLOW prepare step said, its directives left out (last 5 lines): the step names its own parts
+/// (`copy 1.2 s, install 5.5 s`), so the overrun is read in the bench log, never guessed.
+pub fn slow_words(output: &str) -> String {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("assay-"))
+        .collect();
+    lines[lines.len().saturating_sub(5)..].join("\n")
+}
+
 /// Sum of the numbers right before `word` (`3 passed;` ⇒ 3): how many tests a batch really ran.
 pub fn counted(output: &str, word: &str) -> u64 {
     output
@@ -135,9 +146,28 @@ pub fn detached_line(prefix: &[String], me: &str, args: &[String]) -> String {
     format!("{} \"{me}\" {}", prefix.join(" "), args.iter().map(|x| format!("\"{x}\"")).collect::<Vec<_>>().join(" "))
 }
 
+/// C11: the step at which a bench TAKES OVER the hardware, so the background yields before it: the first
+/// preparation that runs ahead of the queue step (it deploys to the hardware the background is using),
+/// otherwise the queue step itself; none without a queue step. Paid 2026-12-05: taken over at the queue
+/// step only, a deployment waited behind background tests (22 s for a 15 s budget).
+pub fn takeover_at(kinds: &[&crate::settings::Kind], idle: bool) -> Option<usize> {
+    use crate::settings::Kind;
+    let q = kinds.iter().position(|k| **k == Kind::Queue)?;
+    Some(if idle { q } else { kinds[..q].iter().position(|k| **k == Kind::Prepare).unwrap_or(q) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bench_takes_over_before_deploying() {
+        use crate::settings::Kind::{Batch, Prepare, Queue};
+        assert_eq!(takeover_at(&[&Batch, &Prepare, &Prepare, &Queue], false), Some(1), "a deployment ahead of the queue");
+        assert_eq!(takeover_at(&[&Batch, &Prepare, &Queue], true), Some(2), "nothing to play: preparations skipped");
+        assert_eq!(takeover_at(&[&Batch, &Queue, &Prepare], false), Some(1), "no deployment ahead: at the queue");
+        assert_eq!(takeover_at(&[&Batch, &Prepare], false), None, "no queue: the background is never asked to yield");
+    }
 
     #[test]
     fn a_detached_run_carries_its_root() {
@@ -178,6 +208,7 @@ mod tests {
         assert_eq!(budget("assay-budget deps\n", 20_000, &e), Ok(("deps".into(), 30_000)));
         assert!(budget("assay-budget free\n", 20_000, &e).unwrap_err().contains("does not declare"));
         assert_eq!(resets("assay-reset program\nassay-reset package\n"), vec!["program", "package"]);
+        assert_eq!(slow_words("a\r\n\nassay-budget x\nb\nc\nd\ne\nf\r\nassay-reset y\n"), "b\nc\nd\ne\nf");
     }
 
     #[test]

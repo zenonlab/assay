@@ -7,6 +7,7 @@ name = "assay"
 version = "0.0.0"
 dependencies = [
  "assay-config",
+ "assay-gates",
  "assay-git",
  "assay-mutate",
  "assay-os",

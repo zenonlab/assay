@@ -42,27 +42,9 @@ pub struct Request<'a> {
 /// Rank 0 runs up to `first_rank_budgets` budgets; the others while the budget holds; the first
 /// always runs. A test that does not fit does not stop the scan: a shorter one may still fit.
 pub fn choose(r: &Request) -> (Vec<String>, Vec<String>) {
-    let never = |t: &String| (r.measured)(t).is_empty();
-    let mut candidates: Vec<(u8, u64, String)> = Vec::new();
-    let mut add = |rank: u8, t: &String| {
-        if (r.exists)(t) {
-            candidates.push((rank, estimate(&(r.measured)(t), (r.ceiling_ms)(t)), t.clone()));
-        }
-    };
-    r.priority.iter().for_each(|t| add(0, t));
-    r.selection.iter().chain(r.queued).filter(|t| never(t)).for_each(|t| add(0, t));
-    r.queued_red.iter().for_each(|t| add(1, t));
-    r.selection.iter().for_each(|t| add(2, t));
-    r.queued.iter().for_each(|t| add(3, t));
-    // Equal rank and duration: by NAME, as the original bench (`sort -k1,1n -k2,2n` falls back to the whole
-    // line). Found by the differential test 2026-12-04: arrival order changed the background queue's order.
-    candidates.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
-    let mut seen = HashSet::new();
-    candidates.retain(|(_, _, t)| seen.insert(t.clone()));
-
     let (mut front, mut back) = (Vec::new(), Vec::new());
     let (mut sum, mut sum0, mut n, mut n0) = (0u64, 0u64, 0usize, 0usize);
-    for (rank, ms, t) in candidates {
+    for (rank, ms, t) in ranked(r) {
         let fits = if rank == 0 {
             sum0 + ms <= r.first_rank_budgets * r.budget_ms || n0 == 0
         } else {
@@ -81,6 +63,37 @@ pub fn choose(r: &Request) -> (Vec<String>, Vec<String>) {
         }
     }
     (front, back)
+}
+
+/// REPAIR (C9): the background reds ALONE in the foreground; every other test waits in the queue IN
+/// RANK ORDER (C4), exactly as `choose` would rank it. WARNING: never appended in arrival order (paid
+/// 2026-12-05: a new test was played 71st of 71 in the background, behind every measured one).
+pub fn repair(r: &Request) -> (Vec<String>, Vec<String>) {
+    let reds: Vec<String> = r.queued_red.iter().filter(|t| (r.exists)(t)).cloned().collect();
+    let back = ranked(r).into_iter().map(|(_, _, t)| t).filter(|t| !reds.contains(t)).collect();
+    (reds, back)
+}
+
+/// Every candidate once, at its strongest rank, sorted (rank, estimate, name); vanished tests dropped.
+fn ranked(r: &Request) -> Vec<(u8, u64, String)> {
+    let never = |t: &String| (r.measured)(t).is_empty();
+    let mut candidates: Vec<(u8, u64, String)> = Vec::new();
+    let mut add = |rank: u8, t: &String| {
+        if (r.exists)(t) {
+            candidates.push((rank, estimate(&(r.measured)(t), (r.ceiling_ms)(t)), t.clone()));
+        }
+    };
+    r.priority.iter().for_each(|t| add(0, t));
+    r.selection.iter().chain(r.queued).filter(|t| never(t)).for_each(|t| add(0, t));
+    r.queued_red.iter().for_each(|t| add(1, t));
+    r.selection.iter().for_each(|t| add(2, t));
+    r.queued.iter().for_each(|t| add(3, t));
+    // Equal rank and duration: by NAME, as the original bench (`sort -k1,1n -k2,2n` falls back to the whole
+    // line). Found by the differential test 2026-12-04: arrival order changed the background queue's order.
+    candidates.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    let mut seen = HashSet::new();
+    candidates.retain(|(_, _, t)| seen.insert(t.clone()));
+    candidates
 }
 
 /// The queue's memory, one line per entry (state files `durations`, `queued`, `queued-red`,
@@ -215,6 +228,26 @@ mod tests {
     fn a_background_red_comes_before_the_change_within_the_budget() {
         let m = memory(&["r1 4000", "r2 4000", "s 1000"]);
         assert_eq!(pick(5000, &["s"], &[], &["r1", "r2"], &m), (v(&["r1", "s"]), v(&["r2"])));
+    }
+
+    #[test]
+    fn repair_plays_the_reds_alone_and_queues_the_rest_by_rank() {
+        let m = memory(&["a 1000", "b 2000", "r 3000"]);
+        let (sel, queued, reds) = (v(&["b", "a", "new"]), v(&["z", "gone"]), v(&["r", "gone"]));
+        let measured = |t: &str| m.measured(t);
+        let (front, back) = repair(&Request {
+            budget_ms: 1000,
+            first_rank_budgets: 4,
+            priority: &[],
+            selection: &sel,
+            queued: &queued,
+            queued_red: &reds,
+            exists: &|t| t != "gone",
+            measured: &measured,
+            ceiling_ms: &|_| 60_000,
+        });
+        assert_eq!(front, v(&["r"]), "the reds alone, a vanished one forgotten");
+        assert_eq!(back, v(&["new", "z", "a", "b"]), "never measured first (rank 0), then shortest; nothing lost");
     }
 
     #[test]

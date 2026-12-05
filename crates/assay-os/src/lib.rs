@@ -108,6 +108,28 @@ pub fn try_lock(path: &Path) -> Result<Option<Lock>, String> {
     }
 }
 
+/// Same lock, WAITING for the holder to release it (or to die: the kernel releases it then).
+pub fn lock(path: &Path) -> Result<Lock, String> {
+    let f = OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(|e| format!("REFUSED: lock {} ({e})", path.display()))?;
+    f.lock().map_err(|e| format!("REFUSED: lock {} ({e})", path.display()))?;
+    Ok(Lock(f))
+}
+
+/// Asks process `pid` to end (Unix SIGTERM, Windows `taskkill /F`). WARNING: call it ONLY on a PID read
+/// under proof that this process is the one meant (assay: the holder of a kernel lock it wrote it under),
+/// never on a PID guessed or merely remembered.
+pub fn terminate(pid: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    let s = Command::new("kill").arg("-TERM").arg(pid.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(windows)]
+    let s = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    match s {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("cannot end process {pid} (code {:?})", s.code())),
+        Err(e) => Err(format!("cannot end process {pid} ({e})")),
+    }
+}
+
 /// Starts `program args` DETACHED from this terminal and this process (it outlives both), output to
 /// `log`. Returns its PID.
 pub fn detach(program: &Path, args: &[String], dir: &Path, log: &Path) -> Result<u32, String> {
@@ -178,6 +200,22 @@ mod tests {
         assert!(try_lock(&p).unwrap().is_none(), "second holder refused");
         drop(a);
         assert!(try_lock(&p).unwrap().is_some());
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn terminate_ends_a_process_and_its_lock_comes_back() {
+        let _s = serial();
+        let mut c = if cfg!(windows) { Command::new("ping") } else { Command::new("sleep") };
+        if cfg!(windows) { c.args(["-n", "30", "127.0.0.1"]) } else { c.arg("30") };
+        let mut child = c.stdout(Stdio::null()).spawn().unwrap();
+        let start = Instant::now();
+        terminate(child.id()).unwrap();
+        child.wait().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10), "not ended: {:?}", start.elapsed());
+        let p = std::env::temp_dir().join(format!("assay-wait-{}", std::process::id()));
+        drop(lock(&p).unwrap());
+        assert!(try_lock(&p).unwrap().is_some(), "a waited lock is released on drop");
         let _ = std::fs::remove_file(&p);
     }
 

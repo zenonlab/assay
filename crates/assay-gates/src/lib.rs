@@ -1,10 +1,11 @@
-//! THE REPOSITORY'S OWN GATES: what makes assay publishable and portable, judged on every tracked file
-//! by `cargo test` (so every OS the tests run on judges them too).
+//! THE SHARED GATES of every project (`assay gates`, module `scan`), and assay's own, judged on every file of
+//! the repository by `cargo test` (so every OS the tests run on judges them too).
 //! - ENGLISH: no letter with a diacritic (the witness of another language; typographic symbols pass).
 //! - NO MACHINE VALUE: no absolute path of a machine (drive letter, home directory, WSL mount).
-//! - NO PRIVATE WORD: none of the maintainer's private list (`PERSONAL_DATA_GUARD_TERMS_FILE`, a JSON
-//!   `{"terms": [...]}` kept OUTSIDE the repository; writing a term here would BE the leak).
-//! - ZERO EXTERNAL CRATE: Cargo.lock holds workspace members only (no `source =` line).
+//! - NO PERSONAL DATA (module `personal`, ported from the Node personal-data-guard): no real e-mail, no
+//!   fleet IP, no account name, none of the maintainer's private list (`PERSONAL_DATA_GUARD_TERMS_FILE`, a
+//!   JSON `{"terms": [...]}` kept OUTSIDE the repository; writing a term here would BE the leak).
+//! - ZERO EXTERNAL CRATE (assay only): Cargo.lock holds workspace members only (no `source =` line).
 //! WARNING: each detector is a pure function proven RED on a sample (tests below), and the scan proves it
 //! read files (anti-vacuity floor): a gate that measures nothing never passes.
 
@@ -30,23 +31,12 @@ pub fn machine_paths(text: &str) -> Vec<usize> {
     text.lines().enumerate().filter(|(_, l)| drive(l) || home(l)).map(|(i, _)| i + 1).collect()
 }
 
-/// Lower-cased letters and digits, every other run collapsed to one space: `Jane-Doe` = `jane doe`.
-fn fold(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars().flat_map(char::to_lowercase) {
-        if c.is_alphanumeric() {
-            out.push(c);
-        } else if !out.ends_with(' ') {
-            out.push(' ');
-        }
-    }
-    format!(" {} ", out.trim())
-}
+pub mod personal;
+pub mod scan;
 
-/// Private terms found in `text` (whole words, case and separators folded).
+/// Private terms found in `text` (whole words; case, diacritics and separators folded).
 pub fn private_words<'a>(text: &str, terms: &'a [String]) -> Vec<&'a str> {
-    let t = fold(text);
-    terms.iter().filter(|w| fold(w).trim().len() >= 3 && t.contains(&fold(w))).map(String::as_str).collect()
+    personal::words_in(text, terms)
 }
 
 /// Reads the terms of `{"terms": ["a", "b"]}` without a JSON library: the strings of the `terms` array.
@@ -109,20 +99,9 @@ pub fn undocumented(keys: &[String], doc: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-    }
-
-    fn tracked() -> Vec<(String, String)> {
-        let o = Command::new("git").args(["-c", "safe.directory=*", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]).current_dir(root()).output().expect("git");
-        assert!(o.status.success(), "git ls-files failed: the gates cannot measure");
-        String::from_utf8_lossy(&o.stdout)
-            .split('\0')
-            .filter(|p| !p.is_empty())
-            .filter_map(|p| Some((p.to_string(), std::fs::read_to_string(root().join(p)).ok()?)))
-            .collect()
     }
 
     fn report(what: &str, hits: Vec<String>) {
@@ -141,35 +120,16 @@ mod tests {
         assert_eq!(external_crates("[[package]]\nname = \"x\"\nversion = \"1\"\n\n[[package]]\nname = \"serde\"\nsource = \"registry+https://x\"\n"), vec!["serde"]);
     }
 
+    /// This repository judged by the SAME command every project runs (`assay gates`): English, no machine path,
+    /// no e-mail, no fleet IP, no account name, no private word (list absent = generic mode, said on stderr;
+    /// the commit hook refuses without it). An unreadable private list is exit 2, red here.
     #[test]
-    fn the_repository_is_english_portable_and_private() {
-        let files = tracked();
-        assert!(files.len() >= 10, "anti-vacuity: only {} tracked files read", files.len());
-        let mut foreign = Vec::new();
-        let mut paths = Vec::new();
-        for (p, t) in &files {
-            foreign.extend(foreign_letters(t).into_iter().map(|n| format!("{p}:{n}")));
-            paths.extend(machine_paths(t).into_iter().map(|n| format!("{p}:{n}")));
-        }
-        report("NOT ENGLISH (a letter with a diacritic)", foreign);
-        report("MACHINE PATH written in the repository (read it from the environment or assay.conf)", paths);
-    }
-
-    #[test]
-    fn no_private_word_is_tracked() {
-        let Ok(file) = std::env::var("PERSONAL_DATA_GUARD_TERMS_FILE") else {
-            // Named, never silent: a clone without the list judges the rest, and the commit hook refuses.
-            eprintln!("assay-gates: PERSONAL_DATA_GUARD_TERMS_FILE unset, private words NOT judged");
-            return;
-        };
-        let terms = parse_terms(&std::fs::read_to_string(&file).expect("private list unreadable")).expect("private list malformed");
-        assert!(!terms.is_empty(), "anti-vacuity: the private list holds no term");
-        let mut hits = Vec::new();
-        for (p, t) in tracked() {
-            hits.extend(private_words(&t, &terms).into_iter().map(|_| format!("{p}: a private word")));
-            hits.extend(private_words(&p, &terms).into_iter().map(|_| format!("{p}: a private word in the path")));
-        }
-        report("PRIVATE WORD in a tracked file (the term itself is never printed)", hits);
+    fn the_repository_passes_its_own_gates() {
+        let (_, files) = scan::tracked(&root()).expect("the gates cannot measure");
+        assert!(files.len() >= 10, "anti-vacuity: only {} files read", files.len());
+        let (code, lines) = scan::run(&root(), &|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+        lines.iter().filter(|l| l.contains("NOT judged")).for_each(|l| eprintln!("{l}"));
+        assert_eq!(code, 0, "{}", lines.join("\n"));
     }
 
     #[test]

@@ -18,8 +18,14 @@ Zero external crates. Linux, macOS and Windows. Every setting: [SETTINGS.md](SET
 their tests: [CONTRACT.md](CONTRACT.md).
 
 ## Contributing
-`git config core.hooksPath .githooks` once per clone: commits are refused unless the personal-data
-scanner and `crates/assay-gates` are green and the message is English.
+`git config core.hooksPath .githooks` once per clone: commits are refused unless `crates/assay-gates`
+(this repository passes its own `assay gates`) is green and the message is English.
+
+## Shared gates
+`assay gates`, run at the root of any repository: English text, no machine path, no real e-mail, no fleet IP,
+no account name, no word of your private list (`PERSONAL_DATA_GUARD_TERMS_FILE`, a JSON `{"terms": [...]}` kept
+outside the repository). Exit 0 clean, 1 findings, 2 could not measure. Typed exceptions: `.assay-gates`
+(C21 of [CONTRACT.md](CONTRACT.md)).
 
 ## License
 MIT.

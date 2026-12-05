@@ -1,0 +1,210 @@
+//! `assay gates`: the shared gates judged on every TRACKED file of the repository the command runs in.
+//! One verdict for every project (arch-config, ctxroute-rs, assay): English, no machine path, no personal data.
+//! Exit 0 = clean, 1 = findings (each NAMED, a private term is never printed), 2 = could not measure.
+//! WARNING: exit 2 exists so « I could not measure » is never read as « it is clean ».
+//!
+//! EXCEPTIONS live in `.assay-gates` at the repository root, one per line: `<gate> <path> <type> <reason>`.
+//! `<path>` is a file, or a folder when it ends with `/`. The type is a CLOSED list (`EXCEPTION_TYPES`);
+//! an exception that excuses nothing is DEAD and RED: an excuse outliving its cause hides the next leak.
+
+use crate::{foreign_letters, machine_paths, personal};
+use std::path::Path;
+use std::process::Command;
+
+/// The gates, by the name an exception gives them.
+pub const GATES: [&str; 6] = ["english", "machine-path", "email", "fleet-ip", "identity", "private-word"];
+
+/// Why a file may hold what a gate refuses (closed list):
+/// - `translation`: a catalogue or a localized file written in another language on purpose;
+/// - `fixture`: test data that must hold the refused shape to prove a detector or a locale;
+/// - `covered`: judged by a finer gate of the project, named in the reason;
+/// - `oracle`: a frozen copy kept to compare against, never edited.
+pub const EXCEPTION_TYPES: [&str; 4] = ["translation", "fixture", "covered", "oracle"];
+
+/// Files over this size are not read (generated data, never written by hand).
+pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Exception {
+    pub gate: String,
+    pub path: String,
+    pub kind: String,
+    pub reason: String,
+}
+
+impl Exception {
+    fn covers(&self, gate: &str, file: &str) -> bool {
+        self.gate == gate && if self.path.ends_with('/') { file.starts_with(&self.path) } else { file == self.path }
+    }
+}
+
+/// Reads `.assay-gates`; a malformed line, an unknown gate or type, or a missing reason is refused BY NAME.
+pub fn parse_exceptions(text: &str) -> Result<Vec<Exception>, String> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut f = line.splitn(4, char::is_whitespace);
+        let (gate, path, kind, reason) = (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or("").trim());
+        if !GATES.contains(&gate) {
+            return Err(format!(".assay-gates:{}: unknown gate `{gate}` (one of: {})", n + 1, GATES.join(", ")));
+        }
+        if !EXCEPTION_TYPES.contains(&kind) {
+            return Err(format!(".assay-gates:{}: unknown type `{kind}` (one of: {})", n + 1, EXCEPTION_TYPES.join(", ")));
+        }
+        if path.is_empty() || reason.is_empty() {
+            return Err(format!(".assay-gates:{}: `<gate> <path> <type> <reason>`, the reason is required", n + 1));
+        }
+        out.push(Exception { gate: gate.into(), path: path.into(), kind: kind.into(), reason: reason.into() });
+    }
+    Ok(out)
+}
+
+/// Every finding of the gates on `files` (path, text), then every dead exception.
+/// `terms` = private words (never printed), `identity` = this machine's account names (never printed).
+pub fn judge(files: &[(String, String)], terms: &[String], identity: &[String], ex: &[Exception]) -> Vec<String> {
+    let mut used = vec![false; ex.len()];
+    let mut out = Vec::new();
+    for (path, text) in files {
+        let mut hits: Vec<(&str, Vec<usize>)> = vec![
+            ("english", foreign_letters(text)),
+            ("machine-path", machine_paths(text)),
+            ("email", personal::emails(text)),
+            ("fleet-ip", personal::fleet_ips(text)),
+            ("identity", personal::term_lines(text, identity)),
+            ("private-word", personal::term_lines(text, terms)),
+        ];
+        // A private word in the PATH itself is a leak too (line 0 = the path).
+        if !personal::words_in(path, terms).is_empty() {
+            hits.push(("private-word", vec![0]));
+        }
+        for (gate, lines) in hits {
+            if lines.is_empty() {
+                continue;
+            }
+            if let Some(i) = ex.iter().position(|e| e.covers(gate, path)) {
+                used[i] = true;
+                continue;
+            }
+            for n in lines {
+                out.push(format!("{path}:{n}: {gate}"));
+            }
+        }
+    }
+    for (e, u) in ex.iter().zip(used) {
+        if !u {
+            out.push(format!("dead exception: {} {} {} (excuses nothing: remove it)", e.gate, e.path, e.kind));
+        }
+    }
+    out
+}
+
+use crate::parse_terms;
+
+/// Files of the repository holding `dir`, with their text (unreadable, binary or oversized skipped): the tracked
+/// ones AND the new ones not ignored, so a file is judged before its `git add` (a commit hook sees it either way).
+pub fn tracked(dir: &Path) -> Result<(String, Vec<(String, String)>), String> {
+    let git = |args: &[&str]| Command::new("git").args(["-c", "safe.directory=*"]).args(args).current_dir(dir).output();
+    let top = git(&["rev-parse", "--show-toplevel"]).map_err(|e| format!("git unavailable ({e})"))?;
+    if !top.status.success() {
+        return Err("not a git repository".into());
+    }
+    let root = String::from_utf8_lossy(&top.stdout).trim().to_string();
+    let ls = git(&["-C", &root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]).map_err(|e| format!("git ls-files failed ({e})"))?;
+    if !ls.status.success() {
+        return Err("git ls-files failed".into());
+    }
+    let mut files = Vec::new();
+    for p in String::from_utf8_lossy(&ls.stdout).split('\0').filter(|p| !p.is_empty()) {
+        let abs = Path::new(&root).join(p);
+        if std::fs::metadata(&abs).map(|m| m.len() > MAX_FILE_BYTES).unwrap_or(true) {
+            continue;
+        }
+        if let Ok(t) = std::fs::read_to_string(&abs) {
+            files.push((p.to_string(), t));
+        }
+    }
+    if files.is_empty() {
+        return Err("the repository tracks no readable file".into());
+    }
+    Ok((root, files))
+}
+
+/// The whole command: (exit code, report lines). Settings come from the environment, never guessed:
+/// `PERSONAL_DATA_GUARD_TERMS_FILE` (private list, absent = generic mode, said), account and home.
+pub fn run(dir: &Path, env: &dyn Fn(&str) -> Option<String>) -> (i32, Vec<String>) {
+    let (root, files) = match tracked(dir) {
+        Ok(x) => x,
+        Err(e) => return (2, vec![format!("assay gates: CANNOT MEASURE: {e}")]),
+    };
+    let ex = match std::fs::read_to_string(Path::new(&root).join(".assay-gates")) {
+        Ok(t) => match parse_exceptions(&t) {
+            Ok(e) => e,
+            Err(e) => return (2, vec![format!("assay gates: CANNOT MEASURE: {e}")]),
+        },
+        Err(_) => Vec::new(),
+    };
+    let mut notes = Vec::new();
+    let terms = match env("PERSONAL_DATA_GUARD_TERMS_FILE") {
+        None => {
+            notes.push("assay gates: PERSONAL_DATA_GUARD_TERMS_FILE unset, private words NOT judged (generic mode)".to_string());
+            Vec::new()
+        }
+        Some(f) => match std::fs::read_to_string(&f).ok().and_then(|t| parse_terms(&t)) {
+            Some(t) if !t.is_empty() => t,
+            _ => return (2, vec!["assay gates: CANNOT MEASURE: the private list is unreadable, malformed or empty".into()]),
+        },
+    };
+    let account = env("USER").or_else(|| env("USERNAME"));
+    let home = env("HOME").or_else(|| env("USERPROFILE"));
+    let identity = personal::identity(account.as_deref(), home.as_deref());
+    let found = judge(&files, &terms, &identity, &ex);
+    if found.is_empty() {
+        notes.push(format!("assay gates: {} tracked files, clean ({} exceptions)", files.len(), ex.len()));
+        (0, notes)
+    } else {
+        notes.push(format!("assay gates: {} finding(s) in {} tracked files (a private term is never printed)", found.len(), files.len()));
+        notes.extend(found);
+        (1, notes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(p: &str, t: &str) -> (String, String) {
+        (p.into(), t.into())
+    }
+
+    #[test]
+    fn exceptions_are_typed_and_dead_ones_are_red() {
+        assert!(parse_exceptions("english po/ whim because").is_err(), "free type refused");
+        assert!(parse_exceptions("spelling po/ translation x").is_err(), "unknown gate refused");
+        assert!(parse_exceptions("english po/ translation").is_err(), "reason required");
+        let ex = parse_exceptions("# c\nenglish po/ translation catalogues\nemail a.txt fixture detector sample\n").unwrap();
+        let files = vec![f("po/fr.po", "d\u{e9}j\u{e0}"), f("src/x.rs", "caf\u{e9}")];
+        assert_eq!(judge(&files, &[], &[], &ex), vec!["src/x.rs:1: english", "dead exception: email a.txt fixture (excuses nothing: remove it)"]);
+    }
+
+    #[test]
+    fn private_and_identity_terms_are_never_printed() {
+        let terms = vec!["Jane Doe".to_string()];
+        let files = vec![f("notes/jane-doe.md", "ok"), f("a.md", "written by JANE_DOE")];
+        let r = judge(&files, &terms, &["jdoe".to_string()], &[]);
+        assert_eq!(r, vec!["notes/jane-doe.md:0: private-word", "a.md:1: private-word"]);
+        assert!(r.iter().all(|l| !l.to_lowercase().contains("jane doe")));
+        assert_eq!(judge(&[f("b.md", "home of jdoe")], &[], &["jdoe".to_string()], &[]), vec!["b.md:1: identity"]);
+    }
+
+    #[test]
+    fn every_gate_named_in_one_judgement() {
+        let mail = format!("{}@{}.fr", "a", "b");
+        let ip = format!("{}.{}.1.2", 100, 100);
+        let path = format!("/{}/x/y", "home");
+        let r = judge(&[f("c.md", &format!("{mail}\n{ip}\n{path}"))], &[], &[], &[]);
+        assert_eq!(r, vec!["c.md:3: machine-path", "c.md:1: email", "c.md:2: fleet-ip"]);
+    }
+}

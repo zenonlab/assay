@@ -32,18 +32,22 @@ C7  Test-time quota: a reservoir refilled by one second every `ratio` seconds, c
     missing or not a whole number => REFUSED (never a default).
 C8  A quota refusal names the NEXT TASK (the first open line of the project's work list), never "wait".
 C9  Repair: empty reservoir BUT background reds AND code key changed since the last red => the reds ALONE
-    replay; unchanged code => refused.
+    replay; unchanged code => refused. Every other test waits in the background queue in C4 rank order
+    (a new test first), never in arrival order.
 C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key, date, red message),
     cleared only by a command that writes the cause.
 C11 Background queue: one test at a time, one background run (kernel lock), yields as soon as a bench
-    takes over, resumes at the next bench; "queue empty" is never said while tests wait; timestamped,
-    capped journal.
+    takes over (at its first preparation ahead of the queue step, never only at the queue: a deployment
+    must not wait behind background tests), resumes at the next bench; "queue empty" is never said while tests wait; timestamped,
+    capped journal. A run that only waits to switch the hardware off (idle) holds a kernel lock and is
+    ended by the next bench (never left holding the detached slot); a background that cannot start says so.
 C12 Full suite: no manual command; queued in the background on exit when none is running, one per
     TREE (never a commit: the tests play the folder; the tree is re-measured after each test, any change =
     a MIXED suite that certifies nothing), pause `ratio` x its duration; report = background reds + last
     tree with a green full suite.
 C13 Time budget per step (single source), overrun = ALARM: the bench goes on then ends RED with the order
-    to shorten; never raise the budget; a slow step does not set its mark.
+    to shorten; never raise the budget; a slow step does not set its mark. A slow prepare step shows its
+    own last words (directives left out), so the bench log names the part that grew.
 C14 Automatic mutation: the first line ADDED since the last green, outside comments and tests, carrying a
     swappable operator from the project's list (chain swaps refused on binding lines); original kept, put
     back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
@@ -57,10 +61,18 @@ C19 A queue with nothing to play runs no preparation (no deployment for nothing)
     target is unreachable (`unknown-code`) = unknown, never green.
 C20 Every decision has an `assay probe` (choose, record, quota, full, mutate): a project's former bench is
     fed the same inputs and compared decision by decision (differential proof of zero regression).
+C21 `assay gates`: the SHARED gates, one verdict for every project, on every file of the repository it runs in
+    (tracked and new, not ignored): English, no machine path, no real e-mail (RFC 2606 domains pass), no fleet IP
+    (100.64/10), no account name (`USER`/`USERNAME`, last segment of `HOME`/`USERPROFILE`, generic accounts
+    excluded), no word of the private list (`PERSONAL_DATA_GUARD_TERMS_FILE`; absent = generic mode, said).
+    A private term is never printed. Exceptions TYPED in `.assay-gates` (`<gate> <path> <type> <reason>`,
+    types translation, fixture, covered, oracle); a dead exception is red. Exit 0 clean, 1 findings, 2 could
+    not measure. Tests: `crates/assay-gates` (`personal`, `scan`, `the_repository_passes_its_own_gates`).
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
-`cargo test`) and `.githooks/` (`git config core.hooksPath .githooks`) refuse otherwise.
+`cargo test`: this repository passes its own `assay gates`, C21) and `.githooks/` (`git config core.hooksPath
+.githooks`) refuse otherwise.
 The public repository receives `tools/publish.sh` only: the current tree as ONE commit on top of the
 public main, under the publishing identity, tree and message scanned first; the working history stays
 on the machine.
