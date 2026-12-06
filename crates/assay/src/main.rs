@@ -104,7 +104,20 @@ fn save(st: &State, m: &Memory) -> Result<(), String> {
     w("queued", &m.queued)?;
     w("queued-red", &m.queued_red)?;
     w("red-keys", &m.red_keys)?;
+    // A repaired test that left the reds forgets its repair: red again later, it earns a new one (C9).
+    let repaired: Vec<String> = st.lines("repaired").into_iter().filter(|t| m.queued_red.contains(t)).collect();
+    w("repaired", &repaired)?;
     w("flaky", &m.flaky)
+}
+
+/// A red was recorded: its code key, and the commit its fix must come after (the proof of C9 is searched
+/// in the commits since this one).
+fn mark_red(st: &State, root: &std::path::Path, key: &str) -> std::io::Result<()> {
+    st.write("red-key", key)?;
+    match assay_git::head(root) {
+        Ok(h) => st.write("red-commit", &h),
+        Err(_) => Ok(()),
+    }
 }
 
 fn date() -> String {
@@ -405,7 +418,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     mem.record(&outcomes, &b.key, &date());
     save(&b.state, &mem)?;
     if !mem.queued_red.is_empty() {
-        b.state.write("red-key", &b.key).map_err(|e| e.to_string())?;
+        mark_red(&b.state, &b.root, &b.key).map_err(|e| e.to_string())?;
     }
     if code == GREEN && !hold(b, &st.name, "foreground", ms, st.budget_ms) {
         b.remeasure.push(st.name.clone());
@@ -441,14 +454,17 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
 
 fn order(b: &Bench) {
     let m = memory(&b.state);
+    let list = std::fs::read_to_string(b.root.join(&b.s.work_list)).unwrap_or_default();
     if !m.queued_red.is_empty() {
-        say(&format!("ORDER: fix the cause of {} (read its message above), THEN run `assay run` again: repair, reds ONLY, without waiting for the quota.", m.queued_red.join(" ")));
+        // 🛑 Never "run again" alone (2026-12-06: that order made one test replay three times on guessed fixes,
+        // the time went to watching the bench). One measured fix, one replay, and the NEXT TASK meanwhile.
+        let next = plan::next_task(&list, &b.s.work_item, &b.s.refusal_skips).unwrap_or_else(|| format!("none: write the next one in {}", b.s.work_list));
+        say(&format!("ORDER: 1. MEASURE the cause of {} in the system (never guess). 2. Fix it, commit with a line `{} <command> => <what it showed>`. 3. `assay run` ONCE (its one free replay). 4. Do not watch it: next task now: {next}", m.queued_red.join(" "), assay_quota::PROOF));
     } else if let Some(f) = m.flaky.first() {
         let t = assay_state::key(f);
         let msg: String = f.splitn(4, ' ').nth(3).unwrap_or("").chars().take(200).collect();
         say(&format!("ORDER: flaky {t} (red then green on the same code; its red: {msg}): find and fix its cause, THEN `assay flaky-fixed {t} \"<cause>\"`."));
     } else {
-        let list = std::fs::read_to_string(b.root.join(&b.s.work_list)).unwrap_or_default();
         let task = plan::next_task(&list, &b.s.work_item, &b.s.order_skips).unwrap_or_else(|| format!("none: write the next one in {}", b.s.work_list));
         say(&format!("ORDER: next task of {} (remove the finished line in its commit): {task}", b.s.work_list));
     }
@@ -618,11 +634,21 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
     if charged {
         let reading = b.state.read("quota").and_then(|t| assay_quota::Reading::parse(&t));
         if let Err(r) = assay_quota::may_run(b.s.quota, reading, assay_os::now()) {
-            let reds = !b.state.lines("queued-red").is_empty();
-            if mutate.is_none() && assay_quota::repair(reds, b.state.read("red-key").as_deref(), &b.key) {
+            let queued = b.state.lines("queued-red");
+            let repaired = b.state.lines("repaired");
+            // The proof lives in the commits since the red (`red-commit`): a fix measured, never guessed.
+            let proof = b.state.read("red-commit").and_then(|c| assay_git::messages_since(&b.root, c.trim()).ok()).is_some_and(|m| assay_quota::has_proof(&m));
+            let decision = assay_quota::repair(!queued.is_empty(), b.state.read("red-key").as_deref(), &b.key, proof, queued.iter().any(|t| repaired.contains(t)));
+            if mutate.is_none() && decision.is_ok() {
                 front = Front::Repair;
-                say(&format!("REPAIR: quota empty, red(s) on code changed since: ONLY the reds replay ({}); only a GREEN run is charged", b.state.lines("queued-red").join(" ")));
+                b.state.write_lines("repaired", &queued).map_err(|e| e.to_string())?;
+                say(&format!("REPAIR: quota empty, measured fix of {}: ONLY these reds replay, ONCE; only a GREEN run is charged", queued.join(" ")));
             } else {
+                match decision {
+                    Err(assay_quota::NoRepair::NoProof) => say(&format!("REPAIR REFUSED: no commit since the red carries a `{} <command> => <what it showed>` line: measure the cause in the system first, a guessed fix never replays for free.", assay_quota::PROOF)),
+                    Err(assay_quota::NoRepair::AlreadyRepaired) => say(&format!("REPAIR REFUSED: {} already had its one free replay: it waits for the quota, first in the queue.", queued.join(" "))),
+                    _ => {}
+                }
                 say(&format!("BENCH REFUSED: test-time quota empty (balance {} s, ratio 1/{}). Next bench in {} min.", r.balance, b.s.quota.ratio, r.minutes));
                 say("  An empty quota is NOT a blocker: do the next task without this proof (steps without a queue stay free).");
                 let list = std::fs::read_to_string(b.root.join(&b.s.work_list)).unwrap_or_default();
@@ -815,7 +841,7 @@ fn background(dir: &Path, step: &str) -> i32 {
         }
         let _ = save(&b.state, &mem);
         if played.iter().any(|o| o.verdict == Verdict::Red) {
-            let _ = b.state.write("red-key", &b.key);
+            let _ = mark_red(&b.state, &b.root, &b.key);
         }
         if let Some(after) = &st.after {
             let log = b.state.path("background-played.tmp");
@@ -949,8 +975,28 @@ fn body(dir: &Path, log: &str, args: &[String]) -> i32 {
     code
 }
 
+/// The first open task of the work list that needs no bench (C8): what to do instead of waiting or watching.
+fn next_free(root: &Path, s: &Settings) -> String {
+    let list = std::fs::read_to_string(root.join(&s.work_list)).unwrap_or_default();
+    plan::next_task(&list, &s.work_item, &s.refusal_skips).unwrap_or_else(|| format!("none without a bench: write the next one in {} and do it", s.work_list))
+}
+
+/// `assay next` (C22): the next task without a bench, printed alone, for any tool that must name it.
+fn next(dir: &Path) -> i32 {
+    match load(dir) {
+        Ok((root, _, s)) => {
+            say(&next_free(&root, &s));
+            GREEN
+        }
+        Err(e) => {
+            say(&e);
+            REFUSED
+        }
+    }
+}
+
 fn status(dir: &Path) -> i32 {
-    let (_, state, _) = match load(dir) {
+    let (root, state, s) = match load(dir) {
         Ok(x) => x,
         Err(e) => {
             say(&e);
@@ -966,7 +1012,11 @@ fn status(dir: &Path) -> i32 {
             say(&l.chars().take(400).collect::<String>());
         }
     } else {
-        say(&format!("running; last line: {}", t.lines().last().unwrap_or("").chars().take(200).collect::<String>()));
+        // 🛑 C22: a running bench is NEVER watched (2026-12-06: hours lost polling it). No verdict yet = UNKNOWN, and
+        // the answer is the work to do meanwhile, never its progress.
+        say(&format!("RUNNING: no verdict yet. Do NOT watch it (no polling, no sleep). Next task now: {}", next_free(&root, &s)));
+        say("Read the verdict with `assay status` once that task is done.");
+        return UNKNOWN;
     }
     GREEN
 }
@@ -1000,6 +1050,7 @@ fn main() {
         Some("start") => start(&dir, &args[1..]),
         Some("body") if args.len() >= 3 => body(Path::new(&args[1]), &args[2], &args[3..]),
         Some("status") => status(&dir),
+        Some("next") => next(&dir),
         Some("background") if args.len() == 3 => background(Path::new(&args[1]), &args[2]),
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
         Some("probe") => probe::probe(&args[1..]),
@@ -1016,7 +1067,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | flaky-fixed <test> \"<cause>\" | check | gates [--only a,b]");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | check | gates [--only a,b]");
             REFUSED
         }
     };

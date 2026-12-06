@@ -8,9 +8,11 @@
 set -eu
 die() { echo "pre-commit REFUSED: $*" >&2; exit 1; }
 [ -n "${PERSONAL_DATA_GUARD_TERMS_FILE:-}" ] && [ -r "$PERSONAL_DATA_GUARD_TERMS_FILE" ] || die "PERSONAL_DATA_GUARD_TERMS_FILE unset or unreadable: nothing is committed without the private list"
-# A machine that builds on a RAM disk sets ASSAY_TARGET: the gates then build there, never on its SSD.
-if [ -n "${ASSAY_TARGET:-}" ]; then
-  powershell -NoProfile -File tools/compile-in-ram.ps1 test -q -p assay-gates <&- >&2 || die "the repository gates are red (read above)"
+# A machine with forge (one compile door: RAM disk, machine-wide lock, time budget) builds through it,
+# never on its SSD; plain cargo otherwise.
+if command -v forge > /dev/null 2>&1; then
+  forge test -q -p assay-gates <&- >&2 || die "the repository gates are red (read above)"
 else
   cargo test -q -p assay-gates <&- >&2 || die "the repository gates are red (read above)"
 fi
+stack hook pre-commit || { echo "pre-commit REFUSED by the stack (read above; no stack on PATH? cargo install --git https://github.com/zenonlab/forge stack)" >&2; exit 1; }

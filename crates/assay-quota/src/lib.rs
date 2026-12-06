@@ -64,10 +64,40 @@ pub fn pay(s: Settings, r: Option<Reading>, now: u64, seconds: u64) -> Reading {
     Reading { balance: balance(s, r, now) - seconds as i64, at: now }
 }
 
-/// REPAIR (C9): reds in the background queue AND the code changed since the last red ⇒ the reds alone
-/// run again, even with an empty reservoir. Same code ⇒ no: same code, same red.
-pub fn repair(reds_queued: bool, key_of_last_red: Option<&str>, current_key: &str) -> bool {
-    reds_queued && key_of_last_red != Some(current_key)
+/// The line a fix commit carries to earn a repair (C9): the measurement that names the cause.
+pub const PROOF: &str = "Measured:";
+
+/// Why a repair is refused (C9); `None` = the reds alone replay, even with an empty reservoir.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoRepair {
+    NoRed,
+    SameCode,
+    /// No commit since the red carries a `Measured:` line: a guess is never replayed for free.
+    NoProof,
+    /// These reds already had their repair: a second try waits for the quota like any run.
+    AlreadyRepaired,
+}
+
+/// REPAIR (C9): reds in the background queue, code changed since the last red, a commit since that red
+/// carrying the measured cause (`PROOF`), and none of these reds repaired before ⇒ the reds alone run
+/// again, ONCE. A bench is never a trial-and-error loop: one measured fix, one replay, then the quota.
+pub fn repair(reds_queued: bool, key_of_last_red: Option<&str>, current_key: &str, proof: bool, already_repaired: bool) -> Result<(), NoRepair> {
+    if !reds_queued {
+        Err(NoRepair::NoRed)
+    } else if key_of_last_red == Some(current_key) {
+        Err(NoRepair::SameCode)
+    } else if !proof {
+        Err(NoRepair::NoProof)
+    } else if already_repaired {
+        Err(NoRepair::AlreadyRepaired)
+    } else {
+        Ok(())
+    }
+}
+
+/// Does this commit text (messages since the red) carry a measurement line?
+pub fn has_proof(messages: &str) -> bool {
+    messages.lines().any(|l| l.trim_start().starts_with(PROOF) && l.trim().len() > PROOF.len())
 }
 
 #[cfg(test)]
@@ -103,10 +133,19 @@ mod tests {
     }
 
     #[test]
-    fn repair_needs_changed_code() {
-        assert!(repair(true, Some("a"), "b"));
-        assert!(!repair(true, Some("a"), "a"));
-        assert!(!repair(false, Some("a"), "b"));
+    fn repair_needs_changed_code_a_measurement_and_happens_once() {
+        assert_eq!(repair(true, Some("a"), "b", true, false), Ok(()));
+        assert_eq!(repair(true, Some("a"), "a", true, false), Err(NoRepair::SameCode));
+        assert_eq!(repair(false, Some("a"), "b", true, false), Err(NoRepair::NoRed));
+        assert_eq!(repair(true, Some("a"), "b", false, false), Err(NoRepair::NoProof), "a guessed fix replays free");
+        assert_eq!(repair(true, Some("a"), "b", true, true), Err(NoRepair::AlreadyRepaired), "a second free try");
+    }
+
+    #[test]
+    fn proof_is_a_measurement_line() {
+        assert!(has_proof("Fix the radio\n\nMeasured: nmcli radio wifi => enabled, the piece read off\n"));
+        assert!(!has_proof("Fix the radio\n\nMeasured:\n"), "an empty proof");
+        assert!(!has_proof("Fix the radio, probably a race"));
     }
 
     #[test]

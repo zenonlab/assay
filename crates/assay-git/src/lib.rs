@@ -106,6 +106,13 @@ pub fn head(root: &Path) -> Result<String, String> {
     output(c, "rev-parse")
 }
 
+/// Messages of the commits after `base` up to `HEAD` (empty when HEAD is `base`).
+pub fn messages_since(root: &Path, base: &str) -> Result<String, String> {
+    let mut c = git(root);
+    c.args(["log", "--format=%B"]).arg(format!("{base}..HEAD"));
+    output(c, "log")
+}
+
 /// Root of the work tree holding `dir` (measured by git, never guessed from `..`).
 pub fn toplevel(dir: &Path) -> Result<String, String> {
     let mut c = git(dir);

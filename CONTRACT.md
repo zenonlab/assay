@@ -31,9 +31,11 @@ C7  Test-time quota: a reservoir refilled by one second every `ratio` seconds, c
     green is charged, once; a mutation run charges everything it plays; settings in the project's file,
     missing or not a whole number => REFUSED (never a default).
 C8  A quota refusal names the NEXT TASK (the first open line of the project's work list), never "wait".
-C9  Repair: empty reservoir BUT background reds AND code key changed since the last red => the reds ALONE
-    replay; unchanged code => refused. Every other test waits in the background queue in C4 rank order
-    (a new test first), never in arrival order.
+C9  Repair: empty reservoir BUT background reds AND code key changed since the last red AND a commit since
+    that red carrying a `Measured: <command> => <what it showed>` line AND none of these reds repaired
+    before => the reds ALONE replay, ONCE; otherwise refused, the reason named. The order after a red
+    says: measure, fix, replay once, and names the next task to do meanwhile. Every other test waits in
+    the background queue in C4 rank order (a new test first), never in arrival order.
 C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key, date, red message),
     cleared only by a command that writes the cause.
 C11 Background queue: one test at a time, one background run (kernel lock), yields as soon as a bench
@@ -69,11 +71,13 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     types translation, fixture, covered, oracle); a dead exception is red. Exit 0 clean, 1 findings, 2 could
     not measure. `--only a,b` judges a subset (exceptions of the other gates neither used nor dead). Tests:
     `crates/assay-gates` (`personal`, `scan`, `the_repository_passes_its_own_gates`).
+C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
+    bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
 `cargo test`: this repository passes its own `assay gates`, C21) and `.githooks/` (`git config core.hooksPath
 .githooks`) refuse otherwise.
-The public repository receives `tools/publish.sh` only: the current tree as ONE commit on top of the
+The public repository receives `stack publish` only (https://github.com/zenonlab/forge): the current tree as ONE commit on top of the
 public main, under the publishing identity, tree and message scanned first; the working history stays
-on the machine.
+on the machine. The gates judging the tree are the installed `assay`; this tree already passed its own gates at commit (pre-commit, C21).
