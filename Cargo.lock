@@ -7,6 +7,7 @@ name = "assay"
 version = "0.0.0"
 dependencies = [
  "assay-config",
+ "assay-copies",
  "assay-gates",
  "assay-git",
  "assay-mutate",
@@ -19,6 +20,10 @@ dependencies = [
 
 [[package]]
 name = "assay-config"
+version = "0.0.0"
+
+[[package]]
+name = "assay-copies"
 version = "0.0.0"
 
 [[package]]

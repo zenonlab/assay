@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 assay-config = { path = "../assay-config" }
+assay-copies = { path = "../assay-copies" }
 assay-gates = { path = "../assay-gates" }
 assay-git = { path = "../assay-git" }
 assay-mutate = { path = "../assay-mutate" }

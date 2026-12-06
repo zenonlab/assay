@@ -1042,6 +1042,155 @@ fn gates(dir: &Path, rest: &[String]) -> i32 {
     code
 }
 
+/// `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...`: copied blocks between the
+/// files under the paths (crate `assay-copies`, jscpd's verdict). Prints the number of copies on the first line,
+/// then with `--list` one line per copy: `<language> <file> <first> <last> <file> <first> <last>`.
+/// `--ignore` names path components to skip (`*` = any run of characters inside one component). Code 2 = refused.
+fn copies(dir: &Path, rest: &[String]) -> i32 {
+    let mut s = assay_copies::Settings { min_lines: 5, min_tokens: 50 };
+    let (mut ignore, mut list, mut paths) = (Vec::<String>::new(), false, Vec::<String>::new());
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        let num = |v: Option<&String>| v.and_then(|v| v.parse::<usize>().ok());
+        match a.as_str() {
+            "--min-lines" => match num(it.next()) {
+                Some(n) => s.min_lines = n as u32,
+                None => return refuse_copies("--min-lines takes a number"),
+            },
+            "--min-tokens" => match num(it.next()) {
+                Some(n) if n > 0 => s.min_tokens = n,
+                _ => return refuse_copies("--min-tokens takes a number above 0"),
+            },
+            "--ignore" => match it.next() {
+                Some(v) => ignore.extend(v.split(',').filter(|p| !p.is_empty()).map(String::from)),
+                None => return refuse_copies("--ignore takes a list"),
+            },
+            "--list" => list = true,
+            // Parity proof with jscpd: `--tokens <out dir> <file>...` writes each file's tokens to
+            // `<out dir>/<file, / as __>.tok`, one `line|value` per token, value escaped as JSON.stringify does.
+            "--tokens" => {
+                let Some(out) = it.next() else { return refuse_copies("--tokens takes an output folder") };
+                for f in it.by_ref() {
+                    let Some(lang) = assay_copies::Lang::of(f) else { return refuse_copies(&format!("{f}: no known language")) };
+                    let Ok(text) = std::fs::read_to_string(dir.join(f)) else { return refuse_copies(&format!("{f}: unreadable")) };
+                    let mut s = String::new();
+                    for (line, v) in assay_copies::token_values(lang, &text) {
+                        s.push_str(&format!("{line}|"));
+                        for c in v.chars() {
+                            match c {
+                                '\\' => s.push_str("\\\\"),
+                                '"' => s.push_str("\\\""),
+                                '\n' => s.push_str("\\n"),
+                                '\r' => s.push_str("\\r"),
+                                '\t' => s.push_str("\\t"),
+                                '\u{8}' => s.push_str("\\b"),
+                                '\u{c}' => s.push_str("\\f"),
+                                c if (c as u32) < 0x20 => s.push_str(&format!("\\u{:04x}", c as u32)),
+                                c => s.push(c),
+                            }
+                        }
+                        s.push('\n');
+                    }
+                    let name = Path::new(out).join(format!("{}.tok", f.replace('/', "__")));
+                    if std::fs::write(&name, s).is_err() {
+                        return refuse_copies(&format!("{}: unwritable", name.display()));
+                    }
+                }
+                return 0;
+            }
+            p if p.starts_with("--") => return refuse_copies(&format!("unknown option {p}")),
+            p => paths.push(p.to_string()),
+        }
+    }
+    let files = match copies_files(dir, &paths, &ignore) {
+        Ok(f) => f,
+        Err(why) => return refuse_copies(&why),
+    };
+    let mut sources = Vec::new();
+    for f in files.iter().rev() {
+        let Some(lang) = assay_copies::Lang::of(f) else { continue };
+        match std::fs::read(dir.join(f)) {
+            Ok(b) => sources.push(assay_copies::Source { name: f.clone(), lang, text: String::from_utf8_lossy(&b).into_owned() }),
+            Err(e) => return refuse_copies(&format!("{f}: {e}")),
+        }
+    }
+    let found = assay_copies::detect(&sources, &s);
+    println!("{}", found.len());
+    if list {
+        for c in &found {
+            let n = |i: usize| &sources[i].name;
+            println!("{} {} {} {} {} {} {}", c.lang.name(), n(c.a.0), c.a.1, c.a.2, n(c.b.0), c.b.1, c.b.2);
+        }
+    }
+    0
+}
+
+/// The files `assay copies` reads, in jscpd's finder order (before jscpd reverses it). ⚠️ The order decides which
+/// side of a copy is `b` and, for a block in three files, which pair is reported: NEVER sort or dedupe differently.
+fn copies_files(dir: &Path, paths: &[String], ignore: &[String]) -> Result<Vec<String>, String> {
+    if paths.is_empty() {
+        return Err("no path given".into());
+    }
+    if let Some(p) = paths.iter().find(|p| !dir.join(p).exists()) {
+        return Err(format!("{p} does not exist"));
+    }
+    let skip = |name: &str| ignore.iter().any(|p| glob_component(p, name));
+    let mut files = Vec::new();
+    // fast-glob 3.3.3 (jscpd's finder) runs its STATIC patterns (a file named on the command line) before every
+    // folder pattern, each group in the order given.
+    let (named, folders): (Vec<&String>, Vec<&String>) = paths.iter().partition(|p| dir.join(p).is_file());
+    for p in named.into_iter().chain(folders) {
+        walk_copies(&dir.join(p), p, &skip, &mut files);
+    }
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|f| seen.insert(f.clone()));
+    Ok(files)
+}
+
+fn refuse_copies(why: &str) -> i32 {
+    say(&format!("assay copies: REFUSED: {why}"));
+    2
+}
+
+/// One path component against a pattern where `*` matches any run of characters.
+fn glob_component(pat: &str, name: &str) -> bool {
+    match pat.split_once('*') {
+        None => pat == name,
+        Some((head, tail)) => {
+            name.len() >= head.len() && name.starts_with(head) && {
+                let rest = &name[head.len()..];
+                (0..=rest.len()).filter(|&i| rest.is_char_boundary(i)).any(|i| glob_component(tail, &rest[i..]))
+            }
+        }
+    }
+}
+
+/// jscpd's reading order (fast-glob): breadth-first, a folder's files before its subfolders' files, names in
+/// the order of a Windows drive (compared upper-cased). jscpd then reads the list from its END: when one block is
+/// in three files, which pair is reported depends on it, so it is kept identical (the count of the copy gate
+/// is the same either way on pairwise copies).
+fn walk_copies(full: &Path, rel: &str, skip: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
+    if full.is_file() {
+        out.push(rel.replace('\\', "/"));
+        return;
+    }
+    let mut queue = std::collections::VecDeque::from([(full.to_path_buf(), rel.trim_end_matches('/').to_string())]);
+    while let Some((d, r)) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut names: Vec<(String, PathBuf)> =
+            rd.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).filter(|(n, _)| !skip(n)).collect();
+        names.sort_by_key(|(n, _)| n.to_ascii_uppercase());
+        for (n, p) in names {
+            let child = if r == "." { n.clone() } else { format!("{r}/{n}") };
+            if p.is_dir() {
+                queue.push_back((p, child));
+            } else {
+                out.push(child);
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -1056,6 +1205,7 @@ fn main() {
         Some("probe") => probe::probe(&args[1..]),
         // The shared gates (English, machine paths, personal data) on the tracked files: 0 clean, 1 findings, 2 cannot measure.
         Some("gates") => gates(&dir, &args[1..]),
+        Some("copies") => copies(&dir, &args[1..]),
         Some("check") => match load(&dir) {
             Ok(_) => {
                 say("assay.conf read whole: OK");
@@ -1067,7 +1217,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | check | gates [--only a,b]");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | check | gates [--only a,b] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
             REFUSED
         }
     };
@@ -1076,7 +1226,34 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::selector_refusal;
+    use super::{copies_files, glob_component, selector_refusal};
+
+    /// jscpd's finder order (fast-glob 3.3.3), measured against jscpd on 2026-12-06: files named on the command
+    /// line first, then each folder breadth-first, names compared upper-cased; `--ignore` skips a whole component.
+    #[test]
+    fn copies_reads_files_in_jscpd_order() {
+        let root = std::env::temp_dir().join(format!("assay-copies-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in ["t/b/y.rs", "t/b/x.rs", "t/c.rs", "t/A.rs", "t/proto-z/q.rs", "named.sh"] {
+            let p = root.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "x").unwrap();
+        }
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let got = copies_files(&root, &s(&["t", "named.sh"]), &s(&["proto-*"]));
+        let missing = copies_files(&root, &s(&["t", "gone"]), &[]);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(got.unwrap(), s(&["named.sh", "t/A.rs", "t/c.rs", "t/b/x.rs", "t/b/y.rs"]));
+        assert_eq!(missing.unwrap_err(), "gone does not exist");
+        assert!(copies_files(&root, &[], &[]).is_err(), "no path = refused");
+    }
+
+    #[test]
+    fn ignore_pattern_matches_one_component() {
+        assert!(glob_component("proto-*", "proto-slint") && glob_component("target", "target"));
+        assert!(glob_component("*-x*", "a-xb") && !glob_component("proto-*", "my-proto-a"));
+        assert!(!glob_component("target", "targets") && glob_component("*", ""));
+    }
 
     /// A failed selector is never a mute refusal: cause, time and output (or its absence) are named.
     #[test]

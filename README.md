@@ -27,5 +27,10 @@ no account name, no word of your private list (`PERSONAL_DATA_GUARD_TERMS_FILE`,
 outside the repository). Exit 0 clean, 1 findings, 2 could not measure. Typed exceptions: `.assay-gates`
 (C21 of [CONTRACT.md](CONTRACT.md)).
 
+## Copied code
+`assay copies --ignore 'node_modules,target' src tests`: blocks copied from one file to another (Rust, shell,
+PowerShell; 5 lines and 50 tokens by default), the same verdict as jscpd 4.3.0 with no Node, about 0.1 s for a
+tree of 600 files. `--list` names each copy (C23 of [CONTRACT.md](CONTRACT.md)).
+
 ## License
 MIT.
