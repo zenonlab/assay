@@ -111,6 +111,9 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     back as context. State per user (`assay-os::user_state_dir`), bounded: 300 greens, 50 pending, 30 reports.
     Tests: `crates/assay-agent` (`refuses_the_same_key...`, `every_harness_answer...`, `counts_a_replay...`, `a_shell_write_before_a_test...`),
     `crates/assay-json`.
+C27 A GREEN prepare step's output is dropped, except its `assay-note <text>` lines, said in the bench log after
+    `<step> done`: a step that splits its own time (a VM start: door, boot) is read in the verdict.
+    Tests: `crates/assay/src/plan.rs` (`notes`).
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

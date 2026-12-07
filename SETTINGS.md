@@ -62,7 +62,7 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `ceiling` | Queue: the ceiling of a test without one in its header. |
 | `reserve` | Queue: foreground time kept for the step's own preparation, out of its budget. |
 | `count-word` | The word after the number of tests run (`passed;`): zero counted is red. |
-| `fingerprint` | Prepare: command printing what the target holds; a change runs the step. A run may print `assay-reset <step>`. |
+| `fingerprint` | Prepare: command printing what the target holds; a change runs the step. A run may print `assay-reset <step>` and `assay-note <text>` (said in the log, C27). |
 | `before`, `after`, `after-budget` | Queue: command before playing; command reading the played output on stdin, and its budget. |
 | `unknown-code` | Exit code meaning "target unreachable": unknown, never green. |
 | `only-with` | Steps that must run in the same bench for this one to run. |

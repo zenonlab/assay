@@ -47,6 +47,12 @@ pub fn resets(output: &str) -> Vec<String> {
     output.lines().filter_map(|l| l.trim_end_matches('\r').strip_prefix("assay-reset ")).map(|s| s.trim().to_string()).collect()
 }
 
+/// Lines a GREEN prepare step reports to the bench log (`assay-note <text>`), the rest of its output dropped: a
+/// step that splits its own time (a VM start: door, boot) is read in the verdict, never lost.
+pub fn notes(output: &str) -> Vec<String> {
+    output.lines().filter_map(|l| l.trim_end_matches('\r').strip_prefix("assay-note ")).map(|s| s.trim().to_string()).collect()
+}
+
 /// What a SLOW prepare step said, its directives left out (last 5 lines): the step names its own parts
 /// (`copy 1.2 s, install 5.5 s`), so the overrun is read in the bench log, never guessed.
 pub fn slow_words(output: &str) -> String {
@@ -228,6 +234,8 @@ mod tests {
         assert_eq!(budget("assay-budget deps\n", 20_000, &e), Ok(("deps".into(), 30_000)));
         assert!(budget("assay-budget free\n", 20_000, &e).unwrap_err().contains("does not declare"));
         assert_eq!(resets("assay-reset program\nassay-reset package\n"), vec!["program", "package"]);
+        assert_eq!(notes("noise\nassay-note VM start: door 2 s\r\nassay-reset x\n"), vec!["VM start: door 2 s"]);
+        assert!(notes("VM start: door 2 s\n").is_empty());
         assert_eq!(slow_words("a\r\n\nassay-budget x\nb\nc\nd\ne\nf\r\nassay-reset y\n"), "b\nc\nd\ne\nf");
     }
 

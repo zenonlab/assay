@@ -310,6 +310,10 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     }
     let (which, budget) = plan::budget(&r.output, st.budget_ms, &st.exceptions)?;
     say(&format!("{} done ({ms} ms, {which})", st.name));
+    // C27: what a green step reports (`assay-note`) reaches the log; the rest of its output is dropped.
+    for note in plan::notes(&r.output) {
+        say(&note);
+    }
     // A deployment mark is kept even when slow: it states what the target really holds.
     if !hold(b, &st.name, &which, ms, budget) {
         say(&plan::slow_words(&r.output));
