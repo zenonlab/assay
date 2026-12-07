@@ -184,6 +184,37 @@ pub fn parse_added(diff: &str) -> Vec<(String, usize, String)> {
     out
 }
 
+/// A key of the exact state of the files of `dir` (tracked and untracked outside .gitignore): each
+/// path with its size and write time, hashed. WARNING: never `git add` on a throwaway index for this: it
+/// HASHES every file (11 s measured on a large home repository) where a stat costs nothing (100 ms for
+/// 3,500 files). Outside a repository: `None` (no key, so no claim about the state).
+pub fn state_key(dir: &Path) -> Option<String> {
+    let mut c = git(dir);
+    c.args(["ls-files", "-z", "-c", "-o", "--exclude-standard", "--full-name", "--", "."]);
+    let o = c.output().ok().filter(|o| o.status.success())?;
+    let top = toplevel(dir).ok()?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: &[u8]| {
+        for x in b {
+            h ^= u64::from(*x);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for p in o.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        eat(p);
+        let path = Path::new(&top).join(String::from_utf8_lossy(p).as_ref());
+        match std::fs::metadata(&path) {
+            Ok(m) => {
+                eat(&m.len().to_le_bytes());
+                let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+                eat(&t.to_le_bytes());
+            }
+            Err(_) => eat(b"\0gone"),
+        }
+    }
+    Some(format!("{h:016x}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

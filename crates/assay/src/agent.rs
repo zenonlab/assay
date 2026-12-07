@@ -1,0 +1,226 @@
+//! `assay agent <pre|post|post-failure|stop|start> [--harness <name>]`: the I/O shell of the coding-agent
+//! hooks (CONTRACT C24). It reads ONE hook payload on stdin and prints the harness's answer; every decision
+//! is in `assay-agent` (pure), every system fact in `assay-os` / `assay-git`.
+//! WARNING: FAIL-OPEN, always exit 0: a bug of OURS must never block an agent's tool call (a hook that
+//! blocks by accident gets switched off, with everything it protected). Exit 2 is a refusal for several
+//! harnesses: never returned here; a refusal is the harness's own JSON answer (`harnesses.txt`).
+//! State (per user, never per repository): `assay_os::user_state_dir()/agent/`, every file bounded.
+
+use assay_agent::report::Report;
+use assay_agent::{Ledger, answer, green_output, harnesses, refusal, signature, test_paths};
+use assay_json::Value;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// Waiting test runs (started, verdict not read yet): the newest kept (space is declared).
+const PENDING_MAX: usize = 50;
+/// Transcript bytes read per Stop at most: a 2 GB transcript is caught up over several turns.
+const REPORT_CHUNK: u64 = 64 << 20;
+/// Session reports kept, the newest.
+const REPORTS_MAX: usize = 30;
+/// Causes shown in a report.
+const CAUSES: usize = 8;
+
+fn state() -> Option<PathBuf> {
+    let d = assay_os::user_state_dir()?.join("agent");
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
+}
+
+fn safe(id: &str) -> String {
+    id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(80).collect()
+}
+
+/// The key of a test run: its verdict-rendering part + the exact state of each folder it runs in.
+fn key(command: &str, cwd: &str) -> String {
+    let mut dirs = test_paths(command, &assay_os::home());
+    if dirs.is_empty() {
+        dirs.push(cwd.to_string());
+    }
+    let states: Vec<String> = dirs.iter().map(|d| format!("{d}={}", assay_git::state_key(Path::new(d)).unwrap_or_else(|| "none".into()))).collect();
+    format!("{} @ {}", signature(command), states.join(" "))
+}
+
+fn now_text() -> String {
+    let s = assay_os::now();
+    let (d, r) = (s / 86_400, s % 86_400);
+    // Civil date from days (H. Hinnant), UTC.
+    let z = d as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", r / 3600, r % 3600 / 60)
+}
+
+fn with_lock<T>(dir: &Path, f: impl FnOnce() -> T) -> Option<T> {
+    let _l = assay_os::lock(&dir.join("lock")).ok()?;
+    Some(f())
+}
+
+/// Pending runs: `id \t key \t command` lines.
+fn pending_take(dir: &Path, id: &str) -> Option<(String, String)> {
+    let p = dir.join("pending.tsv");
+    let text = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut found = None;
+    let rest: String = text
+        .lines()
+        .filter(|l| {
+            let mut f = l.splitn(3, '\t');
+            if f.next() == Some(id) {
+                found = Some((f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string()));
+                false
+            } else {
+                true
+            }
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let _ = std::fs::write(&p, rest);
+    found
+}
+
+fn pending_put(dir: &Path, id: &str, key: &str, command: &str) {
+    let p = dir.join("pending.tsv");
+    let mut lines: Vec<String> = std::fs::read_to_string(&p).unwrap_or_default().lines().filter(|l| !l.starts_with(&format!("{id}\t"))).map(String::from).collect();
+    lines.push(format!("{id}\t{key}\t{}", command.replace(['\t', '\n', '\r'], " ")));
+    let n = lines.len();
+    if n > PENDING_MAX {
+        lines.drain(..n - PENDING_MAX);
+    }
+    let _ = std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>());
+}
+
+/// The id pairing a `pre` with its `post`: the harness's tool-call id, else the command itself.
+fn call_id(v: &Value, command: &str) -> String {
+    v.str_at("tool_use_id").map(String::from).unwrap_or_else(|| format!("cmd-{:016x}", fnv(command)))
+}
+
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn pre(v: &Value, harness: &str) -> Option<String> {
+    let command = v.get("tool_input")?.str_at("command")?.to_string();
+    if !assay_agent::is_test(&command) {
+        return None;
+    }
+    let dir = state()?;
+    let k = key(&command, v.str_at("cwd").unwrap_or("."));
+    let ledger = Ledger::read(&std::fs::read_to_string(dir.join("green.tsv")).unwrap_or_default());
+    if let Some(why) = refusal(&command, &k, &ledger) {
+        return answer(harness, "deny", &why);
+    }
+    with_lock(&dir, || pending_put(&dir, &call_id(v, &command), &k, &command));
+    None
+}
+
+fn post(v: &Value, failed: bool) -> Option<String> {
+    let command = v.get("tool_input")?.str_at("command")?.to_string();
+    if !assay_agent::is_test(&command) {
+        return None;
+    }
+    let dir = state()?;
+    let id = call_id(v, &command);
+    with_lock(&dir, || {
+        let (k, _) = pending_take(&dir, &id)?;
+        let out = v.get("tool_response").map(Value::all_text).unwrap_or_default();
+        if failed || !green_output(&out) {
+            return None;
+        }
+        let p = dir.join("green.tsv");
+        let mut ledger = Ledger::read(&std::fs::read_to_string(&p).unwrap_or_default());
+        ledger.add(&k, &now_text(), &command);
+        std::fs::write(&p, ledger.write()).ok()
+    });
+    None
+}
+
+/// Reads the transcript from where the last Stop left it, at most `REPORT_CHUNK` bytes, whole lines only.
+fn stop(v: &Value) -> Option<String> {
+    let sid = safe(v.str_at("session_id")?);
+    let transcript = PathBuf::from(v.str_at("transcript_path")?);
+    let dir = state()?.join("reports");
+    std::fs::create_dir_all(&dir).ok()?;
+    let saved = dir.join(format!("{sid}.state"));
+    let text = std::fs::read_to_string(&saved).unwrap_or_default();
+    let (head, body) = text.split_once('\n').unwrap_or(("", ""));
+    let mut f = std::fs::File::open(&transcript).ok()?;
+    let size = f.metadata().ok()?.len();
+    let (mut offset, mut report, mut partial) = match head.split_once(' ') {
+        Some((o, p)) => (o.parse::<u64>().unwrap_or(0), Report::from_json(body), p.to_string()),
+        None if size > REPORT_CHUNK => (size - REPORT_CHUNK, Report::default(), format!("read from byte {}: the start of the session is missing", size - REPORT_CHUNK)),
+        None => (0, Report::default(), "whole".into()),
+    };
+    if offset > size {
+        (offset, report, partial) = (0, Report::default(), "whole".into());
+    }
+    f.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = Vec::new();
+    f.take(REPORT_CHUNK).read_to_end(&mut buf).ok()?;
+    let mut lines: &[u8] = &buf;
+    if offset > 0 && partial != "whole" && head.is_empty() {
+        // A first read in the middle of a line: skip to the next whole line.
+        let start = lines.iter().position(|b| *b == b'\n').map(|i| i + 1).unwrap_or(lines.len());
+        lines = &lines[start..];
+        offset += start as u64;
+    }
+    let end = lines.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+    for l in lines[..end].split(|b| *b == b'\n') {
+        report.line(&String::from_utf8_lossy(l));
+    }
+    offset += end as u64;
+    std::fs::write(&saved, format!("{offset} {partial}\n{}", report.to_json())).ok()?;
+    let say = if partial == "whole" { String::new() } else { format!(" ({partial})") };
+    std::fs::write(dir.join(format!("{sid}.txt")), format!("Session {sid}{say}\n{}\n", report.text(CAUSES))).ok()?;
+    prune(&dir);
+    None
+}
+
+/// The newest `REPORTS_MAX` sessions are kept, by write time.
+fn prune(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut states: Vec<(std::time::SystemTime, PathBuf)> = rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "state")).filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    states.sort();
+    let n = states.len();
+    for (_, p) in states.into_iter().take(n.saturating_sub(REPORTS_MAX)) {
+        let _ = std::fs::remove_file(p.with_extension("txt"));
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn start(v: &Value, harness: &str) -> Option<String> {
+    let sid = safe(v.str_at("session_id")?);
+    let text = std::fs::read_to_string(state()?.join("reports").join(format!("{sid}.txt"))).ok()?;
+    answer(harness, "context", &format!("Where this session lost its time (measured by `assay agent`):\n{text}The costliest cause first: do not repeat it."))
+}
+
+pub fn agent(args: &[String]) -> i32 {
+    let event = args.first().map(String::as_str).unwrap_or("");
+    let harness = args.iter().position(|a| a == "--harness").and_then(|i| args.get(i + 1)).map(String::as_str).unwrap_or("claude");
+    if !harnesses().iter().any(|h| h == harness) || !matches!(event, "pre" | "post" | "post-failure" | "stop" | "start") {
+        // A wiring mistake is said on stderr (the harness shows it), and still never blocks.
+        eprintln!("assay agent: usage `assay agent <pre|post|post-failure|stop|start> [--harness {}]`", harnesses().join("|"));
+        return 0;
+    }
+    let mut input = String::new();
+    if std::io::stdin().read_to_string(&mut input).is_err() {
+        return 0;
+    }
+    let Ok(v) = assay_json::parse(&input) else { return 0 };
+    let out = match event {
+        "pre" => pre(&v, harness),
+        "post" => post(&v, false),
+        "post-failure" => post(&v, true),
+        "stop" => stop(&v),
+        _ => start(&v, harness),
+    };
+    if let Some(o) = out {
+        println!("{o}");
+    }
+    0
+}

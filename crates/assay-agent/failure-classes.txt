@@ -1,0 +1,26 @@
+# Failure classes of an agent's tool calls, read by the session report (crate assay-agent, CONTRACT C24).
+# `<class> <substring>`: the first line whose substring the failure text contains (case ignored) names it.
+# Outputs come from tools and hooks in any language: a class may carry several substrings, one line each.
+hook-refusal hook error:
+hook-refusal action refused
+operator-refusal doesn't want to proceed
+operator-refusal rejected
+edit-missed string to replace not found
+edit-missed has not been read
+edit-missed modified since
+edit-missed not unique
+cut-by-delay exit code 143
+cut-by-delay timed out
+shell-syntax syntax error
+shell-syntax unexpected eof
+shell-syntax unexpected token
+shell-syntax bad substitution
+shell-syntax parsererror
+missing no such file
+missing not found
+missing cannot find
+missing does not exist
+build error[e
+build could not compile
+red-test failed
+red-test panicked

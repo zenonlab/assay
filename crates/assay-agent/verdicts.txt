@@ -1,0 +1,61 @@
+# What a coding agent's shell command says, read by the agent hooks (crate assay-agent, CONTRACT C24).
+# DATA, never code: a new test runner or a new read-only tool is one line here.
+#   words <w>...   a command that RENDERS A VERDICT on code: these consecutive words (a word matches a token
+#                  whose last path segment is it, `.exe` allowed: `forge` = `forge.exe` = a full path ending in forge)
+#   file <glob>    a command running a script whose last path segment matches (one `*`)
+#   read <w>       a command starting with this word only READS (it never runs a test it names)
+#   red <w>        a word of an output that is not green (case ignored; `0 failed`, `failed: 0` are green)
+words cargo test
+words cargo nextest
+words npm test
+words npm run test
+words npm run ci
+words npx vitest
+words npx stryker
+words vitest run
+words node --test
+words ctest
+words pytest
+words forge test
+words assay run
+words assay gates
+words stack check
+words stack fleet
+file verifier.sh
+file banc.sh
+file juges.ps1
+file test-*.ps1
+file test-*.sh
+file test-*.mjs
+file juge-*.ps1
+file juge-*.py
+file preuve-*.ps1
+file mesure-*.ps1
+read git
+read grep
+read rg
+read echo
+read cat
+read type
+read ls
+read dir
+read head
+read tail
+read sed
+read Get-Content
+read Get-ChildItem
+read Select-String
+read Write-Output
+red red
+red rouge
+red failed
+red fail
+red failure
+red failures
+red panicked
+red blind
+red aveugle
+red refused
+red error
+red errors
+red erreur

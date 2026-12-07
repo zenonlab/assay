@@ -1,0 +1,13 @@
+# How each coding-agent harness wants a hook's answer (crate assay-agent, CONTRACT C24). DATA, never code:
+# a new harness is lines here, then `--harness <name>` in its hook wiring.
+#   <harness> <answer> <template>   %TEXT% = the message as a JSON string.
+#   answers: deny (refuse the tool call, before it runs) · context (text given to the agent at session start)
+# Every line cites what proves it; a harness without a line for an answer gets NOTHING for it (declared).
+# The input side is shared by all three (`tool_input.command`, `cwd`, `session_id`, `transcript_path`).
+# claude: Claude Code hooks reference (PreToolUse permissionDecision, SessionStart additionalContext), seen live.
+claude deny {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%TEXT%}}
+claude context {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":%TEXT%}}
+# codex: Codex CLI hooks use the Claude Code PreToolUse answer (seen live on Codex 0.146.0).
+codex deny {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%TEXT%}}
+# gemini: Gemini CLI hooks reference, BeforeTool (its session-start answer not measured yet: none given).
+gemini deny {"decision":"deny","reason":%TEXT%}

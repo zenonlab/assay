@@ -1,0 +1,396 @@
+//! What a coding agent does with its shell, judged (CONTRACT C24). PURE: no file, no process, no clock.
+//! The I/O shell is `assay-agent-hook`; the forms a command can take are DATA (`verdicts.txt`).
+//!
+//! Why it exists: the costliest waste of an agent is its own method, not its tools: the same test run
+//! again on unchanged code, a heavy job left running after its proof. A rule an agent can recite and still
+//! break is stopped only by a hook that refuses.
+//! - `is_test`, `signature`, `test_paths`: what a command is, and the part that renders a verdict.
+//! - `green_output`: the output says green (in doubt: NOT green, so never a refusal of a useful run).
+//! - `Ledger`: the green runs, keyed by signature + exact state of the folders the test runs in.
+
+#![forbid(unsafe_code)]
+
+pub mod report;
+
+const VERDICTS: &str = include_str!("../verdicts.txt");
+const HARNESSES: &str = include_str!("../harnesses.txt");
+
+/// The harness's answer of kind `answer` (`deny`, `context`) carrying `text`, as its hook must print it;
+/// `None` when that harness has no such answer declared (then the hook prints nothing: declared, not silent).
+pub fn answer(harness: &str, answer: &str, text: &str) -> Option<String> {
+    HARNESSES.lines().filter(|l| !l.starts_with('#')).find_map(|l| {
+        let mut p = l.splitn(3, ' ');
+        (p.next()? == harness && p.next()? == answer).then(|| p.next().unwrap_or("").replace("%TEXT%", &assay_json::quote(text)))
+    })
+}
+
+/// The harnesses declared in `harnesses.txt`.
+pub fn harnesses() -> Vec<String> {
+    let mut h: Vec<String> = HARNESSES.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(|l| l.split(' ').next().map(String::from)).collect();
+    h.dedup();
+    h
+}
+
+/// Typed replays: what changed OUTSIDE the folders a test runs in. Written `#replay:<kind>` in the command.
+/// WARNING: a closed list; a free reason is refused (an exception nobody can judge is a hole).
+pub const REPLAYS: [(&str, &str); 3] = [
+    ("binary", "a program the test reads (outside the repository) was rebuilt or reinstalled"),
+    ("machine", "the machine state the test reads changed (VM, service, disk)"),
+    ("timing", "the test MEASURES a duration: repeating it is the measurement"),
+];
+/// The ledger keeps the newest green runs only (space is declared: about 60 KB).
+pub const LEDGER_MAX: usize = 300;
+
+struct Forms {
+    words: Vec<Vec<String>>,
+    files: Vec<String>,
+    reads: Vec<String>,
+    reds: Vec<String>,
+}
+
+fn forms() -> Forms {
+    let mut f = Forms { words: vec![], files: vec![], reads: vec![], reds: vec![] };
+    for line in VERDICTS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match kind {
+            "words" => f.words.push(rest.split_whitespace().map(str::to_lowercase).collect()),
+            "file" => f.files.push(rest.to_lowercase()),
+            "read" => f.reads.push(rest.to_lowercase()),
+            "red" => f.reds.push(rest.to_lowercase()),
+            // WARNING: an unknown kind is a broken list, refused by the test `the_list_reads_whole`.
+            _ => {}
+        }
+    }
+    f
+}
+
+/// Lines of `verdicts.txt` whose kind is unknown (the list must read whole).
+pub fn unknown_lines() -> Vec<String> {
+    VERDICTS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|l| !matches!(l.split(' ').next(), Some("words" | "file" | "read" | "red")))
+        .map(String::from)
+        .collect()
+}
+
+fn unquote(t: &str) -> &str {
+    t.trim_matches(|c| c == '\'' || c == '"' || c == '`' || c == '(' || c == ')')
+}
+
+/// The last path segment of a token, lowercase, `.exe` dropped.
+fn base(t: &str) -> String {
+    let t = unquote(t);
+    let b = t.rsplit(['/', '\\']).next().unwrap_or(t).to_lowercase();
+    b.strip_suffix(".exe").map(String::from).unwrap_or(b)
+}
+
+fn glob(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        Some((a, b)) => name.len() >= a.len() + b.len() && name.starts_with(a) && name.ends_with(b),
+        None => pattern == name,
+    }
+}
+
+/// The pieces of a command line: cut on `;`, `&&`, `||`, `|` and new lines. A naive cut (quotes are not
+/// honoured): a badly cut piece only gives another key (a run allowed), never a wrongful refusal.
+fn pieces(command: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let b = command.as_bytes();
+    let (mut start, mut i) = (0, 0);
+    while i < b.len() {
+        let cut = match b[i] {
+            b';' | b'\n' => 1,
+            b'&' | b'|' if i + 1 < b.len() && b[i + 1] == b[i] => 2,
+            b'|' => 1,
+            _ => 0,
+        };
+        if cut > 0 {
+            out.push(&command[start..i]);
+            i += cut;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push(&command[start..]);
+    out
+}
+
+fn piece_is_test(f: &Forms, piece: &str) -> bool {
+    let toks: Vec<&str> = piece.split_whitespace().collect();
+    if toks.first().is_some_and(|t| f.reads.contains(&base(t))) {
+        return false;
+    }
+    let bases: Vec<String> = toks.iter().map(|t| base(t)).collect();
+    f.words.iter().any(|w| bases.windows(w.len()).any(|win| win == w.as_slice()))
+        || bases.iter().any(|b| f.files.iter().any(|g| glob(g, b)))
+}
+
+/// Does this command run something that renders a verdict on code?
+pub fn is_test(command: &str) -> bool {
+    let f = forms();
+    pieces(command).iter().any(|p| piece_is_test(&f, p))
+}
+
+fn without_redirections(piece: &str) -> String {
+    let mut out = vec![];
+    let mut skip = false;
+    for t in piece.split_whitespace() {
+        if skip {
+            skip = false;
+            continue;
+        }
+        let r = t.trim_start_matches(|c: char| c.is_ascii_digit());
+        if r.starts_with('>') || r.starts_with('<') {
+            // `> file`, `2>&1`, `>file`: the target goes too.
+            let target = r.trim_start_matches(['>', '<', '&']);
+            if target.is_empty() && !r.contains('&') {
+                skip = true;
+            }
+            continue;
+        }
+        out.push(t);
+    }
+    out.join(" ")
+}
+
+/// The part of the command that renders the verdict: its test pieces, redirections and display around them
+/// gone (`| tail -5`, `> log 2>&1`, `echo code $?` never change a verdict).
+pub fn signature(command: &str) -> String {
+    let f = forms();
+    pieces(command)
+        .iter()
+        .filter(|p| piece_is_test(&f, p))
+        .map(|p| without_redirections(p).trim_end_matches(['\'', '"', '`', ')']).trim().to_string())
+        .collect::<Vec<_>>()
+        .join(" ; ")
+}
+
+/// A path written the way a shell on any system writes it, as `X:/...` on Windows forms or as is elsewhere:
+/// `/mnt/x/...` and `/x/...` (Windows drives seen from WSL and MSYS) become `X:/...`, `~/` the home.
+fn path_of(token: &str, home: &str) -> Option<String> {
+    let t = unquote(token).replace('\\', "/");
+    let b = t.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/' {
+        return Some(t);
+    }
+    if let Some(r) = t.strip_prefix("/mnt/") {
+        let mut c = r.chars();
+        if let (Some(d), Some('/')) = (c.next(), c.next()) {
+            return Some(format!("{}:/{}", d.to_ascii_uppercase(), &r[2..]));
+        }
+    }
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_lowercase() && b[2] == b'/' {
+        return Some(format!("{}:/{}", (b[1] as char).to_ascii_uppercase(), &t[3..]));
+    }
+    if let Some(r) = t.strip_prefix("~/") {
+        return Some(format!("{}/{r}", home.replace('\\', "/").trim_end_matches('/')));
+    }
+    if t.starts_with('/') && t.len() > 1 {
+        return Some(t);
+    }
+    None
+}
+
+/// The folders a test RUNS in: the paths of its test pieces and of the `cd` pieces, redirections gone.
+/// WARNING: never an output journal (`> log`, `cat log`): it changes every run, the key with it, and the
+/// guard would go silent.
+pub fn test_paths(command: &str, home: &str) -> Vec<String> {
+    let f = forms();
+    let mut out: Vec<String> = vec![];
+    for p in pieces(command) {
+        let cd = {
+            let first = p.split_whitespace().next().map(|t| base(t)).unwrap_or_default();
+            matches!(first.as_str(), "cd" | "pushd" | "set-location") || p.contains("sh -c 'cd ") || p.contains("sh -c \"cd ")
+        };
+        if !(cd || piece_is_test(&f, p)) {
+            continue;
+        }
+        for t in without_redirections(p).split_whitespace() {
+            if let Some(x) = path_of(t, home)
+                && !out.contains(&x)
+            {
+                out.push(x);
+            }
+        }
+    }
+    out
+}
+
+/// `Ok(None)`: no replay asked · `Ok(Some(kind))`: a typed replay · `Err(kind)`: an unknown kind.
+pub fn replay(command: &str) -> Result<Option<&'static str>, String> {
+    let Some(i) = command.find("#replay:") else { return Ok(None) };
+    let kind: String = command[i + 8..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    REPLAYS.iter().find(|(k, _)| *k == kind).map(|(k, _)| Some(*k)).ok_or(kind)
+}
+
+fn replays_said() -> String {
+    REPLAYS.iter().map(|(k, w)| format!("#replay:{k} ({w})")).collect::<Vec<_>>().join("; ")
+}
+
+/// Does the output say green? Any red word is NOT green, except when a zero counts it (`0 failed`,
+/// `failed: 0`); `code N` with N not zero is red; work sent to the background has no verdict yet.
+pub fn green_output(text: &str) -> bool {
+    let low = text.to_lowercase();
+    if low.contains("moved to the background") {
+        return false;
+    }
+    let f = forms();
+    let words: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+    for (i, w) in words.iter().enumerate() {
+        let zero_before = i > 0 && words[i - 1] == "0";
+        let zero_after = words.get(i + 1) == Some(&"0");
+        if f.reds.iter().any(|r| r == w) && !zero_before && !zero_after {
+            return false;
+        }
+        if *w == "code" && words.get(i + 1).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()) && *n != "0") {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Green {
+    pub key: String,
+    pub when: String,
+    pub command: String,
+}
+
+/// The green runs, oldest first, one line each: `key \t when \t command`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ledger(pub Vec<Green>);
+
+impl Ledger {
+    pub fn read(text: &str) -> Ledger {
+        Ledger(
+            text.lines()
+                .filter_map(|l| {
+                    let mut p = l.splitn(3, '\t');
+                    Some(Green { key: p.next()?.into(), when: p.next()?.into(), command: p.next().unwrap_or("").into() })
+                })
+                .collect(),
+        )
+    }
+    pub fn write(&self) -> String {
+        self.0.iter().map(|g| format!("{}\t{}\t{}\n", g.key, g.when, g.command)).collect()
+    }
+    pub fn add(&mut self, key: &str, when: &str, command: &str) {
+        self.0.retain(|g| g.key != key);
+        self.0.push(Green { key: key.into(), when: when.into(), command: command.replace(['\t', '\n', '\r'], " ").chars().take(200).collect() });
+        let n = self.0.len();
+        if n > LEDGER_MAX {
+            self.0.drain(..n - LEDGER_MAX);
+        }
+    }
+    pub fn find(&self, key: &str) -> Option<&Green> {
+        self.0.iter().find(|g| g.key == key)
+    }
+}
+
+/// Before a command runs: the refusal to say, or `None` to let it run.
+pub fn refusal(command: &str, key: &str, ledger: &Ledger) -> Option<String> {
+    if !is_test(command) {
+        return None;
+    }
+    match replay(command) {
+        Err(kind) => return Some(format!("REFUSED: unknown replay \"{kind}\". Closed kinds: {}.", replays_said())),
+        Ok(Some(_)) => return None,
+        Ok(None) => {}
+    }
+    let g = ledger.find(key)?;
+    Some(format!(
+        "REFUSED: this test is ALREADY GREEN on this exact code ({}): nothing changed since in the folders it runs in, \
+         running it again cannot teach anything. Take that green and do the next thing; change the code first if you \
+         expect another verdict. If what changed is OUTSIDE those folders, write a typed replay in the command: {}.",
+        g.when,
+        replays_said()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_reads_whole() {
+        assert!(unknown_lines().is_empty(), "{:?}", unknown_lines());
+        let f = forms();
+        assert!(!f.words.is_empty() && !f.files.is_empty() && !f.reads.is_empty() && !f.reds.is_empty());
+    }
+
+    #[test]
+    fn knows_the_fleet_test_commands_and_not_the_reads() {
+        for t in ["cargo test -p x", "sh tests/verifier.sh 98-vm", "forge.exe test -q", "C:/bin/assay gates --only heavy-door",
+            "stack fleet C:/x", "pwsh ./test-common.ps1", "wsl -d arch -u root -e sh -c 'cd /mnt/c/x && sh tests/verifier.sh'"] {
+            assert!(is_test(t), "{t}");
+        }
+        for t in ["git status", "cargo build --release", "ls tests", "grep verifier.sh x", "cat test-a.ps1"] {
+            assert!(!is_test(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn the_signature_ignores_display_and_redirections() {
+        let a = signature("cd x && sh tests/verifier.sh 98 2>&1 | tail -5");
+        let b = signature("cd x && sh tests/verifier.sh 98 > /tmp/l.log 2>&1; echo \"code $?\"; cat /tmp/l.log");
+        assert_eq!(a, b);
+        assert_eq!(a, "sh tests/verifier.sh 98");
+        assert_ne!(a, signature("sh tests/verifier.sh 64"));
+    }
+
+    #[test]
+    fn paths_are_those_of_the_test_and_the_cd_never_a_journal() {
+        let home = "C:\\Users\\u";
+        assert_eq!(test_paths("cd ~/Desktop/x && sh tests/verifier.sh > C:/tmp/l.log 2>&1; cat C:/tmp/l.log", home), ["C:/Users/u/Desktop/x"]);
+        assert_eq!(test_paths("wsl -e sh -c 'cd /mnt/c/a/b && sh tests/verifier.sh'", home), ["C:/a/b"]);
+        assert_eq!(test_paths("cd /c/a/b && cargo test", home), ["C:/a/b"]);
+        assert_eq!(test_paths("cd /home/u/p && cargo test", home), ["/home/u/p"]);
+    }
+
+    #[test]
+    fn green_only_on_a_clean_output() {
+        assert!(green_output("TOUT VERT (3 checks)\ntest result: ok. 5 passed; 0 failed"));
+        assert!(green_output("# pass 8\n# fail 0"));
+        assert!(!green_output("ROUGE x"));
+        assert!(!green_output("code 1"));
+        assert!(!green_output("test result: FAILED. 1 failed"));
+        assert!(!green_output("Command did not complete and was moved to the background"));
+    }
+
+    #[test]
+    fn refuses_the_same_key_allows_a_typed_replay_refuses_an_unknown_one() {
+        let mut l = Ledger::default();
+        l.add("k", "yesterday", "cargo test");
+        assert!(refusal("cargo test", "k", &l).unwrap().contains("ALREADY GREEN"));
+        assert!(refusal("cargo test", "k2", &l).is_none());
+        assert!(refusal("cargo test #replay:binary", "k", &l).is_none());
+        assert!(refusal("cargo test #replay:wish", "k", &l).unwrap().contains("unknown replay"));
+        assert!(refusal("git log", "k", &l).is_none());
+    }
+
+    #[test]
+    fn every_harness_answer_is_valid_json_carrying_the_text() {
+        assert_eq!(harnesses(), ["claude", "codex", "gemini"]);
+        for h in harnesses() {
+            let deny = answer(&h, "deny", "no \"way\"\n").unwrap_or_else(|| panic!("{h} has no deny"));
+            assert!(assay_json::parse(&deny).unwrap().all_text().contains("no \"way\"\n"), "{h}");
+        }
+        assert!(answer("claude", "context", "x").is_some());
+        assert!(answer("gemini", "context", "x").is_none());
+        assert!(answer("nobody", "deny", "x").is_none());
+    }
+
+    #[test]
+    fn the_ledger_is_bounded_and_round_trips() {
+        let mut l = Ledger::default();
+        for i in 0..LEDGER_MAX + 5 {
+            l.add(&format!("k{i}"), "w", "c\td");
+        }
+        assert_eq!(l.0.len(), LEDGER_MAX);
+        assert_eq!(l.0[0].key, "k5");
+        assert_eq!(Ledger::read(&l.write()), l);
+    }
+}

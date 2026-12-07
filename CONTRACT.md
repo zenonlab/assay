@@ -84,6 +84,16 @@ C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <pat
     copies; `--list` adds `<language> <file> <first> <last> <file> <first> <last>`. Exit 0 measured, 2 refused
     (missing path, unknown option). Tests: `crates/assay-copies` (`jscpd_quirks_are_kept`, values printed by
     jscpd itself), `copies_reads_files_in_jscpd_order`, `ignore_pattern_matches_one_component`.
+C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemini]`: hooks for ANY coding-agent
+    harness, one payload on stdin, the harness's own answer on stdout (`crates/assay-agent/harnesses.txt`: a new
+    harness = lines there), ALWAYS exit 0 (our bug never blocks a tool call). `pre` REFUSES a command that renders
+    a verdict (`verdicts.txt`, data) when the same signature already went green on the exact state of the folders
+    it runs in (git-listed files, size and write time); `#replay:binary|machine|timing` lets it run, any other
+    kind is refused. `post` records a green (`post-failure` never). `stop` reads the transcript from where it
+    left it (at most 64 MB a turn) and writes where the session lost its time, cause by cause; `start` gives it
+    back as context. State per user (`assay-os::user_state_dir`), bounded: 300 greens, 50 pending, 30 reports.
+    Tests: `crates/assay-agent` (`refuses_the_same_key...`, `every_harness_answer...`, `counts_a_replay...`),
+    `crates/assay-json`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

@@ -10,6 +10,7 @@
 //! WARNING: the configuration is read WHOLE before anything runs (C17); every exit path goes through
 //! `finish` (mutation restored, quota paid, full suite queued, background started, `on-exit` run).
 
+mod agent;
 mod plan;
 mod probe;
 mod settings;
@@ -1215,6 +1216,8 @@ fn main() {
         Some("background") if args.len() == 3 => background(Path::new(&args[1]), &args[2]),
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
         Some("probe") => probe::probe(&args[1..]),
+        // The coding-agent hooks (C24): one payload on stdin, the harness's answer on stdout, always exit 0.
+        Some("agent") => agent::agent(&args[1..]),
         // The shared gates (English, machine paths, personal data) on the tracked files: 0 clean, 1 findings, 2 cannot measure.
         Some("gates") => gates(&dir, &args[1..]),
         Some("copies") => copies(&dir, &args[1..]),
@@ -1229,7 +1232,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | check | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | check | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
             REFUSED
         }
     };

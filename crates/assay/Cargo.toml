@@ -10,6 +10,7 @@ path = "src/main.rs"
 doctest = false
 
 [dependencies]
+assay-agent = { path = "../assay-agent" }
 assay-config = { path = "../assay-config" }
 assay-copies = { path = "../assay-copies" }
 assay-gates = { path = "../assay-gates" }
@@ -20,3 +21,4 @@ assay-queue = { path = "../assay-queue" }
 assay-quota = { path = "../assay-quota" }
 assay-select = { path = "../assay-select" }
 assay-state = { path = "../assay-state" }
+assay-json = { path = "../assay-json" }

@@ -152,6 +152,29 @@ pub fn detach(program: &Path, args: &[String], dir: &Path, log: &Path) -> Result
     c.spawn().map(|ch| ch.id()).map_err(|e| format!("REFUSED: cannot detach {} ({e})", program.display()))
 }
 
+/// The folder where assay keeps state that belongs to the USER, not to a repository (the agent hooks'
+/// ledger and reports), by each system's own convention: Windows `%LOCALAPPDATA%\assay`, macOS
+/// `~/Library/Application Support/assay`, elsewhere `$XDG_STATE_HOME/assay` or `~/.local/state/assay`.
+/// `ASSAY_STATE_HOME` overrides it (tests, a shared machine). `None`: no home is known (refused by name).
+pub fn user_state_dir() -> Option<std::path::PathBuf> {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    if let Some(d) = var("ASSAY_STATE_HOME") {
+        return Some(d);
+    }
+    if cfg!(windows) {
+        return var("LOCALAPPDATA").map(|d| d.join("assay"));
+    }
+    if cfg!(target_os = "macos") {
+        return var("HOME").map(|h| h.join("Library/Application Support/assay"));
+    }
+    var("XDG_STATE_HOME").map(|d| d.join("assay")).or_else(|| var("HOME").map(|h| h.join(".local/state/assay")))
+}
+
+/// The user's home folder (`USERPROFILE` on Windows, `HOME` elsewhere), as text.
+pub fn home() -> String {
+    std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

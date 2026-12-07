@@ -1,0 +1,12 @@
+[package]
+name = "assay-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+# A sibling crate of this workspace, never a third-party library (zero external crates).
+[dependencies]
+assay-json = { path = "../assay-json" }

@@ -6,16 +6,25 @@ version = 4
 name = "assay"
 version = "0.0.0"
 dependencies = [
+ "assay-agent",
  "assay-config",
  "assay-copies",
  "assay-gates",
  "assay-git",
+ "assay-json",
  "assay-mutate",
  "assay-os",
  "assay-queue",
  "assay-quota",
  "assay-select",
  "assay-state",
+]
+
+[[package]]
+name = "assay-agent"
+version = "0.0.0"
+dependencies = [
+ "assay-json",
 ]
 
 [[package]]
@@ -32,6 +41,10 @@ version = "0.0.0"
 
 [[package]]
 name = "assay-git"
+version = "0.0.0"
+
+[[package]]
+name = "assay-json"
 version = "0.0.0"
 
 [[package]]

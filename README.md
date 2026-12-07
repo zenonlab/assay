@@ -34,5 +34,12 @@ outside the repository), no heavy program (a VM, a model server, a native build:
 PowerShell; 5 lines and 50 tokens by default), the same verdict as jscpd 4.3.0 with no Node, about 0.1 s for a
 tree of 600 files. `--list` names each copy (C23 of [CONTRACT.md](CONTRACT.md)).
 
+## Coding-agent hooks
+`assay agent <pre|post|post-failure|stop|start> --harness claude|codex|gemini`, wired as the harness's hooks
+(pre/post tool use on its shell tool, stop, session start). It refuses a test run again on code that has not
+changed since it went green, and reports where a session lost its time (failures, replays, background waits),
+cause by cause. Any harness: its answer format is a line of `crates/assay-agent/harnesses.txt`; the commands
+that render a verdict are lines of `verdicts.txt` (C24 of [CONTRACT.md](CONTRACT.md)).
+
 ## License
 MIT.
