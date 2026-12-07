@@ -24,6 +24,34 @@ pub fn answer(harness: &str, answer: &str, text: &str) -> Option<String> {
     })
 }
 
+/// Heavy development work still held when the agent stops its turn: `admit jobs --below 2` lines
+/// (`<pid>\t<priority>\t<yields>\t<age s>\t<name>`) minus the pids already said. Returns the pids to remember
+/// and the message, `None` when there is nothing new to say (each job is said ONCE: a bench VM kept on with
+/// reason is not nagged every turn).
+pub fn forgotten(jobs: &str, said: &[u32]) -> (Vec<u32>, Option<String>) {
+    let mut pids = vec![];
+    let mut lines = vec![];
+    for l in jobs.lines() {
+        let f: Vec<&str> = l.splitn(5, '\t').collect();
+        let (Some(pid), Some(name)) = (f.first().and_then(|p| p.parse::<u32>().ok()), f.get(4)) else { continue };
+        if said.contains(&pid) {
+            continue;
+        }
+        let age = f.get(3).and_then(|a| a.parse::<u64>().ok()).map_or(String::new(), |a| format!(", running for {} min", a / 60));
+        pids.push(pid);
+        lines.push(format!("- {name} (pid {pid}, priority {}{age})", f.get(1).unwrap_or(&"?")));
+    }
+    if pids.is_empty() {
+        return (pids, None);
+    }
+    let msg = format!(
+        "HEAVY WORK STILL RUNNING at the end of your turn (development work holding memory through the door):\n{}\n\
+         If its proof is done, stop it now; if it must stay on, say why in one line. Said once per job.",
+        lines.join("\n")
+    );
+    (pids, Some(msg))
+}
+
 /// The harnesses declared in `harnesses.txt`.
 pub fn harnesses() -> Vec<String> {
     let mut h: Vec<String> = HARNESSES.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(|l| l.split(' ').next().map(String::from)).collect();
@@ -118,9 +146,15 @@ fn pieces(command: &str) -> Vec<&str> {
     out
 }
 
+/// A piece that only reads: its first word is a `read` word and no `-i` / `--in-place` makes it write.
+fn reads_only(f: &Forms, piece: &str) -> bool {
+    let toks: Vec<&str> = piece.split_whitespace().collect();
+    toks.first().is_some_and(|t| f.reads.contains(&base(t))) && !toks.iter().any(|t| t.starts_with("-i") || *t == "--in-place")
+}
+
 fn piece_is_test(f: &Forms, piece: &str) -> bool {
     let toks: Vec<&str> = piece.split_whitespace().collect();
-    if toks.first().is_some_and(|t| f.reads.contains(&base(t))) {
+    if reads_only(f, piece) {
         return false;
     }
     let bases: Vec<String> = toks.iter().map(|t| base(t)).collect();
@@ -290,9 +324,32 @@ impl Ledger {
     }
 }
 
+/// Does a piece BEFORE the first test piece possibly change files (anything but `cd` and a `read` word,
+/// or a redirection to a file)? Then the key, measured before the command runs, says nothing about the
+/// code the test will see (`sed -i x && cargo test`, a sabotage): never refused.
+/// WARNING: in doubt it lets the run go: a wrongful refusal stops real work, a missed one costs one run.
+pub fn may_write_first(command: &str) -> bool {
+    let f = forms();
+    for p in pieces(command) {
+        if piece_is_test(&f, p) {
+            return false;
+        }
+        let Some(first) = p.split_whitespace().next().map(base) else { continue };
+        let reads = matches!(first.as_str(), "cd" | "pushd" | "set-location") || reads_only(&f, p);
+        let redirects = p.split_whitespace().any(|t| {
+            let r = t.trim_start_matches(|c: char| c.is_ascii_digit());
+            r.starts_with('>') && !r.starts_with(">&") && !r.contains("/dev/null")
+        });
+        if !reads || redirects {
+            return true;
+        }
+    }
+    false
+}
+
 /// Before a command runs: the refusal to say, or `None` to let it run.
 pub fn refusal(command: &str, key: &str, ledger: &Ledger) -> Option<String> {
-    if !is_test(command) {
+    if !is_test(command) || may_write_first(command) {
         return None;
     }
     match replay(command) {
@@ -369,6 +426,10 @@ mod tests {
         assert!(refusal("cargo test #replay:binary", "k", &l).is_none());
         assert!(refusal("cargo test #replay:wish", "k", &l).unwrap().contains("unknown replay"));
         assert!(refusal("git log", "k", &l).is_none());
+        // A gesture that may change files BEFORE the test: the key is stale, never refused.
+        assert!(refusal("sed -i s/a/b/ x.rs && cargo test", "k", &l).is_none());
+        assert!(refusal("echo x > y.rs; cargo test", "k", &l).is_none());
+        assert!(refusal("cd a && grep -c x f && cargo test 2>&1 > /tmp/log; sed -i s/a/b/ x", "k", &l).is_some());
     }
 
     #[test]
@@ -381,6 +442,17 @@ mod tests {
         assert!(answer("claude", "context", "x").is_some());
         assert!(answer("gemini", "context", "x").is_none());
         assert!(answer("nobody", "deny", "x").is_none());
+    }
+
+    #[test]
+    fn a_forgotten_heavy_job_is_said_once() {
+        let jobs = "19076\t0\tn\t1500\tbench VM\n200\t1\ty\t-\tbuild x\nbad line\n";
+        let (pids, msg) = forgotten(jobs, &[]);
+        assert_eq!(pids, [19076, 200]);
+        let msg = msg.unwrap();
+        assert!(msg.contains("bench VM (pid 19076, priority 0, running for 25 min)") && msg.contains("build x (pid 200, priority 1)"), "{msg}");
+        assert_eq!(forgotten(jobs, &[19076, 200]), (vec![], None));
+        assert_eq!(forgotten("", &[]), (vec![], None));
     }
 
     #[test]

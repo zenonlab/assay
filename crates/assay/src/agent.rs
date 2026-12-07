@@ -140,8 +140,34 @@ fn post(v: &Value, failed: bool) -> Option<String> {
     None
 }
 
+/// End of a turn: the session report, then heavy development work still held through the memory door.
+fn stop(v: &Value, harness: &str) -> Option<String> {
+    let _ = report(v);
+    if v.is_true("stop_hook_active") {
+        // The agent is already answering a Stop refusal: never a loop.
+        return None;
+    }
+    forgotten_work(v, harness)
+}
+
+/// `admit jobs --below 2` (the door's own list: development work, never what the human waits for). admit
+/// absent or silent = nothing said. Each job is said once per session (`<sid>.said`).
+fn forgotten_work(v: &Value, harness: &str) -> Option<String> {
+    let sid = safe(v.str_at("session_id")?);
+    let out = std::process::Command::new("admit").args(["jobs", "--below", "2"]).output().ok().filter(|o| o.status.success())?;
+    let dir = state()?.join("reports");
+    std::fs::create_dir_all(&dir).ok()?;
+    let said_path = dir.join(format!("{sid}.said"));
+    let said: Vec<u32> = std::fs::read_to_string(&said_path).unwrap_or_default().split_whitespace().filter_map(|p| p.parse().ok()).collect();
+    let (pids, msg) = assay_agent::forgotten(&String::from_utf8_lossy(&out.stdout), &said);
+    let msg = msg?;
+    let all: Vec<String> = said.iter().chain(pids.iter()).rev().take(100).map(u32::to_string).collect();
+    std::fs::write(&said_path, all.join(" ")).ok()?;
+    answer(harness, "block-stop", &msg)
+}
+
 /// Reads the transcript from where the last Stop left it, at most `REPORT_CHUNK` bytes, whole lines only.
-fn stop(v: &Value) -> Option<String> {
+fn report(v: &Value) -> Option<String> {
     let sid = safe(v.str_at("session_id")?);
     let transcript = PathBuf::from(v.str_at("transcript_path")?);
     let dir = state()?.join("reports");
@@ -189,6 +215,7 @@ fn prune(dir: &Path) {
     let n = states.len();
     for (_, p) in states.into_iter().take(n.saturating_sub(REPORTS_MAX)) {
         let _ = std::fs::remove_file(p.with_extension("txt"));
+        let _ = std::fs::remove_file(p.with_extension("said"));
         let _ = std::fs::remove_file(p);
     }
 }
@@ -216,7 +243,7 @@ pub fn agent(args: &[String]) -> i32 {
         "pre" => pre(&v, harness),
         "post" => post(&v, false),
         "post-failure" => post(&v, true),
-        "stop" => stop(&v),
+        "stop" => stop(&v, harness),
         _ => start(&v, harness),
     };
     if let Some(o) = out {

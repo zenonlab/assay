@@ -3,7 +3,8 @@
 #   words <w>...   a command that RENDERS A VERDICT on code: these consecutive words (a word matches a token
 #                  whose last path segment is it, `.exe` allowed: `forge` = `forge.exe` = a full path ending in forge)
 #   file <glob>    a command running a script whose last path segment matches (one `*`)
-#   read <w>       a command starting with this word only READS (it never runs a test it names)
+#   read <w>       a command starting with this word only READS (it never runs a test it names, never writes a
+#                  file; a read word given `-i` or `--in-place` writes: `sed -i` is no read)
 #   red <w>        a word of an output that is not green (case ignored; `0 failed`, `failed: 0` are green)
 words cargo test
 words cargo nextest
@@ -40,8 +41,8 @@ read type
 read ls
 read dir
 read head
-read tail
 read sed
+read tail
 read Get-Content
 read Get-ChildItem
 read Select-String
