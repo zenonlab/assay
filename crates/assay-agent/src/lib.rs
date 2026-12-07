@@ -75,10 +75,11 @@ struct Forms {
     reads: Vec<String>,
     reds: Vec<String>,
     exits: Vec<String>,
+    wraps: Vec<String>,
 }
 
 fn forms() -> Forms {
-    let mut f = Forms { words: vec![], files: vec![], reads: vec![], reds: vec![], exits: vec![] };
+    let mut f = Forms { words: vec![], files: vec![], reads: vec![], reds: vec![], exits: vec![], wraps: vec![] };
     for line in VERDICTS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
         match kind {
@@ -87,6 +88,7 @@ fn forms() -> Forms {
             "read" => f.reads.push(rest.to_lowercase()),
             "red" => f.reds.push(rest.to_lowercase()),
             "exit" => f.exits.push(rest.to_lowercase()),
+            "wrap" => f.wraps.push(rest.to_lowercase()),
             // WARNING: an unknown kind is a broken list, refused by the test `the_list_reads_whole`.
             _ => {}
         }
@@ -100,7 +102,7 @@ pub fn unknown_lines() -> Vec<String> {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter(|l| !matches!(l.split(' ').next(), Some("words" | "file" | "read" | "red" | "exit")))
+        .filter(|l| !matches!(l.split(' ').next(), Some("words" | "file" | "read" | "red" | "exit" | "wrap")))
         .map(String::from)
         .collect()
 }
@@ -326,6 +328,44 @@ impl Ledger {
     }
 }
 
+/// `NAME=value` (a shell assignment, no file written).
+fn assignment(t: &str) -> bool {
+    t.split_once('=').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The command a piece really starts, through its wrappers (`wrap` words of `verdicts.txt`) and assignments:
+/// `wsl -d x -e sh -c 'cd y` starts `cd`; `s=$(date) ` starts nothing.
+/// WARNING: without it a test run through `wsl` was never refused and never counted (07/12/2026: six
+/// identical `verifier.sh` runs passed the gate and vanished from the report).
+fn inner<'a>(f: &Forms, piece: &'a str) -> Vec<&'a str> {
+    let toks: Vec<&str> = piece.split_whitespace().collect();
+    let mut i = 0;
+    while let Some(t) = toks.get(i) {
+        if assignment(t) {
+            // `s=$(date +%s%N)`: the substitution runs to its closing parenthesis, over several words.
+            let mut open = t.matches("$(").count() as i64 - t.matches(')').count() as i64;
+            i += 1;
+            while open > 0 && i < toks.len() {
+                open += toks[i].matches('(').count() as i64 - toks[i].matches(')').count() as i64;
+                i += 1;
+            }
+        } else if f.wraps.contains(&base(t)) {
+            match toks.iter().rposition(|x| matches!(x.to_lowercase().as_str(), "-c" | "-e" | "--" | "-command")) {
+                Some(j) if j >= i => i = j + 1,
+                _ => {
+                    i += 1;
+                    while toks.get(i).is_some_and(|x| x.starts_with('-') || x.parse::<f64>().is_ok()) {
+                        i += 1;
+                    }
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    toks[i.min(toks.len())..].to_vec()
+}
+
 /// Does a piece BEFORE the first test piece possibly change files (anything but `cd` and a `read` word,
 /// or a redirection to a file)? Then the key, measured before the command runs, says nothing about the
 /// code the test will see (`sed -i x && cargo test`, a sabotage): never refused.
@@ -336,9 +376,11 @@ pub fn may_write_first(command: &str) -> bool {
         if piece_is_test(&f, p) {
             return false;
         }
-        let Some(first) = p.split_whitespace().next().map(base) else { continue };
-        let reads = matches!(first.as_str(), "cd" | "pushd" | "set-location") || reads_only(&f, p);
-        let redirects = p.split_whitespace().any(|t| {
+        let toks = inner(&f, p);
+        let Some(first) = toks.first().map(|t| base(t)) else { continue };
+        let rest = toks.join(" ");
+        let reads = matches!(first.as_str(), "cd" | "pushd" | "set-location") || reads_only(&f, &rest);
+        let redirects = toks.iter().any(|t| {
             let r = t.trim_start_matches(|c: char| c.is_ascii_digit());
             r.starts_with('>') && !r.starts_with(">&") && !r.contains("/dev/null")
         });
@@ -436,6 +478,12 @@ rc=4"));
         assert!(refusal("sed -i s/a/b/ x.rs && cargo test", "k", &l).is_none());
         assert!(refusal("echo x > y.rs; cargo test", "k", &l).is_none());
         assert!(refusal("cd a && grep -c x f && cargo test 2>&1 > /tmp/log; sed -i s/a/b/ x", "k", &l).is_some());
+        // Through a wrapper or behind an assignment, the gesture is judged by the command it starts.
+        l.add("v", "yesterday", "sh tests/verifier.sh");
+        assert!(refusal("wsl -d arch -u root -e sh -c 'cd /x/arch-config && sh tests/verifier.sh 2>&1 | tail -3'", "v", &l).is_some());
+        assert!(refusal("s=$(date +%s%N); sh tests/verifier.sh", "v", &l).is_some());
+        assert!(refusal("timeout 9 wsl -d arch -- sh -c 'sed -i s/a/b/ x && sh tests/verifier.sh'", "v", &l).is_none());
+        assert!(refusal("wsl --terminate arch; sh tests/verifier.sh", "v", &l).is_none());
     }
 
     #[test]

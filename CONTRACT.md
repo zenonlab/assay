@@ -90,14 +90,16 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     harness, one payload on stdin, the harness's own answer on stdout (`crates/assay-agent/harnesses.txt`: a new
     harness = lines there), ALWAYS exit 0 (our bug never blocks a tool call). `pre` REFUSES a command that renders
     a verdict (`verdicts.txt`, data) when the same signature already went green on the exact state of the folders
-    it runs in (git-listed files, size and write time), unless a piece before the test may write files;
+    it runs in (git-listed files, size and write time), unless a piece before the test may write files (judged
+    through its `wrap` words and `NAME=value` assignments: `wsl -e sh -c 'cd x && t'` starts `cd`);
     `#replay:binary|machine|timing` lets it run, any other
     kind is refused. `post` records a green (`post-failure` never) only when the output says green: no `red` word, no `exit` word (`code`, `rc`...) followed by a number other than 0, and a staged run told to run again (`relancer`, `pending`) is no verdict. `stop` reads the transcript from where it
-    left it (at most 64 MB a turn) and writes where the session lost its time, cause by cause, then names ONCE per
+    left it (at most 64 MB a turn) and writes where the session lost its time, cause by cause (a replay =
+    the same test signature with no edit and no piece that may write in between: the SAME rule as `pre`), then names ONCE per
     job the development work still held through the memory door (`admit jobs --below 2`; harness answer
     `block-stop`, never when `stop_hook_active`); `start` gives the report
     back as context. State per user (`assay-os::user_state_dir`), bounded: 300 greens, 50 pending, 30 reports.
-    Tests: `crates/assay-agent` (`refuses_the_same_key...`, `every_harness_answer...`, `counts_a_replay...`),
+    Tests: `crates/assay-agent` (`refuses_the_same_key...`, `every_harness_answer...`, `counts_a_replay...`, `a_shell_write_before_a_test...`),
     `crates/assay-json`.
 
 ## Publishing

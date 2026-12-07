@@ -7,6 +7,18 @@
 #                  file; a read word given `-i` or `--in-place` writes: `sed -i` is no read)
 #   red <w>        a word of an output that is not green (case ignored; `0 failed`, `failed: 0` are green)
 #   exit <w>       a word that, followed by a number other than 0, is an exit status that is not green
+#   wrap <w>       a word that only LAUNCHES the command written after it (`wsl -d x -e sh -c 'cd y && t'`,
+#                  `timeout 9 t`): its options are skipped, and after its last `-c`, `-e`, `--` or `-command`
+#                  the inner command is what is judged. A `NAME=value` assignment is skipped the same way.
+wrap wsl
+wrap sh
+wrap bash
+wrap timeout
+wrap env
+wrap nice
+wrap time
+wrap powershell
+wrap pwsh
 words cargo test
 words cargo nextest
 words npm test

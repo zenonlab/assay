@@ -5,7 +5,7 @@
 //! Transcript form read: Claude Code JSONL (`message.content[]` with `tool_use` / `tool_result`, `timestamp`).
 //! Another harness's transcript gives an empty report (declared, never a wrong one).
 
-use crate::{is_test, signature};
+use crate::{is_test, may_write_first, signature};
 use assay_json::{Value, parse};
 use std::collections::BTreeMap;
 
@@ -161,9 +161,14 @@ impl Report {
             }
         }
         let mut replay = false;
-        if matches!(tool.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+        // A shell command that may write (`sed -i`, `>`, a build) changes the code like an Edit does: the
+        // SAME rule as `pre`'s refusal (`may_write_first`), so the report never counts a replay the
+        // gate rightly let through (07/12/2026: `sed -i ... && test` was counted, 33 "replays").
+        let writes = matches!(tool.as_str(), "Edit" | "Write" | "MultiEdit" | "NotebookEdit") || may_write_first(&command);
+        if writes {
             self.tests_since_edit.clear();
-        } else if is_test(&command) {
+        }
+        if is_test(&command) {
             let sig = signature(&command);
             if self.tests_since_edit.contains(&sig) {
                 replay = true;
@@ -342,6 +347,19 @@ mod tests {
             r.line(&l);
         }
         assert_eq!(r.replays.n, 0);
+    }
+
+    #[test]
+    fn a_shell_write_before_a_test_is_no_replay_but_a_bare_rerun_is() {
+        let mut r = Report::default();
+        for l in [use_("a", "2026-12-07T10:00:00Z", "Bash", "cargo test"), result("a", "2026-12-07T10:00:01Z", "ok", false),
+            use_("b", "2026-12-07T10:00:02Z", "Bash", "sed -i s/a/b/ src/x.rs && cargo test"), result("b", "2026-12-07T10:00:03Z", "ok", false),
+            use_("c", "2026-12-07T10:00:04Z", "Bash", "echo x > src/y.rs"), result("c", "2026-12-07T10:00:05Z", "ok", false),
+            use_("d", "2026-12-07T10:00:06Z", "Bash", "cargo test"), result("d", "2026-12-07T10:00:07Z", "ok", false),
+            use_("e", "2026-12-07T10:00:08Z", "Bash", "cargo test"), result("e", "2026-12-07T10:00:09Z", "ok", false)] {
+            r.line(&l);
+        }
+        assert_eq!(r.replays.n, 1);
     }
 
     #[test]
