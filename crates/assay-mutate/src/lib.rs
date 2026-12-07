@@ -146,9 +146,37 @@ pub fn restore(root: &Path, state: &State) -> Result<Option<String>, String> {
     Ok(Some(format!("mutation restored: {file}")))
 }
 
+/// The state record of the last automatic mutation's verdict (C14): what a commit gate reads.
+pub const PROOF: &str = "mutation-proof";
+
+/// The proof's text: the tree the mutation was made on, then `red <mutation>` (a test saw it) or `none`
+/// (no added line could be broken). A blind mutation writes NOTHING: the previous proof stays for its own tree.
+pub fn proof_text(tree: &str, red: Option<&str>) -> String {
+    match red {
+        Some(m) => format!("{tree}\nred {m}\n"),
+        None => format!("{tree}\nnone\n"),
+    }
+}
+
+/// The tree a proof certifies, if the text is a proof (two lines, the second `red …` or `none`).
+pub fn proof_tree(text: &str) -> Option<&str> {
+    let mut l = text.lines();
+    let (tree, verdict) = (l.next()?.trim(), l.next()?.trim());
+    (!tree.is_empty() && (verdict == "none" || verdict.starts_with("red "))).then_some(tree)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proof_names_its_tree_and_only_a_verdict_makes_one() {
+        assert_eq!(proof_tree(&proof_text("abc", Some("a.rs:3 == => !="))), Some("abc"));
+        assert_eq!(proof_tree(&proof_text("abc", None)), Some("abc"));
+        assert_eq!(proof_tree("abc\nblind x\n"), None);
+        assert_eq!(proof_tree("abc\n"), None);
+        assert_eq!(proof_tree("\nred x\n"), None);
+    }
 
     fn v(t: &[&str]) -> Vec<String> {
         t.iter().map(|s| s.to_string()).collect()

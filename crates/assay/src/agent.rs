@@ -221,7 +221,14 @@ fn report(v: &Value) -> Option<String> {
     offset += end as u64;
     std::fs::write(&saved, format!("{offset} {partial}\n{}", report.to_json())).ok()?;
     let say = if partial == "whole" { String::new() } else { format!(" ({partial})") };
-    std::fs::write(dir.join(format!("{sid}.txt")), format!("Session {sid}{say}\n{}\n", report.text(CAUSES))).ok()?;
+    // Lost-time ratchet, ONE file for every session of this machine (only goes down: `assay_agent::ratchet`).
+    let rp = dir.join("ratchet");
+    let before = std::fs::read_to_string(&rp).ok().and_then(|t| t.trim().parse::<u64>().ok());
+    let (after, line) = assay_agent::ratchet(before, report.lost_permille(), report.tool_ms);
+    if after != before {
+        std::fs::write(&rp, format!("{}\n", after.unwrap_or_default())).ok()?;
+    }
+    std::fs::write(dir.join(format!("{sid}.txt")), format!("Session {sid}{say}\n{}\n{line}\n", report.text(CAUSES))).ok()?;
     prune(&dir);
     None
 }

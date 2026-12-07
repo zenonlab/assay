@@ -57,6 +57,8 @@ C14 Automatic mutation: the first line ADDED since the last green, outside comme
     back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
     full suite on mutated code. Nothing added since then: the most recent change of the window
     (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed.
+    Proof: an automatic mutation seen red writes state `mutation-proof` = the tree BEFORE the mutation + `red <line>`;
+    nothing to break writes the tree + `none`; a blind one writes nothing. A commit gate reads it (exact files).
 C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
 C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute.
 C17 The bench reads its whole configuration before acting (refusal before any test runs).
@@ -101,7 +103,9 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     kind is refused. `post` records a green (`post-failure` never) only when the output says green: no `red` word, no `exit` word (`code`, `rc`...) followed by a number other than 0, and a staged run told to run again (`relancer`, `pending`) is no verdict. `stop` reads the transcript from where it
     left it (at most 64 MB a turn) and writes where the session lost its time, cause by cause (a replay =
     the same test signature with no edit and no piece that may write in between: the SAME rule as `pre`; a background
-    wait = only the idle tail between the agent's last tool call and the notification), then names ONCE per
+    wait = only the idle tail between the agent's last tool call and the notification), with its lost share against
+    a RATCHET (one file per user: the lowest share a session reached over at least 60 min of tool time, it only goes
+    down; above it the report says LOST SHARE ABOVE ITS RATCHET; `the_lost_time_ratchet_only_goes_down`), then names ONCE per
     job the development work still held through the memory door (`admit jobs --below 2`; harness answer
     `block-stop`, never when `stop_hook_active`); `start` gives the report
     back as context. State per user (`assay-os::user_state_dir`), bounded: 300 greens, 50 pending, 30 reports.

@@ -42,6 +42,8 @@ struct Bench {
     /// Outcomes played by queue steps, charged on exit.
     played: Vec<Outcome>,
     mutation: Option<String>,
+    /// The tree BEFORE an automatic mutation: what a proof of it certifies (C14, `mutation-proof`).
+    mutation_base: Option<String>,
     queue_step: Option<String>,
     /// The steps of this bench (`ASSAY_STEPS`, space-separated): a command can tell which others run with it.
     steps: String,
@@ -222,6 +224,15 @@ fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> bool {
 
 use plan::red_lines;
 
+/// C14: an AUTOMATIC mutation seen red writes its proof (the tree before the mutation, the line broken), the ONE
+/// record a commit gate reads to know the added code is caught by a test. A named mutation proves nothing here.
+fn seen_red(b: &Bench) -> Result<(), String> {
+    match (&b.mutation_base, &b.mutation) {
+        (Some(base), Some(m)) => b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(base, Some(m))).map_err(|e| e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Option<i32>, String> {
     let choice = select(b, st, base.as_deref())?;
     let names = match &choice {
@@ -245,11 +256,12 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
     if b.mutation.is_some() {
         if r.code != Some(0) && st.red_word.as_ref().is_some_and(|w| r.output.contains(w.as_str())) {
             say(&format!("\nMUTATION SEEN RED by step {} ({}): code put back on exit", st.name, b.mutation.clone().unwrap_or_default()));
+            seen_red(b)?;
             return Ok(Some(GREEN));
         }
         if r.code != Some(0) {
             say(&red_lines(&r.output, None));
-            say(&format!("BENCH RED: step {} did not build the mutation (invalid mutation?)", st.name));
+            say(&plan::mutation_unbuilt(&st.name, b.mutation.as_deref().unwrap_or_default(), &r.output));
             return Ok(Some(RED));
         }
         say(&format!("step {} green despite the mutation: the next step judges", st.name));
@@ -403,6 +415,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
             let m = b.mutation.clone().unwrap_or_default();
             if code == RED {
                 say(&format!("\nMUTATION SEEN RED ({m}, played by {}): code put back on exit", front.join(" ")));
+                seen_red(b)?;
                 return Ok(Some(GREEN));
             }
             if !b.s.blind_note.is_empty() {
@@ -621,7 +634,7 @@ fn run(dir: &Path, args: &[String]) -> i32 {
         say(&format!("REFUSED: unknown step {unknown}"));
         return REFUSED;
     }
-    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
+    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new() };
     if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
         say(&m);
     }
@@ -678,11 +691,14 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
             let m = choose_mutation(b, &q)?;
             let Some((base, m)) = m else {
                 say("AUTOMATIC MUTATION: no line added since the last green carries a swappable operator (nothing to break)");
+                // C14: « nothing to break » is a proof too, for THIS tree only (a commit gate reads it).
+                b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&b.tree, None)).map_err(|e| e.to_string())?;
                 return Ok(REFUSED);
             };
             say(&assay_mutate::apply(&b.root, &b.state, &m)?);
             b.mutation = Some(format!("{}:{} {} => {}", m.file, m.line, m.from, m.to));
             let before = b.tree.clone();
+            b.mutation_base = Some(before.clone());
             measure(b)?;
             front = Front::Auto(before);
             let _ = base;
@@ -802,7 +818,7 @@ fn background(dir: &Path, step: &str) -> i32 {
     };
     let Some(st) = s.steps.iter().find(|x| x.name == step).cloned() else { return REFUSED };
     let Ok(Some(lock)) = assay_os::try_lock(&state.path("background.lock")) else { return GREEN };
-    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
+    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new() };
     if measure(&mut b).is_err() {
         return REFUSED;
     }
@@ -956,7 +972,7 @@ fn start(dir: &Path, args: &[String]) -> i32 {
     let mut rest = vec![log.display().to_string()];
     rest.extend(args.iter().cloned());
     let a = plan::detached_args("body", &root.display().to_string(), &rest);
-    let b =Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, queue_step: None, steps: String::new() };
+    let b =Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new() };
     let me = match exe() {
         Ok(m) => m,
         Err(e) => {

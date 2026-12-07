@@ -112,10 +112,19 @@ pub fn command_line(run: &str, names: Option<&[String]>, arg: &str, all: &str) -
 
 /// Lines kept to SAY why a step went red: the red word, panics, errors. None of them (a runner killed
 /// by its own budget, a crash without a word) ⇒ the last 5 lines: a red is never shown empty.
+/// The verdict line of a mutation the step could not build. WARNING: it MUST carry the mutation and the
+/// first red line ON ITSELF: a reader of the verdict lines alone (arch-config `detacher.sh etat`) saw
+/// only "did not build the mutation", with no cause (2026-12-07).
+pub fn mutation_unbuilt(step: &str, mutation: &str, output: &str) -> String {
+    let first = red_lines(output, None);
+    let first = first.lines().next().unwrap_or("no output").trim();
+    format!("BENCH RED: step {step} did not build the mutation ({mutation}): {first}")
+}
+
 pub fn red_lines(output: &str, word: Option<&str>) -> String {
     let marked: Vec<&str> = output
         .lines()
-        .filter(|l| word.is_some_and(|w| l.contains(w)) || l.contains("panicked") || l.starts_with("error") || l.starts_with("RED"))
+        .filter(|l| word.is_some_and(|w| l.contains(w)) || l.contains("panicked") || l.starts_with("error") || l.starts_with("RED") || l.contains("REFUSED"))
         .take(20)
         .collect();
     if !marked.is_empty() {
@@ -160,6 +169,16 @@ pub fn takeover_at(kinds: &[&crate::settings::Kind], idle: bool) -> Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unbuilt_mutation_names_itself_and_its_first_error_on_the_verdict_line() {
+        let v = mutation_unbuilt("rust", "src/a.rs:3 == => !=", "Compiling x\nerror[E0308]: mismatched types\n --> src/a.rs:3\nerror: aborting");
+        assert_eq!(v, "BENCH RED: step rust did not build the mutation (src/a.rs:3 == => !=): error[E0308]: mismatched types");
+        assert!(mutation_unbuilt("rust", "m", "").ends_with(": no output"), "silent step: said, never blank");
+        // 2026-12-07: the memory door refused the test run; the verdict named the build line instead.
+        let r = mutation_unbuilt("rust", "m", "rust: build 11.00s\nforge: REFUSED by the memory door: memory left 9880 MB\ncode=0");
+        assert!(r.ends_with(": forge: REFUSED by the memory door: memory left 9880 MB"), "{r}");
+    }
 
     #[test]
     fn the_bench_takes_over_before_deploying() {

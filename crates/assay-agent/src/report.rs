@@ -227,6 +227,16 @@ impl Report {
         self.unpaid.push((class, o.at));
     }
 
+    /// Time lost: failures, replays of a green test, waits on background work.
+    pub fn lost_ms(&self) -> u64 {
+        self.failures.values().chain(self.waits.values()).map(|t| t.ms).sum::<u64>() + self.replays.ms
+    }
+
+    /// Lost share of the tool time, in per mille (0 with no tool time).
+    pub fn lost_permille(&self) -> u64 {
+        if self.tool_ms == 0 { 0 } else { self.lost_ms() * 1000 / self.tool_ms }
+    }
+
     /// The report, one line per cause, the costliest first.
     pub fn text(&self, max_causes: usize) -> String {
         let min = |ms: u64| format!("{:.1} min", ms as f64 / 60_000.0);

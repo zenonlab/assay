@@ -24,6 +24,24 @@ pub fn answer(harness: &str, answer: &str, text: &str) -> Option<String> {
     })
 }
 
+/// A session counts for the lost-time ratchet only past this much tool time: a short window proves nothing.
+pub const RATCHET_MIN_TOOL_MS: u64 = 60 * 60_000;
+
+/// LOST-TIME RATCHET (C24): the lowest lost share, in per mille of tool time, that a session reached over at least
+/// `RATCHET_MIN_TOOL_MS`. It ONLY goes down. Returns the new ratchet and the line said with the report: a share above
+/// the ratchet is a regression of method, named against the best session ever measured.
+pub fn ratchet(previous: Option<u64>, permille: u64, tool_ms: u64) -> (Option<u64>, String) {
+    let pct = |p: u64| format!("{}.{} %", p / 10, p % 10);
+    if tool_ms < RATCHET_MIN_TOOL_MS {
+        let r = previous.map(|r| format!(", ratchet {}", pct(r))).unwrap_or_default();
+        return (previous, format!("lost share {} (window under {} min of tools: not judged{r})", pct(permille), RATCHET_MIN_TOOL_MS / 60_000));
+    }
+    match previous {
+        Some(r) if permille > r => (previous, format!("LOST SHARE ABOVE ITS RATCHET: {} against {} (best session): remove the costliest cause first", pct(permille), pct(r))),
+        _ => (Some(permille), format!("lost share {}, ratchet now {}", pct(permille), pct(permille))),
+    }
+}
+
 /// Heavy development work still held when the agent stops its turn: `admit jobs --below 2` lines
 /// (`<pid>\t<priority>\t<yields>\t<age s>\t<name>`) minus the pids already said. Returns the pids to remember
 /// and the message, `None` when there is nothing new to say (each job is said ONCE: a bench VM kept on with
@@ -414,6 +432,21 @@ pub fn refusal(command: &str, key: &str, ledger: &Ledger) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lost_time_ratchet_only_goes_down() {
+        let h = RATCHET_MIN_TOOL_MS;
+        // First judged session sets it; a better one lowers it; a worse one keeps it and is named ABOVE.
+        assert_eq!(ratchet(None, 270, h).0, Some(270));
+        assert_eq!(ratchet(Some(270), 150, h).0, Some(150));
+        let (r, line) = ratchet(Some(150), 270, h);
+        assert_eq!(r, Some(150));
+        assert!(line.starts_with("LOST SHARE ABOVE ITS RATCHET: 27.0 % against 15.0 %"), "{line}");
+        // Equal is no regression; a short window never moves it, even downward.
+        assert!(!ratchet(Some(150), 150, h).1.contains("ABOVE"));
+        assert_eq!(ratchet(Some(150), 10, h - 1).0, Some(150));
+        assert!(ratchet(Some(150), 900, h - 1).1.contains("not judged"));
+    }
 
     #[test]
     fn the_list_reads_whole() {
