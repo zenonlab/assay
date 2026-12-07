@@ -31,6 +31,7 @@ pub fn machine_paths(text: &str) -> Vec<usize> {
     text.lines().enumerate().filter(|(_, l)| drive(l) || home(l)).map(|(i, _)| i + 1).collect()
 }
 
+pub mod heavy;
 pub mod personal;
 pub mod scan;
 

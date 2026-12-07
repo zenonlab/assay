@@ -1,0 +1,28 @@
+# THE ONE LIST of the heavy-door gate (`assay gates`, gate `heavy-door`), compiled into assay: every repository
+# of the fleet is judged against it, so a program or a door added HERE covers them all at once.
+# A heavy program holds gigabytes (a VM, a model server, a native build); on a machine without swap two of them
+# started side by side freeze it. Each one must start through a memory door that adds it to every other job.
+#
+# program <name>   a heavy executable, matched as a COMMAND (first word, after & ; | && || $( exec sudo env nohup,
+#                  or the argument of Start-Process, Command::new, spawn, Popen...), a `.exe` suffix and a folder
+#                  in front allowed. A name ending in `*` matches any suffix (qemu-system-*).
+# program <name> <first argument>   heavy only with that argument (cmake configures fast, `cmake --build` builds).
+# door <marker>    a line holding it (or the line it continues with \ ` ^) starts the job through a door.
+program qemu-system-*
+program llama-server
+program llama-cli
+program llama-bench
+program llama-perplexity
+program sd-server
+program sd-cli
+program rife-ncnn-vulkan
+program cmake --build
+program makepkg
+program ollama
+door admit run
+door admit::run
+door "$porte" run
+door lancer_par_porte
+door sous_plafond_porte
+door Get-LancementPorte
+door forge

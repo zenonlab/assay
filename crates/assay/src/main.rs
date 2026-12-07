@@ -1021,22 +1021,34 @@ fn status(dir: &Path) -> i32 {
     GREEN
 }
 
-/// `assay gates [--only gate,gate]` (C21): a project may run a subset (an oracle judged for personal data only).
+/// `assay gates [--only gate,gate | --skip gate,gate | --list]` (C21): a project may run a subset (an oracle judged
+/// for personal data only). `--skip` is what project hooks use: a gate added to assay later applies to every
+/// repository at once, without one line written there. `--list` prints the gates, one per line: THE list every
+/// other tool (stack) reads, never a copy.
 fn gates(dir: &Path, rest: &[String]) -> i32 {
     let selected = match rest {
         [] => assay_gates::scan::GATES.to_vec(),
-        [flag, list] if flag == "--only" => match assay_gates::scan::parse_only(list) {
-            Ok(g) => g,
+        [flag] if flag == "--list" => {
+            assay_gates::scan::GATES.iter().for_each(|g| say(g));
+            return 0;
+        }
+        [flag, list] if flag == "--only" || flag == "--skip" => match assay_gates::scan::parse_only(list) {
+            Ok(g) if flag == "--only" => g,
+            Ok(skip) => assay_gates::scan::GATES.iter().copied().filter(|g| !skip.contains(g)).collect(),
             Err(e) => {
                 say(&format!("assay gates: REFUSED: {e}"));
                 return 2;
             }
         },
         _ => {
-            say("usage: assay gates [--only gate,gate]");
+            say("usage: assay gates [--only gate,gate | --skip gate,gate | --list]");
             return 2;
         }
     };
+    if selected.is_empty() {
+        say("assay gates: REFUSED: every gate skipped (nothing would be judged)");
+        return 2;
+    }
     let (code, lines) = assay_gates::scan::run_only(dir, &|k| std::env::var(k).ok().filter(|v| !v.is_empty()), &selected);
     lines.iter().for_each(|l| say(l));
     code
@@ -1217,7 +1229,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | check | gates [--only a,b] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | check | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
             REFUSED
         }
     };

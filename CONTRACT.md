@@ -69,8 +69,13 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     excluded), no word of the private list (`PERSONAL_DATA_GUARD_TERMS_FILE`; absent = generic mode, said).
     A private term is never printed. Exceptions TYPED in `.assay-gates` (`<gate> <path> <type> <reason>`,
     types translation, fixture, covered, oracle); a dead exception is red. Exit 0 clean, 1 findings, 2 could
-    not measure. `--only a,b` judges a subset (exceptions of the other gates neither used nor dead). Tests:
-    `crates/assay-gates` (`personal`, `scan`, `the_repository_passes_its_own_gates`).
+    not measure. `--only a,b` judges a subset, `--skip a,b` every gate but those (exceptions of the gates
+    not judged neither used nor dead; skipping every gate is refused, 2). `--list` prints the gates, one per
+    line: THE list other tools read (stack), never copied. Gate `heavy-door`: in a script or program (sh,
+    ps1, rs, py, js...), a heavy program of `crates/assay-gates/heavy.txt` (a VM, a model server, a native
+    build) started in COMMAND position outside every door of that list is red; a mention (a process list, a
+    log name) and a comment are not launches. Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`,
+    `the_repository_passes_its_own_gates`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
     bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
 C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...`: copied blocks between

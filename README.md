@@ -24,7 +24,9 @@ their tests: [CONTRACT.md](CONTRACT.md).
 ## Shared gates
 `assay gates`, run at the root of any repository: English text, no machine path, no real e-mail, no fleet IP,
 no account name, no word of your private list (`PERSONAL_DATA_GUARD_TERMS_FILE`, a JSON `{"terms": [...]}` kept
-outside the repository). Exit 0 clean, 1 findings, 2 could not measure. Typed exceptions: `.assay-gates`
+outside the repository), no heavy program (a VM, a model server, a native build: the list is
+`crates/assay-gates/heavy.txt`) started outside a memory door. Exit 0 clean, 1 findings, 2 could not measure.
+`--skip a,b` judges every other gate, `--list` prints the gates. Typed exceptions: `.assay-gates`
 (C21 of [CONTRACT.md](CONTRACT.md)).
 
 ## Copied code

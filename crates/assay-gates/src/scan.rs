@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The gates, by the name an exception gives them.
-pub const GATES: [&str; 6] = ["english", "machine-path", "email", "fleet-ip", "identity", "private-word"];
+pub const GATES: [&str; 7] = ["english", "machine-path", "email", "fleet-ip", "identity", "private-word", "heavy-door"];
 
 /// Why a file may hold what a gate refuses (closed list):
 /// - `translation`: a catalogue or a localized file written in another language on purpose;
@@ -83,6 +83,7 @@ pub fn judge_only(files: &[(String, String)], terms: &[String], identity: &[Stri
             ("fleet-ip", personal::fleet_ips(text)),
             ("identity", personal::term_lines(text, identity)),
             ("private-word", personal::term_lines(text, terms)),
+            ("heavy-door", crate::heavy::findings(path, text)),
         ];
         // A private word in the PATH itself is a leak too (line 0 = the path).
         if !personal::words_in(path, terms).is_empty() {
