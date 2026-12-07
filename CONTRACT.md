@@ -100,7 +100,8 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     `#replay:binary|machine|timing` lets it run, any other
     kind is refused. `post` records a green (`post-failure` never) only when the output says green: no `red` word, no `exit` word (`code`, `rc`...) followed by a number other than 0, and a staged run told to run again (`relancer`, `pending`) is no verdict. `stop` reads the transcript from where it
     left it (at most 64 MB a turn) and writes where the session lost its time, cause by cause (a replay =
-    the same test signature with no edit and no piece that may write in between: the SAME rule as `pre`), then names ONCE per
+    the same test signature with no edit and no piece that may write in between: the SAME rule as `pre`; a background
+    wait = only the idle tail between the agent's last tool call and the notification), then names ONCE per
     job the development work still held through the memory door (`admit jobs --below 2`; harness answer
     `block-stop`, never when `stop_hook_active`); `start` gives the report
     back as context. State per user (`assay-os::user_state_dir`), bounded: 300 greens, 50 pending, 30 reports.

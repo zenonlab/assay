@@ -155,6 +155,13 @@ impl Report {
         let input = b.get("input");
         let command = input.and_then(|i| i.str_at("command").or_else(|| i.str_at("prompt"))).unwrap_or("").to_string();
         self.gestures += 1;
+        // A background job is LOST time only while the agent has nothing else to do: a tool call made
+        // meanwhile moves its start to now, so only the idle tail before the notification counts
+        // (07/12/2026: 18 min "lost" on 29 moved commands, the agent made 62, 28, 20... calls meanwhile;
+        // idle tails were all under 10 s).
+        for w in self.waiting.values_mut() {
+            w.0 = w.0.max(at);
+        }
         for (class, since) in std::mem::take(&mut self.unpaid) {
             if let Some(t) = self.failures.get_mut(&class) {
                 t.ms += at.saturating_sub(since).min(FAILURE_MAX_MS);
@@ -336,6 +343,19 @@ mod tests {
         assert_eq!(r.waits["test"].ms, 300_000);
         assert!(r.text(8).contains("wait on background test x1: 5.0 min"), "{}", r.text(8));
         assert_eq!(Report::from_json(&r.to_json()), r);
+    }
+
+    #[test]
+    fn work_done_while_a_job_runs_in_the_background_is_no_wait() {
+        let mut r = Report::default();
+        for l in [
+            use_("d", "2026-12-07T10:04:00Z", "Bash", "sh tests/banc.sh --vm"), result("d", "2026-12-07T10:04:10Z", "moved to the background (ID: bz2)", false),
+            use_("e", "2026-12-07T10:08:00Z", "Bash", "ls"), result("e", "2026-12-07T10:08:01Z", "ok", false),
+            r#"{"type":"user","timestamp":"2026-12-07T10:09:10Z","message":{"content":"<task-notification><task-id>bz2</task-id></task-notification>"}}"#.to_string(),
+        ] {
+            r.line(&l);
+        }
+        assert_eq!(r.waits["test"].ms, 70_000, "only the idle tail after the last call counts");
     }
 
     #[test]
