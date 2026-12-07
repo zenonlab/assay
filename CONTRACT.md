@@ -90,7 +90,10 @@ C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] [--j
     jscpd itself), `copies_reads_files_in_jscpd_order`, `ignore_pattern_matches_one_component`.
 C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemini]`: hooks for ANY coding-agent
     harness, one payload on stdin, the harness's own answer on stdout (`crates/assay-agent/harnesses.txt`: a new
-    harness = lines there), ALWAYS exit 0 (our bug never blocks a tool call). `pre` REFUSES a command that renders
+    harness = lines there), ALWAYS exit 0 (our bug never blocks a tool call). `pre` FIRST refuses any command that
+    starts a heavy program outside a memory door, in the command itself or in a script it names (read one level,
+    `heavy::command_refusal`, the SAME list and matcher as the `heavy-door` gate; test
+    `a_typed_command_or_a_script_it_runs_is_refused_outside_the_door`). `pre` REFUSES a command that renders
     a verdict (`verdicts.txt`, data) when the same signature already went green on the exact state of the folders
     it runs in (git-listed files, size and write time), unless a piece before the test may write files (judged
     through its `wrap` words and `NAME=value` assignments: `wsl -e sh -c 'cd x && t'` starts `cd`);

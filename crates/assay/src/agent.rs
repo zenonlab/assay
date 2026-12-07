@@ -104,8 +104,27 @@ fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// The scripts a command runs, read (one level; relative to the call's folder). Unreadable = skipped.
+fn scripts_read(command: &str, cwd: &str) -> Vec<(String, String)> {
+    assay_gates::heavy::scripts_named(command)
+        .into_iter()
+        .filter_map(|s| {
+            let p = Path::new(&s);
+            let p = if p.is_absolute() { p.to_path_buf() } else { Path::new(cwd).join(p) };
+            std::fs::read_to_string(&p).ok().map(|t| (s, t))
+        })
+        .collect()
+}
+
 fn pre(v: &Value, harness: &str) -> Option<String> {
     let command = v.get("tool_input")?.str_at("command")?.to_string();
+    // 🛑 MEMORY DOOR FIRST (07/12/2026: a fake PC installation started by hand outside admit froze the PC): a heavy
+    //    program in the command or in a script it runs is refused, whatever the command is.
+    let powershell = v.str_at("tool_name").is_some_and(|t| t.eq_ignore_ascii_case("PowerShell"));
+    let cwd = v.str_at("cwd").unwrap_or(".");
+    if let Some(why) = assay_gates::heavy::command_refusal(&command, powershell, &scripts_read(&command, cwd)) {
+        return answer(harness, "deny", &why);
+    }
     if !assay_agent::is_test(&command) {
         return None;
     }

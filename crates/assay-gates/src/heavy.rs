@@ -81,7 +81,7 @@ fn lang(path: &str) -> Lang {
 /// What ends the text right before a command in a shell: an operator or a subshell.
 const LAUNCH_ENDS: [&str; 6] = ["&", "|", ";", "(", "`", "{"];
 /// Words that run the next word as a command (they must be the whole last word).
-const LAUNCH_WORDS: [&str; 9] = ["exec", "sudo", "nohup", "time", "nice", "ionice", "Start-Process", "-FilePath", "Start-Detache"];
+const LAUNCH_WORDS: [&str; 10] = ["exec", "sudo", "nohup", "time", "nice", "ionice", "Start-Process", "-FilePath", "-File", "Start-Detache"];
 /// Calls of a program language that take a program as their first argument.
 const LAUNCH_CALLS: [&str; 10] = ["Command::new(", "spawn(", "spawnSync(", "execFile(", "execFileSync(", "Popen(", "run(", "call(", "check_output(", "os.execute("];
 
@@ -92,6 +92,15 @@ fn launched_in(lang: Lang, before: &str) -> bool {
         Lang::Program => {
             let lead = before.trim_end_matches(['"', '\'']).trim_end().trim_end_matches('[').trim_end();
             LAUNCH_CALLS.iter().any(|c| lead.ends_with(c))
+        }
+        // A string OPENED before the token's own word (`'… & x -File $d\prog.ps1'`): text, never a command. The
+        // token's own quote and folder (`& "$Bin\x.exe"`) are its word, so only the text up to the last blank counts.
+        Lang::PowerShell if {
+            let head = before.trim_end_matches(|c: char| !c.is_whitespace());
+            head.matches('\'').count() % 2 == 1 || head.matches('"').count() % 2 == 1
+        } =>
+        {
+            false
         }
         Lang::PowerShell if quoted || before.ends_with(['\\', '/']) => {
             // `& "$Bin\x.exe"`, `Start-Process "x"`: the quote (and its folder) must follow the call operator.
@@ -201,12 +210,70 @@ pub fn findings(path: &str, text: &str) -> Vec<usize> {
     }
 }
 
+/// Script files a typed command runs (`sh x.sh`, `powershell -File x.ps1`, `& .\x.ps1`, `./x.sh`): every
+/// word with a judged script extension, quotes and a trailing `;` removed. The caller reads them (one level).
+pub fn scripts_named(command: &str) -> Vec<String> {
+    const SCRIPTS: [&str; 6] = ["sh", "bash", "ps1", "psm1", "bat", "cmd"];
+    command
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '"' || c == '\'' || c == ';' || c == ')' || c == '('))
+        .filter(|w| w.rsplit_once('.').is_some_and(|(s, e)| !s.is_empty() && SCRIPTS.contains(&e.to_ascii_lowercase().as_str())))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The refusal of a command an agent is about to run (CONTRACT C24): a heavy program launched outside a
+/// door in the command itself (`powershell` = the PowerShell tool, else a POSIX shell) or in one of the
+/// `scripts` it runs (path, text). `None` = it may run.
+/// WARNING: the SAME list and the SAME matcher as the repository gate: a program added to heavy.txt is
+/// refused at the keyboard and in every repository at once. Never a second list here.
+pub fn command_refusal(command: &str, powershell: bool, scripts: &[(String, String)]) -> Option<String> {
+    let typed = if powershell { "command.ps1" } else { "command.sh" };
+    let mut found: Vec<String> = findings(typed, command).iter().map(|_| "the command itself".to_string()).collect();
+    for (path, text) in scripts {
+        for n in findings(path, text) {
+            found.push(format!("{path}:{n}"));
+        }
+    }
+    found.dedup();
+    (!found.is_empty()).then(|| {
+        format!(
+            "REFUSED: a heavy program would start outside the machine's memory door ({}). On a machine without swap an \
+             uncounted job freezes it. Start it through the door: `admit run --name <name> --max <MB> [--beside <MB>] -- <program>`, \
+             `forge`, or the repository's own door (lancer_par_porte, Get-LancementPorte). Programs and doors: assay-gates heavy.txt.",
+            found.join(", ")
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn bad(path: &str, text: &str) -> Vec<usize> {
         findings(path, text)
+    }
+
+    #[test]
+    fn a_typed_command_or_a_script_it_runs_is_refused_outside_the_door() {
+        // In the command itself, POSIX and PowerShell.
+        assert!(command_refusal("cd x && llama-server -m m.gguf", false, &[]).is_some());
+        assert!(command_refusal("Start-Process llama-server.exe -ArgumentList $a", true, &[]).is_some());
+        // Through the door: allowed.
+        assert!(command_refusal("admit run --name t --max 9000 -- llama-server -m m.gguf", false, &[]).is_none());
+        assert!(command_refusal("forge build --tests -q", false, &[]).is_none());
+        // A mention is not a launch.
+        assert!(command_refusal("grep -n llama-server notes.txt", false, &[]).is_none());
+        // In a script the command runs (07/12/2026: the fake PC installer started by a job script, PC frozen).
+        assert_eq!(scripts_named("powershell -NoProfile -File /opt/x/installer-linux.ps1 -Oui m; sh tests/a.sh"), vec!["/opt/x/installer-linux.ps1", "tests/a.sh"]);
+        let job = ("job.ps1".to_string(), "& powershell -NoProfile -File $Tools\\installer-linux.ps1 -Disque 4\n".to_string());
+        let why = command_refusal("powershell -File lancer-job.ps1", false, &[job]).unwrap();
+        assert!(why.contains("job.ps1:1"), "{why}");
+        let door = ("e.ps1".to_string(), "& $admit run --name f --max 1024 --beside 16384 -- powershell.exe -File \"$PSScriptRoot\\installer-linux.ps1\" @Reste\n".to_string());
+        assert!(command_refusal("powershell -File e.ps1 -Installer", false, &[door]).is_none());
+        // A PowerShell string holding a launch (a test fixture) is text; the token's own quote still launches.
+        assert!(bad("t.ps1", "'Write-Output x; & powershell -File $d\\installer-linux.ps1' | Out-File j.ps1").is_empty());
+        assert_eq!(bad("t.ps1", "& \"$Bin\\llama-server.exe\" -m x"), vec![1]);
     }
 
     #[test]

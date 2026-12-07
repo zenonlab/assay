@@ -18,6 +18,7 @@ program sd-cli
 program rife-ncnn-vulkan
 program cmake --build
 program makepkg
+program installer-linux.ps1
 program ollama
 door admit run
 door admit::run
