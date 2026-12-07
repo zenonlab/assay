@@ -93,10 +93,11 @@ pub fn full_suite_due(running: bool, last: Option<(&str, u64, u64)>, commit: &st
 /// Name of a full suite that saw more than one tree: it certifies none (never equal to a tree id).
 pub const MIXED: &str = "mixed";
 
-/// A full suite certifies the tree it was queued for; seeing any other tree (unreadable included,
-/// empty) makes it mixed.
-pub fn full_is_mixed(full_tree: &str, seen: &str) -> bool {
-    seen.is_empty() || seen != full_tree
+/// The tree a run OWNS is no longer the folder's: a full suite owns the tree it was queued for (C12,
+/// moved = mixed), a background run the tree it started on (C11, moved = it stops). Any other tree
+/// seen, unreadable included (empty), has moved.
+pub fn tree_moved(owned: &str, seen: &str) -> bool {
+    seen.is_empty() || seen != owned
 }
 
 /// Formats `{tests}` of a command line: each name through `arg` (`{}` = the name), or `all` when the
@@ -237,10 +238,10 @@ mod tests {
     }
 
     #[test]
-    fn a_full_suite_certifies_only_the_tree_it_saw() {
-        assert!(!full_is_mixed("t1", "t1"));
-        assert!(full_is_mixed("t1", "t2"), "a file edited during the suite");
-        assert!(full_is_mixed("t1", ""), "an unreadable tree certifies nothing");
+    fn a_run_owns_only_the_tree_it_saw() {
+        assert!(!tree_moved("t1", "t1"), "same tree: the background goes on, the suite certifies");
+        assert!(tree_moved("t1", "t2"), "a file edited during the run: the background stops, the suite is mixed");
+        assert!(tree_moved("t1", ""), "an unreadable tree is never the owned one");
         assert!(full_suite_due(false, Some((MIXED, 100, 60)), "t1", 100 + 30 * 60, 30), "a mixed suite is redone after the pause");
     }
 

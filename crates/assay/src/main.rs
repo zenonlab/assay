@@ -807,14 +807,17 @@ fn background(dir: &Path, step: &str) -> i32 {
     // The tree a running full suite certifies: any other tree seen at the start or after a test makes the
     // suite MIXED (C12). Residual, declared: an edit made AND undone within one test is not seen.
     let full_tree = |b: &Bench| b.state.read("full-running").and_then(|r| r.split_whitespace().next().map(str::to_string));
-    let check_tree = |b: &mut Bench| {
-        if let Some(f) = full_tree(b) {
-            if measure(b).is_err() || plan::full_is_mixed(&f, &b.tree) {
-                let _ = b.state.write("full-mixed", &b.tree);
-            }
+    if let Some(f) = full_tree(&b) {
+        if plan::tree_moved(&f, &b.tree) {
+            let _ = b.state.write("full-mixed", &b.tree);
         }
-    };
-    check_tree(&mut b);
+    }
+    // C11: this run OWNS the tree it started on. Re-measured after each test: once the folder is another
+    // tree (an edit, a commit, unreadable), every further test would judge code that no longer exists
+    // (05/12/2026: 56 routes played on a programme already fixed, the VM held). It stops, its tests kept
+    // in the queue for the next bench, a running full suite ended MIXED (C12), the idle wait still done.
+    let owned = b.tree.clone();
+    let mut moved = false;
     loop {
         let mem = memory(&b.state);
         let Some(t) = mem.queued.first().cloned() else { break };
@@ -850,12 +853,19 @@ fn background(dir: &Path, step: &str) -> i32 {
             let _ = shell(&b, &format!("{after} < \"{}\"", log.display()), st.limit_ms);
         }
         journal(&b, &format!("end of {t}"), &r.output);
-        check_tree(&mut b);
+        if measure(&mut b).is_err() || plan::tree_moved(&owned, &b.tree) {
+            moved = true;
+            if full_tree(&b).is_some() {
+                let _ = b.state.write("full-mixed", &b.tree);
+            }
+            journal(&b, "queue stopped: the folder is no longer the tree this run started on (tests kept for the next bench)", "");
+            break;
+        }
         if played.iter().all(|o| o.verdict == Verdict::Unknown) {
             break;
         }
     }
-    if b.state.exists("front") || !b.state.lines("queued").is_empty() {
+    if b.state.exists("front") || (!moved && !b.state.lines("queued").is_empty()) {
         return GREEN;
     }
     if let Some(r) = b.state.read("full-running") {
@@ -1241,7 +1251,36 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{copies_files, glob_component, selector_refusal};
+    use super::{background, copies_files, glob_component, selector_refusal};
+
+    /// C11, played for real: a background run stops as soon as the folder is no longer the tree it started
+    /// on, the untouched tests kept queued; on an unchanged tree it plays the whole queue. `echo` and `&&`
+    /// read the same in `sh -c` and `cmd /C`: the same lines on every system.
+    #[test]
+    fn background_stops_once_the_tree_is_not_its_own() {
+        let play = |name: &str, run: &str| {
+            let d = std::env::temp_dir().join(format!("assay-bg-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
+            let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
+            let conf = format!("shell {shell}\nratio 30\nfull 1\ndetach native\nwork-list todo\nwork-item -\nstep q\nkind batch\nselect always\nrun {run}\nbudget 1000\nlimit 20000\n");
+            std::fs::write(d.join("assay.conf"), conf).unwrap();
+            std::fs::create_dir_all(d.join(".git/assay")).unwrap();
+            std::fs::write(d.join(".git/assay/queued"), "a\nb\n").unwrap();
+            assert_eq!(background(&d, "q"), super::GREEN);
+            let queued = std::fs::read_to_string(d.join(".git/assay/queued")).unwrap_or_default();
+            let journal = std::fs::read_to_string(d.join(".git/assay/background.journal")).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&d);
+            (queued.split_whitespace().map(str::to_string).collect::<Vec<_>>(), journal)
+        };
+        let (left, journal) = play("edit", "echo x> f-{tests}.txt && echo assay: {tests} green 1");
+        assert_eq!(left, ["b"], "the test after the edit kept, never played on a stale tree");
+        assert!(journal.contains("queue stopped"), "{journal}");
+        let (left, journal) = play("same", "echo assay: {tests} green 1");
+        assert!(left.is_empty(), "same tree: the whole queue played, left {left:?}");
+        assert!(!journal.contains("queue stopped"), "{journal}");
+    }
 
     /// jscpd's finder order (fast-glob 3.3.3), measured against jscpd on 2026-12-06: files named on the command
     /// line first, then each folder breadth-first, names compared upper-cased; `--ignore` skips a whole component.

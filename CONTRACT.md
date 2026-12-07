@@ -40,7 +40,9 @@ C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key
     cleared only by a command that writes the cause.
 C11 Background queue: one test at a time, one background run (kernel lock), yields as soon as a bench
     takes over (at its first preparation ahead of the queue step, never only at the queue: a deployment
-    must not wait behind background tests), resumes at the next bench; "queue empty" is never said while tests wait; timestamped,
+    must not wait behind background tests), resumes at the next bench; it OWNS the tree it started on:
+    re-measured after each test, any other tree (unreadable included) stops it, its tests kept queued for
+    the next bench, a running full suite ended mixed (C12); "queue empty" is never said while tests wait; timestamped,
     capped journal. A run that only waits to switch the hardware off (idle) holds a kernel lock and is
     ended by the next bench (never left holding the detached slot); a background that cannot start says so.
 C12 Full suite: no manual command; queued in the background on exit when none is running, one per
