@@ -6,6 +6,7 @@
 #   read <w>       a command starting with this word only READS (it never runs a test it names, never writes a
 #                  file; a read word given `-i` or `--in-place` writes: `sed -i` is no read)
 #   red <w>        a word of an output that is not green (case ignored; `0 failed`, `failed: 0` are green)
+#   exit <w>       a word that, followed by a number other than 0, is an exit status that is not green
 words cargo test
 words cargo nextest
 words npm test
@@ -60,3 +61,9 @@ red refused
 red error
 red errors
 red erreur
+# a staged run that is not finished yet (exit 4 "run again") is no verdict
+red relancer
+red pending
+exit code
+exit rc
+exit status

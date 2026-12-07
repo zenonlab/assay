@@ -74,10 +74,11 @@ struct Forms {
     files: Vec<String>,
     reads: Vec<String>,
     reds: Vec<String>,
+    exits: Vec<String>,
 }
 
 fn forms() -> Forms {
-    let mut f = Forms { words: vec![], files: vec![], reads: vec![], reds: vec![] };
+    let mut f = Forms { words: vec![], files: vec![], reads: vec![], reds: vec![], exits: vec![] };
     for line in VERDICTS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
         match kind {
@@ -85,6 +86,7 @@ fn forms() -> Forms {
             "file" => f.files.push(rest.to_lowercase()),
             "read" => f.reads.push(rest.to_lowercase()),
             "red" => f.reds.push(rest.to_lowercase()),
+            "exit" => f.exits.push(rest.to_lowercase()),
             // WARNING: an unknown kind is a broken list, refused by the test `the_list_reads_whole`.
             _ => {}
         }
@@ -98,7 +100,7 @@ pub fn unknown_lines() -> Vec<String> {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter(|l| !matches!(l.split(' ').next(), Some("words" | "file" | "read" | "red")))
+        .filter(|l| !matches!(l.split(' ').next(), Some("words" | "file" | "read" | "red" | "exit")))
         .map(String::from)
         .collect()
 }
@@ -279,7 +281,7 @@ pub fn green_output(text: &str) -> bool {
         if f.reds.iter().any(|r| r == w) && !zero_before && !zero_after {
             return false;
         }
-        if *w == "code" && words.get(i + 1).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()) && *n != "0") {
+        if f.exits.iter().any(|e| e == w) && words.get(i + 1).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()) && *n != "0") {
             return false;
         }
     }
@@ -413,6 +415,10 @@ mod tests {
         assert!(green_output("# pass 8\n# fail 0"));
         assert!(!green_output("ROUGE x"));
         assert!(!green_output("code 1"));
+        assert!(!green_output("PAS PRET : lance (detache), relancer
+rc=4"));
+        assert!(!green_output("rc=4"));
+        assert!(green_output("rc=0 VERT"));
         assert!(!green_output("test result: FAILED. 1 failed"));
         assert!(!green_output("Command did not complete and was moved to the background"));
     }
