@@ -1070,7 +1070,7 @@ fn gates(dir: &Path, rest: &[String]) -> i32 {
 /// then with `--list` one line per copy: `<language> <file> <first> <last> <file> <first> <last>`.
 /// `--ignore` names path components to skip (`*` = any run of characters inside one component). Code 2 = refused.
 fn copies(dir: &Path, rest: &[String]) -> i32 {
-    let mut s = assay_copies::Settings { min_lines: 5, min_tokens: 50 };
+    let mut s = assay_copies::Settings { min_lines: 5, min_tokens: 50, jscpd_limits: false };
     let (mut ignore, mut list, mut paths) = (Vec::<String>::new(), false, Vec::<String>::new());
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -1089,6 +1089,7 @@ fn copies(dir: &Path, rest: &[String]) -> i32 {
                 None => return refuse_copies("--ignore takes a list"),
             },
             "--list" => list = true,
+            "--jscpd-limits" => s.jscpd_limits = true,
             // Parity proof with jscpd: `--tokens <out dir> <file>...` writes each file's tokens to
             // `<out dir>/<file, / as __>.tok`, one `line|value` per token, value escaped as JSON.stringify does.
             "--tokens" => {

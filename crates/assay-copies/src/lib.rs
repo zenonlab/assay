@@ -5,8 +5,10 @@
 //! - Detection: jscpd's Rabin-Karp loop reproduced step by step (`detect`), quirks included: a frame is
 //!   `min_tokens` tokens and its end is the token AFTER them; only frames before the last one are looked up;
 //!   the first occurrence stays in the store; a clone is kept when its lines differ by `min_lines` or more.
-//! - Files: one store per language; a file over 100 KiB, under `min_lines` lines or over 1000 lines is skipped
-//!   (jscpd's `maxSize` and `maxLines` defaults).
+//! - Files: one store per language; a file under `min_lines` lines is skipped. jscpd also skips a file over
+//!   100 KiB or 1000 lines (its `maxSize` and `maxLines` defaults): only with `jscpd_limits` (`--jscpd-limits`),
+//!   for a parity run. A GATE reads every file: the biggest files are where copies hide (07/12/2026: four
+//!   files of 1 025 to 2 941 lines were never read by the copy guard of a project).
 //! WARNING: the verdict MUST stay jscpd's: any change here is re-proven against jscpd on a real tree and on
 //! planted copies (tests below hold the planted cases).
 
@@ -60,6 +62,8 @@ pub struct Copy {
 pub struct Settings {
     pub min_lines: u32,
     pub min_tokens: usize,
+    /// Skip what jscpd skips (over 100 KiB or 1000 lines). WARNING: never for a gate, only for parity with jscpd.
+    pub jscpd_limits: bool,
 }
 
 const MAX_BYTES: usize = 100 * 1024;
@@ -153,7 +157,7 @@ pub fn token_values(lang: Lang, text: &str) -> Vec<(u32, String)> {
 /// Whether jscpd reads this file at all (size, line count).
 pub fn read_by_jscpd(text: &str, s: &Settings) -> bool {
     let lines = text.split('\n').count();
-    text.len() <= MAX_BYTES && lines >= s.min_lines as usize && lines <= MAX_LINES
+    lines >= s.min_lines as usize && (!s.jscpd_limits || (text.len() <= MAX_BYTES && lines <= MAX_LINES))
 }
 
 struct Frame {
@@ -241,7 +245,8 @@ mod tests {
     fn src(name: &str, text: &str) -> Source {
         Source { name: name.into(), lang: Lang::of(name).unwrap(), text: text.into() }
     }
-    const S: Settings = Settings { min_lines: 5, min_tokens: 50 };
+    const S: Settings = Settings { min_lines: 5, min_tokens: 50, jscpd_limits: true };
+    const GATE: Settings = Settings { min_lines: 5, min_tokens: 50, jscpd_limits: false };
 
     fn rust_block() -> String {
         (0..12).map(|i| format!("    let value_{i} = compute(alpha, beta, {i}) + other[{i}];\n")).collect()
@@ -271,6 +276,10 @@ mod tests {
         assert!(detect(&[src("a.rs", &body), src("b.rs", &body)], &S).is_empty());
         let big = format!("fn f() {{\n{}}}\n{}", rust_block(), "//\n".repeat(1000));
         assert!(detect(&[src("a.rs", &big), src("b.rs", &big)], &S).is_empty(), "over 1000 lines: jscpd skips it");
+        // A gate reads it: a copy inside a big file is still a copy.
+        assert!(!detect(&[src("a.rs", &big), src("b.rs", &big)], &GATE).is_empty(), "over 1000 lines: a gate reads it");
+        let heavy = format!("fn f() {{\n{}}}\n{}", rust_block(), "// padding padding padding padding padding padding\n".repeat(2200));
+        assert!(!detect(&[src("a.rs", &heavy), src("b.rs", &heavy)], &GATE).is_empty(), "over 100 KiB: a gate reads it");
     }
 
     #[test]

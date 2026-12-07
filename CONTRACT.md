@@ -80,10 +80,12 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     `the_repository_passes_its_own_gates`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
     bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
-C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...`: copied blocks between
+C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] [--jscpd-limits] <path>...`: copied blocks between
     files (Rust, shell, PowerShell), jscpd 4.3.0's verdict exactly: its own grammars and Prism engine, its
     Rabin-Karp detector, its finder order (named files first, folders breadth-first). First line = number of
-    copies; `--list` adds `<language> <file> <first> <last> <file> <first> <last>`. Exit 0 measured, 2 refused
+    copies; `--list` adds `<language> <file> <first> <last> <file> <first> <last>`. Every file is read, the
+    biggest included (a gate); `--jscpd-limits` skips what jscpd skips (over 100 KiB or 1000 lines), for a
+    parity run only (`ignored_lines_and_oversized_files_are_not_read`). Exit 0 measured, 2 refused
     (missing path, unknown option). Tests: `crates/assay-copies` (`jscpd_quirks_are_kept`, values printed by
     jscpd itself), `copies_reads_files_in_jscpd_order`, `ignore_pattern_matches_one_component`.
 C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemini]`: hooks for ANY coding-agent
