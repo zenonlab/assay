@@ -174,8 +174,18 @@ fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
 /// its input and the base in `ASSAY_BASE`.
 /// Refusal of a failed selector, never mute: it names the cause (time limit or exit code), the time taken and the
 /// selector's own output (an empty output said as such).
+/// Why a command did not end green, in ONE place (every red of the bench says it the same way): the time limit, an
+/// exit code, or no code at all = stopped from outside (a signal: a memory ceiling, a cut, a kill), never "code None".
+fn cause_of(r: &assay_os::Ran, limit_ms: u64) -> String {
+    match (r.timed_out, r.code) {
+        (true, _) => format!("time limit {limit_ms} ms reached"),
+        (false, Some(c)) => format!("exit code {c}"),
+        (false, None) => "stopped from outside, no exit code (a signal: memory ceiling, cut or kill)".to_string(),
+    }
+}
+
 fn selector_refusal(step: &str, r: &assay_os::Ran, limit_ms: u64) -> String {
-    let cause = if r.timed_out { format!("time limit {limit_ms} ms reached") } else { format!("exit code {:?}", r.code) };
+    let cause = cause_of(r, limit_ms);
     let output = if r.output.trim().is_empty() { "(no output)" } else { r.output.trim_end() };
     format!("REFUSED: selector of step {step} failed: {cause} after {} ms:\n{output}", r.millis)
 }
@@ -247,7 +257,7 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
     }
     if r.timed_out || r.code != Some(0) {
         say(&red_lines(&r.output, st.red_word.as_deref()));
-        say(&format!("BENCH RED: {}{}", st.name, if r.timed_out { " (time limit)".to_string() } else { format!(" (exit code {:?})", r.code) }));
+        say(&format!("BENCH RED: {} ({})", st.name, cause_of(&r, st.limit_ms)));
         return Ok(Some(RED));
     }
     if n == Some(0) {
@@ -283,7 +293,7 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     }
     if r.code != Some(0) {
         say(&r.output.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
-        say(&format!("BENCH RED: {} (code {:?})", st.name, r.code));
+        say(&format!("BENCH RED: {} ({})", st.name, cause_of(&r, st.limit_ms)));
         return Ok(Some(RED));
     }
     let (which, budget) = plan::budget(&r.output, st.budget_ms, &st.exceptions)?;
@@ -1318,6 +1328,8 @@ mod tests {
         assert!(m.contains("time limit 60000 ms reached") && m.contains("after 60012 ms") && m.ends_with("(no output)"), "{m}");
         let r = assay_os::Ran { code: Some(2), timed_out: false, millis: 15, output: "bad pattern\n".into() };
         let m = selector_refusal("vm", &r, 60_000);
-        assert!(m.contains("exit code Some(2)") && m.ends_with("bad pattern"), "{m}");
+        assert!(m.contains("exit code 2") && m.ends_with("bad pattern"), "{m}");
+        let r = assay_os::Ran { code: None, timed_out: false, millis: 9, output: String::new() };
+        assert!(super::cause_of(&r, 1).starts_with("stopped from outside"), "a step killed by a signal is named, never \"code None\"");
     }
 }
