@@ -134,6 +134,13 @@ pub fn tree_of(root: &Path, commit: &str) -> Option<String> {
     output(c, "rev-parse tree").ok()
 }
 
+/// The empty tree in this repository's hash (sha1 or sha256): diffed from it, every line of a tree is added.
+pub fn empty_tree(root: &Path) -> Option<String> {
+    let mut c = git(root);
+    c.args(["hash-object", "-t", "tree", "--stdin"]).stdin(std::process::Stdio::null());
+    output(c, "hash-object empty tree").ok()
+}
+
 /// The last `n` commits touching these paths, newest first.
 pub fn commits_touching(root: &Path, n: u64, paths: &[String]) -> Vec<String> {
     let mut c = git(root);

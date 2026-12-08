@@ -691,10 +691,10 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
     let queue_name = chosen.iter().find(|s| s.kind == Kind::Queue).map(|s| s.name.clone());
     match mutate.as_deref() {
         Some("auto") => {
-            let q = queue_name.clone().ok_or("REFUSED: --mutate needs a queue step")?;
-            let m = choose_mutation(b, &q)?;
+            queue_name.as_ref().ok_or("REFUSED: --mutate needs a queue step")?;
+            let m = choose_mutation(b)?;
             let Some((base, m)) = m else {
-                say("AUTOMATIC MUTATION: no line added since the last green carries a swappable operator (nothing to break)");
+                say("AUTOMATIC MUTATION: no line added since the last mutation seen red carries a swappable operator (nothing to break)");
                 // C14: « nothing to break » is a proof too, for THIS tree only (a commit gate reads it).
                 b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&b.tree, None)).map_err(|e| e.to_string())?;
                 return Ok(REFUSED);
@@ -798,10 +798,12 @@ fn mutation_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Opt
     b.s.mutate.choose(&added, &in_tests, &rank, &assay_select::matches)
 }
 
-fn choose_mutation(b: &Bench, step: &str) -> Result<Option<(String, assay_mutate::Mutation)>, String> {
+fn choose_mutation(b: &Bench) -> Result<Option<(String, assay_mutate::Mutation)>, String> {
     let first = first_ranked(b)?;
     let try_base = |base: &str, only_first: bool| mutation_on(b, &first, base, only_first);
-    if let Some(base) = b.state.read(step) {
+    // C14: lines added since the last mutation SEEN RED (none yet: since the empty tree), never since the last green.
+    let base = plan::mutation_base(b.state.read(assay_mutate::PROOF).as_deref()).or_else(|| assay_git::empty_tree(&b.root));
+    if let Some(base) = base {
         if let Some(m) = try_base(&base, false) {
             return Ok(Some((base, m)));
         }

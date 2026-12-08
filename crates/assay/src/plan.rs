@@ -172,9 +172,32 @@ pub fn takeover_at(kinds: &[&crate::settings::Kind], idle: bool) -> Option<usize
     Some(if idle { q } else { kinds[..q].iter().position(|k| **k == Kind::Prepare).unwrap_or(q) })
 }
 
+/// C14: the tree an automatic mutation diffs against = the tree of the last mutation SEEN RED (`mutation-proof`,
+/// verdict `red …`); `None` = no such proof yet, the caller then diffs from the EMPTY tree (every line is added).
+/// WARNING: NEVER the last green, NEVER a `none` proof. A bench run without `--mutate` records the tree as green, so a
+/// base taken from it hid every line written since: the next automatic mutation said « nothing to break » and its
+/// proof let a commit gate pass code no mutation ever touched (2026-12-08, four crates moved into a project). A
+/// `none` proof written by that hole would hide the same lines again, so only a RED proof moves the base.
+pub fn mutation_base(proof: Option<&str>) -> Option<String> {
+    let mut l = proof?.lines();
+    let (tree, verdict) = (l.next()?.trim(), l.next()?.trim());
+    (!tree.is_empty() && verdict.starts_with("red ")).then(|| tree.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotage (seen red 2026-12-08): taking the tree of a `none` proof, or no proof meaning « no base », hides
+    /// the lines a commit adds.
+    #[test]
+    fn only_a_mutation_seen_red_moves_the_mutation_base() {
+        assert_eq!(mutation_base(Some("abc\nred src/a.rs:3 == => !=\n")).as_deref(), Some("abc"));
+        assert_eq!(mutation_base(Some("abc\nnone\n")), None, "a « nothing to break » proof never hides later lines");
+        assert_eq!(mutation_base(None), None, "no proof yet: the whole code is added");
+        assert_eq!(mutation_base(Some("abc\n")), None);
+        assert_eq!(mutation_base(Some("\nred x\n")), None);
+    }
 
     #[test]
     fn an_unbuilt_mutation_names_itself_and_its_first_error_on_the_verdict_line() {
