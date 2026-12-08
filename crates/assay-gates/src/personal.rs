@@ -135,6 +135,93 @@ pub fn fleet_ips(text: &str) -> Vec<usize> {
     text.lines().enumerate().filter(|(_, l)| has_fleet_ip(l)).map(|(i, _)| i + 1).collect()
 }
 
+/// Digits of a phone number starting at `i`: digits separated by at most ONE space, dot or dash, and at most two
+/// digits in a row outside the first group never matters here (the caller judges the count and the shape).
+fn phone_digits(b: &[u8], mut i: usize) -> (usize, usize) {
+    let mut n = 0;
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            n += 1;
+            i += 1;
+        } else if matches!(b[i], b' ' | b'.' | b'-') && b.get(i + 1).is_some_and(u8::is_ascii_digit) && n > 0 {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    (n, i)
+}
+
+/// True when the line holds a phone number: international `+<digits>` (8 to 15 digits, E.164) or national French
+/// `0[1-9]` + 8 digits (`06 12 34 56 78`, `0612345678`, `06.12.34.56.78`), as a whole word.
+/// Never: a longer digit run (an id, a timestamp), a version or a decimal (`+0.5`, `1.2.3`).
+pub fn has_phone(line: &str) -> bool {
+    let b = line.as_bytes();
+    (0..b.len()).any(|i| {
+        if i > 0 && (word(b[i - 1]) || matches!(b[i - 1], b'+' | b'.' | b'-' | b'/')) {
+            return false;
+        }
+        let (start, plus) = if b[i] == b'+' { (i + 1, true) } else { (i, false) };
+        if !b.get(start).is_some_and(u8::is_ascii_digit) || (!plus && b[start] != b'0') {
+            return false;
+        }
+        let (n, end) = phone_digits(b, start);
+        if b.get(end).is_some_and(|c| word(*c)) {
+            return false;
+        }
+        if plus {
+            b[start] != b'0' && (8..=15).contains(&n)
+        } else {
+            // `0123456789` is the digit alphabet of a parser or a test, never a number someone answers.
+            n == 10 && b.get(start + 1).is_some_and(|c| (b'1'..=b'9').contains(c)) && !line[start..end].starts_with("0123456789")
+        }
+    })
+}
+
+/// Lines (1-based) holding a phone number.
+pub fn phones(text: &str) -> Vec<usize> {
+    text.lines().enumerate().filter(|(_, l)| has_phone(l)).map(|(i, _)| i + 1).collect()
+}
+
+/// True when the line holds an IBAN (ISO 13616): 2 capital letters, 2 check digits, 11 to 30 letters or digits,
+/// optionally in groups of 4 separated by one space, AND its mod-97 check equals 1 (the shape alone is not enough).
+pub fn has_iban(line: &str) -> bool {
+    let b = line.as_bytes();
+    (0..b.len().saturating_sub(15)).any(|i| {
+        if i > 0 && word(b[i - 1]) {
+            return false;
+        }
+        if !(b[i].is_ascii_uppercase() && b[i + 1].is_ascii_uppercase() && b[i + 2].is_ascii_digit() && b[i + 3].is_ascii_digit()) {
+            return false;
+        }
+        let mut s: Vec<u8> = b[i..i + 4].to_vec();
+        let mut j = i + 4;
+        while j < b.len() && s.len() < 34 {
+            if b[j].is_ascii_uppercase() || b[j].is_ascii_digit() {
+                s.push(b[j]);
+                j += 1;
+            } else if b[j] == b' ' && b.get(j + 1).is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if s.len() < 15 || b.get(j).is_some_and(|c| word(*c)) {
+            return false;
+        }
+        let rotated = s[4..].iter().chain(&s[..4]);
+        let rest = rotated.fold(0u32, |r, c| {
+            if c.is_ascii_digit() { (r * 10 + u32::from(c - b'0')) % 97 } else { (r * 100 + u32::from(c - b'A') + 10) % 97 }
+        });
+        rest == 1
+    })
+}
+
+/// Lines (1-based) holding an IBAN.
+pub fn ibans(text: &str) -> Vec<usize> {
+    text.lines().enumerate().filter(|(_, l)| has_iban(l)).map(|(i, _)| i + 1).collect()
+}
+
 /// Lines (1-based) holding one of the terms as a whole folded word.
 pub fn term_lines(text: &str, terms: &[String]) -> Vec<usize> {
     // Terms folded ONCE, the whole text folded ONCE: a file without any term never pays the line loop
@@ -155,6 +242,28 @@ pub fn term_lines(text: &str, terms: &[String]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phones_are_numbers_not_ids() {
+        for l in ["call 06 12 34 56 78", "tel:0612345678", "06.12.34.56.78.", "+33 6 12 34 56 78", "+1 415 555 0132", "(+44 20 7946 0958)"] {
+            assert!(has_phone(l), "{l}");
+        }
+        for l in ["id 06123456789", "1733651234", "v1.2.3", "+0.5", "x0612345678", "port 8080", "0612345678abc", "2026-12-08", "+12345", "06 12 34", "const D: &str = \"0123456789\";"] {
+            assert!(!has_phone(l), "{l}");
+        }
+        assert_eq!(phones("a\nb 06 12 34 56 78\n"), vec![2]);
+    }
+
+    #[test]
+    fn ibans_need_their_check_digits() {
+        for l in ["FR76 3000 6000 0112 3456 7890 189", "iban: DE89370400440532013000.", "GB82 WEST 1234 5698 7654 32"] {
+            assert!(has_iban(l), "{l}");
+        }
+        for l in ["FR77 3000 6000 0112 3456 7890 189", "AB12 CDEF GHIJ KLMN", "SHA256 abc", "XFR76300060000112345678901890"] {
+            assert!(!has_iban(l), "{l}");
+        }
+        assert_eq!(ibans("x\nDE89370400440532013000\n"), vec![2]);
+    }
 
     #[test]
     fn folding_strips_diacritics_case_and_separators() {

@@ -1,1 +1,3 @@
 machine-path crates/assay-agent/src/lib.rs translation reads the drive forms a shell writes (WSL, MSYS, Windows) to find the folder a test runs in; its tests are those forms
+phone crates/assay-gates/src/personal.rs fixture the phone detector and its tests write sample numbers on purpose
+iban crates/assay-gates/src/personal.rs fixture the IBAN detector tests carry published sample IBANs with valid check digits

@@ -72,7 +72,8 @@ C20 Every decision has an `assay probe` (choose, record, quota, full, mutate): a
     fed the same inputs and compared decision by decision (differential proof of zero regression).
 C21 `assay gates`: the SHARED gates, one verdict for every project, on every file of the repository it runs in
     (tracked and new, not ignored): English, no machine path, no real e-mail (RFC 2606 domains pass), no fleet IP
-    (100.64/10), no account name (`USER`/`USERNAME`, last segment of `HOME`/`USERPROFILE`, generic accounts
+    (100.64/10), no phone number (E.164 `+` 8 to 15 digits, or national `0[1-9]` + 8 digits, a whole word; never a
+    longer digit run nor `0123456789`), no IBAN (ISO 13616 shape AND mod-97 check), no account name (`USER`/`USERNAME`, last segment of `HOME`/`USERPROFILE`, generic accounts
     excluded), no word of the private list (`PERSONAL_DATA_GUARD_TERMS_FILE`; absent = generic mode, said).
     A private term is never printed. Exceptions TYPED in `.assay-gates` (`<gate> <path> <type> <reason>`,
     types translation, fixture, covered, oracle); a dead exception is red. Exit 0 clean, 1 findings, 2 could

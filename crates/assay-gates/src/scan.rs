@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The gates, by the name an exception gives them.
-pub const GATES: [&str; 7] = ["english", "machine-path", "email", "fleet-ip", "identity", "private-word", "heavy-door"];
+pub const GATES: [&str; 9] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "heavy-door"];
 
 /// Why a file may hold what a gate refuses (closed list):
 /// - `translation`: a catalogue or a localized file written in another language on purpose;
@@ -81,6 +81,8 @@ pub fn judge_only(files: &[(String, String)], terms: &[String], identity: &[Stri
             ("machine-path", machine_paths(text)),
             ("email", personal::emails(text)),
             ("fleet-ip", personal::fleet_ips(text)),
+            ("phone", personal::phones(text)),
+            ("iban", personal::ibans(text)),
             ("identity", personal::term_lines(text, identity)),
             ("private-word", personal::term_lines(text, terms)),
             ("heavy-door", crate::heavy::findings(path, text)),
