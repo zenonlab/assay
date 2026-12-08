@@ -53,7 +53,9 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     to shorten; never raise the budget; a slow step does not set its mark. A slow prepare step shows its
     own last words (directives left out), so the bench log names the part that grew.
 C14 Automatic mutation: the first line ADDED since the last green, outside comments and tests, carrying a
-    swappable operator from the project's list (chain swaps refused on binding lines); original kept, put
+    swappable operator from the project's list (chain swaps refused on binding lines). Tests = test files
+    (`mutate-test-files`), lines after a test marker that opens a BLOCK, and files a parent module declares
+    under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it); original kept, put
     back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
     full suite on mutated code. Nothing added since then: the most recent change of the window
     (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed.

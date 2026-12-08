@@ -97,10 +97,68 @@ impl Rules {
         c.into_iter().next().map(|(_, m)| m)
     }
 
-    /// True when line `line` comes AFTER a line holding the test marker.
+    /// True when line `line` comes AFTER a line holding the test marker that opens a test BLOCK. A marker
+    /// followed by an out-of-line declaration (`mod proof;`) puts nothing after it in the tests: that marker
+    /// makes another FILE test-only (`test_only_files`). WARNING: never `any line before holds the marker`
+    /// again: a `#[cfg(test)] mod proof;` at the top of a file then hid the whole file from mutation.
     pub fn after_test_marker(&self, text: &str, line: usize) -> bool {
-        self.test_marker.as_ref().is_some_and(|m| text.lines().take(line.saturating_sub(1)).any(|l| l.contains(m.as_str())))
+        let Some(m) = self.test_marker.as_deref() else { return false };
+        let lines: Vec<&str> = text.lines().take(line.saturating_sub(1)).collect();
+        lines.iter().enumerate().any(|(i, l)| {
+            l.contains(m) && match lines[i + 1..].iter().find(|n| !n.trim().is_empty()) {
+                Some(n) => out_of_line_module(n).is_none(),
+                None => !l.trim_end().ends_with(';'),
+            } && out_of_line_module(l.split(m).nth(1).unwrap_or("")).is_none()
+        })
     }
+
+    /// Files a parent module declares test-only: the declaration right after the test marker that names an
+    /// out-of-line module (`#[cfg(test)]` then `mod proof;`). `parent` = the declaring file's path. Paid on
+    /// 08/12/2026: such a file (compiled into the tests only) was mutated, no programme could see it.
+    pub fn test_only_files(&self, parent: &str, text: &str) -> Vec<String> {
+        let Some(m) = self.test_marker.as_deref() else { return vec![] };
+        let lines: Vec<&str> = text.lines().collect();
+        let mut names = vec![];
+        for (i, l) in lines.iter().enumerate() {
+            let Some(after) = l.split(m).nth(1) else { continue };
+            let decl = if after.trim().is_empty() { lines[i + 1..].iter().find(|n| !n.trim().is_empty()).copied() } else { Some(after) };
+            if let Some(name) = decl.and_then(out_of_line_module) {
+                names.push(name);
+            }
+        }
+        let dir = module_dir(parent);
+        names.into_iter().flat_map(|n| [format!("{dir}{n}.rs"), format!("{dir}{n}/mod.rs")]).collect()
+    }
+}
+
+/// `mod NAME;` (with an optional `pub`/`pub(..)`) = an out-of-line module declaration: its NAME.
+fn out_of_line_module(line: &str) -> Option<String> {
+    let t = line.trim();
+    let t = t.strip_prefix("pub").map(|r| r.trim_start_matches(|c: char| c != ' ').trim_start()).unwrap_or(t);
+    let name = t.strip_prefix("mod ")?.trim().strip_suffix(';')?.trim();
+    (!name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| name.to_string())
+}
+
+/// The folder a file's child modules live in: `a/mod.rs`, `a/lib.rs`, `a/main.rs` ⇒ `a/`; `a/b.rs` ⇒ `a/b/`.
+fn module_dir(file: &str) -> String {
+    let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+    let pre = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    match name {
+        "mod.rs" | "lib.rs" | "main.rs" => pre,
+        _ => format!("{pre}{}/", name.strip_suffix(".rs").unwrap_or(name)),
+    }
+}
+
+/// The files that may declare `file` as their child module (Rust layout): the caller reads each that exists.
+pub fn module_parents(file: &str) -> Vec<String> {
+    let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+    let (dir, _) = if name == "mod.rs" { dir.rsplit_once('/').map(|(d, n)| (d, n)).unwrap_or(("", dir)) } else { (dir, name) };
+    let pre = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let mut p = vec![format!("{pre}mod.rs"), format!("{pre}lib.rs"), format!("{pre}main.rs")];
+    if !dir.is_empty() {
+        p.push(format!("{dir}.rs"));
+    }
+    p
 }
 
 const RUNNING: &str = "mutation-running";
@@ -229,6 +287,22 @@ mod tests {
         assert_eq!(r.choose(&added[2..3], &in_tests, &rank, &m), None);
         assert!(r.after_test_marker("fn a() {}\n#[cfg(test)]\nmod t {\n", 4));
         assert!(!r.after_test_marker("fn a() {}\n#[cfg(test)]\n", 1));
+    }
+
+    // The real shape (a module that declares a test-only child file near its top, then real code after it).
+    const PARENT: &str = "mod asr;\nmod canary;\n#[cfg(test)]\nmod proof;\nmod vad;\n\npub fn real() -> bool {\n    a == b\n}\n";
+
+    #[test]
+    fn an_out_of_line_test_module_hides_neither_its_parent_nor_is_mutated() {
+        let r = rust();
+        assert!(!r.after_test_marker(PARENT, 8), "`#[cfg(test)] mod proof;` must not hide the real code after it");
+        assert!(!r.after_test_marker("#[cfg(test)] mod proof;\nfn a() {\n    a == b\n}\n", 3), "same, on one line");
+        assert_eq!(r.test_only_files("src/dictation/mod.rs", PARENT), ["src/dictation/proof.rs", "src/dictation/proof/mod.rs"]);
+        assert_eq!(r.test_only_files("src/x.rs", "#[cfg(test)] pub(crate) mod helper;\n"), ["src/x/helper.rs", "src/x/helper/mod.rs"]);
+        assert!(r.test_only_files("src/x.rs", "#[cfg(test)]\nmod tests {\n").is_empty(), "an inline block names no file");
+        assert!(module_parents("src/dictation/proof.rs").contains(&"src/dictation/mod.rs".to_string()));
+        assert!(module_parents("src/dictation/proof/mod.rs").contains(&"src/dictation/mod.rs".to_string()));
+        assert!(module_parents("src/x/helper.rs").contains(&"src/x.rs".to_string()));
     }
 
     #[test]

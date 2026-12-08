@@ -38,7 +38,7 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `mutate-skip-containing` | A line holding one of these anywhere is never mutated. |
 | `mutate-chain-swaps`, `mutate-binding-words` | A swap among the chain operators is refused on a line starting with one of them or holding a binding word (`if let` chains). |
 | `mutate-test-files` | Path patterns of test files, never mutated. |
-| `mutate-test-marker` | A line after one holding this marker is test code, never mutated. |
+| `mutate-test-marker` | A line after one holding this marker (when it opens a block) is test code, never mutated; the marker before an out-of-line module (`mod name;`) makes that FILE test-only instead (C14). |
 | `mutate-paths` | Path patterns that may be mutated (also the git pathspec of the diff). |
 | `mutate-first` | Command printing the patterns of first-ranked files (cheapest to rebuild). Optional. |
 | `mutate-history` | How many commits back a mutation may be looked for when nothing changed since the last green. |

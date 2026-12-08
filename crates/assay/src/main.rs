@@ -781,10 +781,17 @@ fn mutation_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Opt
     let rank = |f: &str| if first.iter().any(|p| assay_select::matches(p, f)) { 0 } else { 1 };
     // One `git show` per FILE, never per line (a big diff = hundreds of added lines).
     let texts = std::cell::RefCell::new(std::collections::HashMap::<String, Option<String>>::new());
+    let show = |f: &str| texts.borrow_mut().entry(f.to_string()).or_insert_with(|| assay_git::show(&b.root, &b.tree, f).ok()).clone();
+    // A file its parent module declares under the test marker (`#[cfg(test)] mod proof;`) is test-only, and so
+    // is every file below it (08/12/2026: such a file was mutated; no programme contains it). Depth-bounded walk.
+    fn test_only(b: &Bench, show: &dyn Fn(&str) -> Option<String>, f: &str, depth: u8) -> bool {
+        depth > 0 && assay_mutate::module_parents(f).iter().any(|p| {
+            p != f && show(p).is_some_and(|t| b.s.mutate.test_only_files(p, &t).iter().any(|x| x == f) || test_only(b, show, p, depth - 1))
+        })
+    }
     let in_tests = |f: &str, l: usize| {
-        let mut t = texts.borrow_mut();
-        let text = t.entry(f.to_string()).or_insert_with(|| assay_git::show(&b.root, &b.tree, f).ok());
-        text.as_deref().map(|t| b.s.mutate.after_test_marker(t, l)).unwrap_or(true)
+        let text = show(f);
+        test_only(b, &show, f, 8) || text.as_deref().map(|t| b.s.mutate.after_test_marker(t, l)).unwrap_or(true)
     };
     let added = assay_git::added(&b.root, base, &b.tree, &b.s.mutate_paths).ok()?;
     let added: Vec<_> = added.into_iter().filter(|(f, _, _)| b.s.mutate_paths.iter().any(|p| assay_select::matches(p, f)) && (!only_first || rank(f) == 0)).collect();
