@@ -184,7 +184,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         return Err("REFUSED: setting \"detach\" missing from assay.conf (`native`, or a command prefix)".into());
     }
     let has_queue = steps.iter().any(|s| s.kind == Kind::Queue);
-    Ok(Settings {
+    let settings = Settings {
         shell,
         quota: Quota { ratio, full: c.number("full")? as i64 },
         first_rank_budgets: if has_queue { c.number("first-rank-budgets")? } else { 0 },
@@ -212,5 +212,12 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         mutate_history: if c.words("mutate-swaps").is_empty() { 0 } else { c.number("mutate-history")? },
         blind_note: c.text("blind-note").map(str::to_string).unwrap_or_default(),
         steps,
-    })
+    };
+    // C17: a setting nothing reads changes nothing: refused by name (a global setting written after a `step`
+    // line belongs to that step; a typo is a new name).
+    let unread = c.unread();
+    if !unread.is_empty() {
+        return Err(format!("REFUSED: assay.conf: setting(s) read by nothing: {} (a project setting written after a `step` line belongs to that step)", unread.join(", ")));
+    }
+    Ok(settings)
 }

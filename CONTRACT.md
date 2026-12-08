@@ -64,7 +64,7 @@ C14 Automatic mutation: the first line ADDED since the last mutation SEEN RED (t
     nothing to break writes the tree + `none`; a blind one writes nothing. A commit gate reads it (exact files).
 C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
 C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute.
-C17 The bench reads its whole configuration before acting (refusal before any test runs).
+C17 The bench reads its whole configuration before acting (refusal before any test runs). A setting nothing reads (a project setting written after a `step` line, which belongs to that step; a misspelt name) is refused by name: it would change nothing while the file says it does.
 C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END.
 C19 A queue with nothing to play runs no preparation (no deployment for nothing); a preparation whose
     target is unreachable (`unknown-code`) = unknown, never green.

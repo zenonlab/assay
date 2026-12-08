@@ -12,24 +12,28 @@
 //! WARNING: a missing or malformed setting is a NAMED REFUSAL, never a default (contract C7): a value
 //! invented by the bench would silently change a rule the project's owner wrote down.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A `step <name>` section and its settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub name: String,
     settings: BTreeMap<String, String>,
+    /// The settings asked so far (`unread`).
+    read: RefCell<BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     settings: BTreeMap<String, String>,
     pub steps: Vec<Step>,
+    read: RefCell<BTreeSet<String>>,
 }
 
 /// Parses an `assay.conf`. Refused: a repeated setting, a repeated step, a line without a value.
 pub fn parse(text: &str) -> Result<Config, String> {
-    let mut c = Config { settings: BTreeMap::new(), steps: Vec::new() };
+    let mut c = Config { settings: BTreeMap::new(), steps: Vec::new(), read: RefCell::default() };
     for (i, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
@@ -43,7 +47,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
             if c.steps.iter().any(|s| s.name == v) {
                 return Err(format!("REFUSED: assay.conf line {}: step \"{v}\" declared twice", i + 1));
             }
-            c.steps.push(Step { name: v.to_string(), settings: BTreeMap::new() });
+            c.steps.push(Step { name: v.to_string(), settings: BTreeMap::new(), read: RefCell::default() });
             continue;
         }
         let target = match c.steps.last_mut() {
@@ -106,31 +110,49 @@ fn words(m: &BTreeMap<String, String>, name: &str) -> Vec<String> {
 
 impl Config {
     pub fn text(&self, name: &str) -> Result<&str, String> {
+        self.read.borrow_mut().insert(name.to_string());
         text(&self.settings, "project", name)
     }
     pub fn number(&self, name: &str) -> Result<u64, String> {
+        self.read.borrow_mut().insert(name.to_string());
         number(&self.settings, "project", name)
     }
     /// A list setting: missing = empty list, which is a real value for a list (nothing declared).
     pub fn words(&self, name: &str) -> Vec<String> {
+        self.read.borrow_mut().insert(name.to_string());
         words(&self.settings, name)
     }
     pub fn step(&self, name: &str) -> Result<&Step, String> {
         self.steps.iter().find(|s| s.name == name).ok_or_else(|| format!("REFUSED: step \"{name}\" missing from assay.conf"))
     }
+    /// Every setting written in the file that nothing has read (`<name>` or `step <step>: <name>`). Asked once
+    /// the whole configuration is read (C17): such a setting changes nothing, so the file lies. Paid 2026-12-08:
+    /// the `mutate-*` settings written after a `step` line belonged to that step, the bench read empty swaps and
+    /// answered "nothing to break" on every commit, with no word.
+    pub fn unread(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.settings.keys().filter(|k| !self.read.borrow().contains(*k)).cloned().collect();
+        for s in &self.steps {
+            out.extend(s.settings.keys().filter(|k| !s.read.borrow().contains(*k)).map(|k| format!("step {}: {k}", s.name)));
+        }
+        out
+    }
 }
 
 impl Step {
     pub fn text(&self, name: &str) -> Result<&str, String> {
+        self.read.borrow_mut().insert(name.to_string());
         text(&self.settings, &format!("step {}", self.name), name)
     }
     pub fn number(&self, name: &str) -> Result<u64, String> {
+        self.read.borrow_mut().insert(name.to_string());
         number(&self.settings, &format!("step {}", self.name), name)
     }
     pub fn words(&self, name: &str) -> Vec<String> {
+        self.read.borrow_mut().insert(name.to_string());
         words(&self.settings, name)
     }
     pub fn has(&self, name: &str) -> bool {
+        self.read.borrow_mut().insert(name.to_string());
         self.settings.contains_key(name)
     }
 }
@@ -171,5 +193,19 @@ mod tests {
         assert!(parse("ratio 1\nratio 2\n").unwrap_err().contains("twice"));
         assert!(parse("step a\nstep a\n").unwrap_err().contains("twice"));
         assert!(parse("ratio\n").unwrap_err().contains("no value"));
+    }
+
+    /// Sabotage (seen red 2026-12-08): `unread` returning nothing let a project setting written after a `step` line
+    /// sit in that step, read by nobody (empty mutation swaps: "nothing to break" on every commit).
+    #[test]
+    fn a_setting_nothing_reads_is_named() {
+        let c = parse("ratio 30\nstep build\nbudget 10\nmutate-swaps == !=\n").unwrap();
+        assert_eq!(c.unread(), ["ratio", "step build: budget", "step build: mutate-swaps"]);
+        c.number("ratio").unwrap();
+        c.step("build").unwrap().number("budget").unwrap();
+        c.words("mutate-swaps");
+        assert_eq!(c.unread(), ["step build: mutate-swaps"], "asked at the project level, it is still the step's");
+        assert!(!c.step("build").unwrap().has("absent"));
+        assert_eq!(c.unread(), ["step build: mutate-swaps"], "asking a missing setting adds nothing");
     }
 }
