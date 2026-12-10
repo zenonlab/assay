@@ -133,6 +133,12 @@ fn normalize(path: &str) -> String {
     parts.join("/")
 }
 
+/// Selection by a project's own command: the names it printed, or everything when one of them is `all_word`.
+pub fn by_command(output: &str, all_word: &str) -> Choice {
+    let names: Vec<String> = output.split_whitespace().map(str::to_string).collect();
+    if names.iter().any(|n| n == all_word) { Choice::All } else { Choice::These(names) }
+}
+
 /// Selection by the Cargo graph: the crate of each changed path PLUS every crate depending on it, even
 /// remotely. A path outside every crate (root manifest, Cargo.lock, a tool) reruns everything.
 pub fn by_crates(changed: &[String], crates: &[Crate], no_effect: &[String]) -> Choice {
@@ -165,6 +171,14 @@ pub fn by_crates(changed: &[String], crates: &[Crate], no_effect: &[String]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotage (seen blind by assay's own mutation, 2026-12-11): `==` swapped to `!=` on the word test.
+    #[test]
+    fn a_command_selects_its_names_or_everything_on_the_all_word() {
+        assert_eq!(by_command("a b\n", "ALL"), Choice::These(vec!["a".into(), "b".into()]));
+        assert_eq!(by_command("a ALL", "ALL"), Choice::All);
+        assert_eq!(by_command("", "ALL"), Choice::These(vec![]));
+    }
 
     fn v(t: &[&str]) -> Vec<String> {
         t.iter().map(|s| s.to_string()).collect()

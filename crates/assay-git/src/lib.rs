@@ -230,6 +230,14 @@ mod tests {
         (p.into(), o.into())
     }
 
+    /// Sabotage (seen blind by assay's own mutation, 2026-12-11): a failed `rev-parse` answered true.
+    #[test]
+    fn no_repository_means_no_index_to_seed() {
+        let tmp = std::env::temp_dir().join(format!("assay-seed-{}", std::process::id()));
+        assert!(!seed_index(Path::new("no/such/folder/for/assay"), &tmp));
+        assert!(!tmp.exists());
+    }
+
     #[test]
     fn the_key_ignores_neutral_paths() {
         let neutral = |p: &str| p.ends_with(".md");

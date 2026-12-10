@@ -55,16 +55,24 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
     Test: `assay_queue::tests::the_foreground_is_allowed_what_its_own_plan_let_through`. A slow prepare step shows its
     own last words (directives left out), so the bench log names the part that grew.
-C14 Automatic mutation: the first line ADDED since the last mutation SEEN RED (the tree of a `red` proof; no such
-    proof yet: since the empty tree; never since the last green, never a `none` proof), outside comments and tests, carrying a
-    swappable operator from the project's list (chain swaps refused on binding lines). Tests = test files
+C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
+    SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
+    `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's
+    list (chain swaps refused on binding lines); a mutant that does not build (the step's build fails, or every red
+    test's first red line is a compiler `error`) gives way to the hunk's next line, never counted seen. Mutants play
+    ONE AT A TIME (a red must say which one it saw), first-ranked files first, a file's hunks together. A mutant seen
+    red goes to state `mutation-killed` (the base, then `file from to text`) at once and is never replayed against
+    that base; a ledger of another base is ignored. Every blind hunk is named in the same run. A hunk with no
+    swappable line is `bare`: said, recorded, never judged. Tests = test files
     (`mutate-test-files`), lines after a test marker that opens a BLOCK, and files a parent module declares
     under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it); original kept, put
     back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
     full suite on mutated code. Nothing added since then: the most recent change of the window
     (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed.
-    Proof: an automatic mutation seen red writes state `mutation-proof` = the tree BEFORE the mutation + `red <line>`;
-    nothing to break writes the tree + `none`; a blind one writes nothing. A commit gate reads it (exact files).
+    Proof: when EVERY hunk was seen red, state `mutation-proof` = the tree BEFORE the mutants, one `red <line>` per
+    hunk, one `bare <file:line>` per bare hunk; nothing to break writes the tree + `none` (+ its `bare` lines); a run
+    with a blind or unbuilt hunk, or whose tree moved during the run, writes nothing. The verdict stays on line 2:
+    a commit gate reads the first two lines (exact files).
 C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
 C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute.
 C17 The bench reads its whole configuration before acting (refusal before any test runs). A setting nothing reads (a project setting written after a `step` line, which belongs to that step; a misspelt name) is refused by name: it would change nothing while the file says it does.
@@ -104,7 +112,8 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     `heavy::command_refusal`, the SAME list and matcher as the `heavy-door` gate; test
     `a_typed_command_or_a_script_it_runs_is_refused_outside_the_door`). `pre` REFUSES a command that renders
     a verdict (`verdicts.txt`, data) when the same signature already went green on the exact state of the folders
-    it runs in (git-listed files, size and write time), unless a piece before the test may write files (judged
+    it runs in (git-listed files, size and write time; a run whose output passed through a `cut` word after the
+    test, `| head`, is never recorded green: test `a_verdict_shown_in_part_is_never_green`), unless a piece before the test may write files (judged
     through its `wrap` words and `NAME=value` assignments: `wsl -e sh -c 'cd x && t'` starts `cd`);
     `#replay:binary|machine|timing` lets it run, any other
     kind is refused. `post` records a green (`post-failure` never) only when the output says green: no `red` word, no `exit` word (`code`, `rc`...) followed by a number other than 0, and a staged run told to run again (`relancer`, `pending`) is no verdict. `stop` reads the transcript from where it

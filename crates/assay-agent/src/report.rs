@@ -320,6 +320,14 @@ fn num(n: u64) -> Value {
 mod tests {
     use super::*;
 
+    /// Sabotage: the header comments of `failure-classes.txt` read as classes (`#` named a failure).
+    #[test]
+    fn a_comment_of_the_classes_file_is_never_a_class() {
+        for c in CLASSES.lines().filter(|l| l.starts_with("# ")) {
+            assert_ne!(class_of(&c[2..]), "#", "{c}");
+        }
+    }
+
     fn use_(id: &str, t: &str, name: &str, command: &str) -> String {
         format!(r#"{{"type":"assistant","timestamp":"{t}","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"command":{}}}}}]}}}}"#, assay_json::quote(command))
     }

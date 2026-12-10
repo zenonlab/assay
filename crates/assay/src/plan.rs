@@ -127,6 +127,25 @@ pub fn mutation_unbuilt(step: &str, mutation: &str, output: &str) -> String {
     format!("BENCH RED: step {step} did not build the mutation ({mutation}): {first}")
 }
 
+/// C14: a queue run red ONLY because the mutated code did not build: every red test's first red line
+/// (`assay-red:`) is a compiler `error`. Such a red is no test seeing the mutant (counted seen, a swap that breaks
+/// the build would prove any hunk tested); the hunk's next line is tried. A red without a message is a test's.
+pub fn unbuilt(outcomes: &[Outcome]) -> bool {
+    let reds: Vec<&Outcome> = outcomes.iter().filter(|o| o.verdict == Verdict::Red).collect();
+    !reds.is_empty() && reds.iter().all(|o| o.message.starts_with("error"))
+}
+
+/// What `assay each` says for ONE part it played: the runner protocol's verdict line, and for a red its first red
+/// line (`FAILED`, a panic, an `error`…: `red_lines`), so the bench shows why without the whole output.
+pub fn each_report(name: &str, green: bool, ms: u64, output: &str) -> Vec<String> {
+    if green {
+        return vec![format!("assay: {name} green {ms}")];
+    }
+    let first = red_lines(output, Some("FAILED"));
+    let first = first.lines().next().map(str::trim).filter(|l| !l.is_empty()).unwrap_or("no output");
+    vec![format!("assay: {name} red {ms}"), format!("assay-red: {name} {first}")]
+}
+
 pub fn red_lines(output: &str, word: Option<&str>) -> String {
     let marked: Vec<&str> = output
         .lines()
@@ -190,6 +209,27 @@ mod tests {
 
     /// Sabotage (seen red 2026-12-08): taking the tree of a `none` proof, or no proof meaning « no base », hides
     /// the lines a commit adds.
+    /// Sabotage: a red part without its `assay-red` line shows no cause; a green one with it is a lie.
+    #[test]
+    fn each_part_reports_its_verdict_and_its_first_red_line() {
+        assert_eq!(each_report("core", true, 12, "test a ... FAILED"), ["assay: core green 12"]);
+        assert_eq!(each_report("core", false, 7, "running 2 tests\ntest a ... ok\ntest b ... FAILED\nmore"), ["assay: core red 7", "assay-red: core test b ... FAILED"]);
+        assert_eq!(each_report("core", false, 7, "error[E0425]: x\n"), ["assay: core red 7", "assay-red: core error[E0425]: x"]);
+        let r = outcomes(&each_report("core", false, 7, "error: y").join("\n"));
+        assert!(unbuilt(&r), "the protocol `assay each` writes is the one the bench reads");
+    }
+
+    /// Sabotage: a mutant that breaks the build counted as seen red proves a hunk no test reads.
+    #[test]
+    fn a_red_made_by_the_compiler_is_no_test_seeing_the_mutant() {
+        let o = |out: &str| outcomes(out);
+        assert!(unbuilt(&o("assay: a red 9\nassay-red: a error[E0308]: mismatched types\n")));
+        assert!(!unbuilt(&o("assay: a red 9\nassay-red: a test t ... FAILED\n")), "a test's red is a kill");
+        assert!(!unbuilt(&o("assay: a red 9\n")), "a red without a message is a test's");
+        assert!(!unbuilt(&o("assay: a green 9\n")), "nothing red: nothing unbuilt");
+        assert!(!unbuilt(&o("assay: a red 9\nassay-red: a error: x\nassay: b red 3\nassay-red: b thread panicked\n")), "one test saw it");
+    }
+
     #[test]
     fn only_a_mutation_seen_red_moves_the_mutation_base() {
         assert_eq!(mutation_base(Some("abc\nred src/a.rs:3 == => !=\n")).as_deref(), Some("abc"));

@@ -7,9 +7,21 @@
 #                  file; a read word given `-i` or `--in-place` writes: `sed -i` is no read)
 #   red <w>        a word of an output that is not green (case ignored; `0 failed`, `failed: 0` are green)
 #   exit <w>       a word that, followed by a number other than 0, is an exit status that is not green
+#   cut <w>        a word that shows only PART of what it reads (`| head -12`): a test whose output passes through
+#                  one AFTER it is never recorded green, its red may be in the part cut away (2026-12-10)
 #   wrap <w>       a word that only LAUNCHES the command written after it (`wsl -d x -e sh -c 'cd y && t'`,
 #                  `timeout 9 t`): its options are skipped, and after its last `-c`, `-e`, `--` or `-command`
 #                  the inner command is what is judged. A `NAME=value` assignment is skipped the same way.
+cut head
+cut tail
+cut grep
+cut rg
+cut sed
+cut awk
+cut cut
+cut findstr
+cut Select-String
+cut Select-Object
 wrap wsl
 wrap sh
 wrap bash

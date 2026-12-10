@@ -148,7 +148,8 @@ fn post(v: &Value, failed: bool) -> Option<String> {
     with_lock(&dir, || {
         let (k, _) = pending_take(&dir, &id)?;
         let out = v.get("tool_response").map(Value::all_text).unwrap_or_default();
-        if failed || !green_output(&out) {
+        // A verdict seen in part (`| head`) is never green: its red may be in the part cut away.
+        if failed || assay_agent::output_cut(&command) || !green_output(&out) {
             return None;
         }
         let p = dir.join("green.tsv");
@@ -276,4 +277,16 @@ pub fn agent(args: &[String]) -> i32 {
         println!("{o}");
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sabotage: a session id taken as a FILE NAME of the state folder. A slash or a dot kept = a path that leaves it.
+    #[test]
+    fn a_session_id_keeps_only_name_characters() {
+        assert_eq!(safe("ab-c_9/../x:y"), "ab-c_9xy");
+        assert_eq!(safe(&"z".repeat(200)).len(), 80, "bounded");
+    }
 }

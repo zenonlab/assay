@@ -6,6 +6,7 @@
 //!   assay background <root> <step>                    plays the background queue (started by `run`;
 //!                                                     the root is passed: `plan::detached_args`)
 //!   assay flaky-fixed <test> "<cause>"               clears a flaky test with its written cause (C10)
+//!   assay each '<command with {}>' <name>...      the runner protocol, the command once per name (a step's run)
 //!   assay between <step> <test|->                     the probe read after a test, on stdin: judged, repaired (C28)
 //!   assay check                                       reads assay.conf whole, runs nothing
 //! WARNING: the configuration is read WHOLE before anything runs (C17); every exit path goes through
@@ -50,12 +51,27 @@ struct Bench {
     steps: String,
     /// C28: every finding line of this bench, recalled before the verdict.
     findings: Vec<String>,
+    /// C14: what the steps made of the mutant under play (none yet = nobody saw it).
+    fate: Option<Fate>,
+    /// C14: the tests that played the mutant under play (`{tests}` of `blind-note`).
+    mutant_tests: String,
+}
+
+/// What the steps made of ONE mutant (C14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// A test saw it.
+    Killed,
+    /// Every step ran and none saw it: the hunk is not tested.
+    Survived,
+    /// The mutated code does not build: the hunk's next candidate line is tried.
+    Unbuilt,
 }
 
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![] }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new() }
     }
 }
 
@@ -213,11 +229,10 @@ fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, St
             std::fs::write(&input, plan::selector_input(&paths)).map_err(|e| e.to_string())?;
             let env = vec![("ASSAY_BASE".to_string(), base.unwrap_or_default().to_string())];
             let r = shell_with(b, &format!("{line} < \"{}\"", input.display()), st.limit_ms, env)?;
-            if r.timed_out || r.code != Some(0) {
+            if !r.ok() {
                 return Err(selector_refusal(&st.name, &r, st.limit_ms));
             }
-            let names: Vec<String> = r.output.split_whitespace().map(str::to_string).collect();
-            Ok(if names.iter().any(|n| *n == st.all_word) { Choice::All } else { Choice::These(names) })
+            Ok(assay_select::by_command(&r.output, &st.all_word))
         }
     }
 }
@@ -234,13 +249,10 @@ fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> bool {
 
 use plan::red_lines;
 
-/// C14: an AUTOMATIC mutation seen red writes its proof (the tree before the mutation, the line broken), the ONE
-/// record a commit gate reads to know the added code is caught by a test. A named mutation proves nothing here.
-fn seen_red(b: &Bench) -> Result<(), String> {
-    match (&b.mutation_base, &b.mutation) {
-        (Some(base), Some(m)) => b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(base, Some(m))).map_err(|e| e.to_string()),
-        _ => Ok(()),
-    }
+/// C14: a mutant seen red. Its proof is written by `mutate_all` once EVERY hunk is judged, never here.
+fn seen_red(b: &mut Bench) -> Result<(), String> {
+    b.fate = Some(Fate::Killed);
+    Ok(())
 }
 
 fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Option<i32>, String> {
@@ -272,12 +284,13 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
         if r.code != Some(0) {
             say(&red_lines(&r.output, None));
             say(&plan::mutation_unbuilt(&st.name, b.mutation.as_deref().unwrap_or_default(), &r.output));
+            b.fate = Some(Fate::Unbuilt);
             return Ok(Some(RED));
         }
         say(&format!("step {} green despite the mutation: the next step judges", st.name));
         return Ok(None);
     }
-    if r.timed_out || r.code != Some(0) {
+    if !r.ok() {
         say(&red_lines(&r.output, st.red_word.as_deref()));
         say(&format!("BENCH RED: {} ({})", st.name, cause_of(&r, st.limit_ms)));
         return Ok(Some(RED));
@@ -356,12 +369,16 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let selection: Vec<String> = match front_kind {
         Front::Named(t) if !exists(t) => return Err(format!("REFUSED: unknown test {t}")),
         Front::Named(t) => vec![t.clone()],
-        Front::Auto(base_tree) => {
-            match select(b, st, Some(base_tree))? {
-                Choice::These(n) if !n.is_empty() => n,
-                _ => return Err("REFUSED: the mutation selects all or nothing: name a test (--mutate <test>)".into()),
+        Front::Auto(base_tree) => match select(b, st, Some(base_tree))? {
+            Choice::These(n) if !n.is_empty() => n,
+            // No test can even reach the mutated file: the hunk is blind, said by `mutate_all`.
+            Choice::These(_) => {
+                say(&format!("MUTATION BLIND ({}): no test of step {} reaches this file", b.mutation.clone().unwrap_or_default(), st.name));
+                b.fate = Some(Fate::Survived);
+                return Ok(Some(RED));
             }
-        }
+            Choice::All => return Err("REFUSED: the mutation selects all: name a test (--mutate <test>)".into()),
+        },
         _ => match select(b, st, mark.as_deref())? {
             Choice::All => tests.iter().map(|(c, _)| c.name.clone()).collect(),
             Choice::These(n) => n,
@@ -440,19 +457,20 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     match front_kind {
         Front::Auto(_) => {
             let m = b.mutation.clone().unwrap_or_default();
+            // A red made by a compile error is no test seeing the mutant (C14): the hunk's next line is tried.
+            if code == RED && plan::unbuilt(&outcomes) {
+                say(&plan::mutation_unbuilt(&st.name, &m, &r.output));
+                b.fate = Some(Fate::Unbuilt);
+                return Ok(Some(RED));
+            }
             if code == RED {
-                say(&format!("\nMUTATION SEEN RED ({m}, played by {}): code put back on exit", front.join(" ")));
+                say(&format!("MUTATION SEEN RED ({m}, played by {})", front.join(" ")));
                 seen_red(b)?;
                 return Ok(Some(GREEN));
             }
-            if !b.s.blind_note.is_empty() {
-                let note = b.s.blind_note.replace("{mutation}", &m).replace("{tests}", &front.join(" "));
-                let list = b.root.join(&b.s.work_list);
-                let mut t = std::fs::read_to_string(&list).unwrap_or_default();
-                t.push_str(&format!("{} {note}\n", b.s.work_item));
-                std::fs::write(&list, t).map_err(|e| e.to_string())?;
-            }
-            say(&format!("\nMUTATION BLIND ({m}, code {code}, played by {}): written to {}", front.join(" "), b.s.work_list));
+            b.fate = Some(Fate::Survived);
+            b.mutant_tests = front.join(" ");
+            say(&format!("MUTATION BLIND ({m}, code {code}, played by {})", b.mutant_tests));
             return Ok(Some(RED));
         }
         Front::Named(t) => {
@@ -732,20 +750,7 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
     match mutate.as_deref() {
         Some("auto") => {
             queue_name.as_ref().ok_or("REFUSED: --mutate needs a queue step")?;
-            let m = choose_mutation(b)?;
-            let Some((base, m)) = m else {
-                say("AUTOMATIC MUTATION: no line added since the last mutation seen red carries a swappable operator (nothing to break)");
-                // C14: « nothing to break » is a proof too, for THIS tree only (a commit gate reads it).
-                b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&b.tree, None)).map_err(|e| e.to_string())?;
-                return Ok(REFUSED);
-            };
-            say(&assay_mutate::apply(&b.root, &b.state, &m)?);
-            b.mutation = Some(format!("{}:{} {} => {}", m.file, m.line, m.from, m.to));
-            let before = b.tree.clone();
-            b.mutation_base = Some(before.clone());
-            measure(b)?;
-            front = Front::Auto(before);
-            let _ = base;
+            return mutate_all(b, &chosen);
         }
         Some(t) => {
             b.mutation = Some(t.to_string());
@@ -753,10 +758,103 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
         }
         None => {}
     }
+    play(b, &chosen, &front)
+}
+
+/// C14: ONE mutant per hunk of the change, played one after the other (never two at once: a red could not say
+/// which one it saw), cheapest files first and a file's mutants together (its build stays warm). A mutant seen red
+/// is written to the ledger at once (`mutation-killed`) and never replayed against the same base: an interrupted
+/// run resumes, a rerun after a fix replays only the blind hunks. Every blind hunk is named in ONE run. The proof
+/// is written only when every hunk was seen red, on the tree BEFORE the mutants, and only if that tree did not move.
+fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
+    let (base, p) = mutation_plan(b)?;
+    let before = b.tree.clone();
+    for x in &p.bare {
+        say(&format!("NOT JUDGED: hunk at {x} carries no swappable operator (recorded `bare` in the proof)"));
+    }
+    if p.hunks.is_empty() {
+        say("AUTOMATIC MUTATION: no line added since the last mutation seen red carries a swappable operator (nothing to break)");
+        // C14: « nothing to break » is a proof too, for THIS tree only (a commit gate reads it).
+        b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&before, &[], &p.bare)).map_err(|e| e.to_string())?;
+        return Ok(REFUSED);
+    }
+    let key = base.unwrap_or_default();
+    let mut killed = assay_mutate::ledger_killed(b.state.read(assay_state::name::MUTATION_KILLED).as_deref(), &key);
+    let describe = |m: &assay_mutate::Mutation| format!("{}:{} {} => {}", m.file, m.line, m.from, m.to);
+    let (mut red, mut blind, mut unbuilt) = (vec![], vec![], vec![]);
+    say(&format!("AUTOMATIC MUTATION: {} hunks, one mutant each", p.hunks.len()));
+    for h in &p.hunks {
+        if let Some(m) = h.iter().find(|m| killed.contains(&assay_mutate::identity(m))) {
+            say(&format!("already seen red against this base: {}", describe(m)));
+            red.push(describe(m));
+            continue;
+        }
+        let mut fate = Fate::Unbuilt;
+        let mut last = String::new();
+        for m in h {
+            last = describe(m);
+            say(&format!("\n=== mutant {last}"));
+            say(&assay_mutate::apply(&b.root, &b.state, m)?);
+            b.mutation = Some(last.clone());
+            b.mutation_base = Some(before.clone());
+            b.fate = None;
+            b.mutant_tests.clear();
+            measure(b)?;
+            let played = play(b, chosen, &Front::Auto(before.clone()));
+            if let Some(x) = assay_mutate::restore(&b.root, &b.state)? {
+                say(&x);
+            }
+            measure(b)?;
+            played?;
+            fate = b.fate.unwrap_or(Fate::Survived);
+            if fate == Fate::Killed {
+                killed.push(assay_mutate::identity(m));
+                b.state.write(assay_state::name::MUTATION_KILLED, &assay_mutate::ledger_text(&key, &killed)).map_err(|e| e.to_string())?;
+                red.push(last.clone());
+            }
+            if fate != Fate::Unbuilt {
+                break;
+            }
+        }
+        match fate {
+            Fate::Survived => blind.push((last, b.mutant_tests.clone())),
+            Fate::Unbuilt => unbuilt.push(last),
+            Fate::Killed => {}
+        }
+    }
+    if b.tree != before {
+        say("\nMUTATION REFUSED: the code changed during the run (no proof for a tree nobody mutated)");
+        return Ok(REFUSED);
+    }
+    if blind.is_empty() && unbuilt.is_empty() {
+        b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&before, &red, &p.bare)).map_err(|e| e.to_string())?;
+        say(&format!("\nMUTATION SEEN RED: every hunk ({}) is seen by a test; proof written", red.len()));
+        return Ok(GREEN);
+    }
+    if !blind.is_empty() && !b.s.blind_note.is_empty() {
+        let list = b.root.join(&b.s.work_list);
+        let mut t = std::fs::read_to_string(&list).unwrap_or_default();
+        for (m, tests) in &blind {
+            t.push_str(&format!("{} {}\n", b.s.work_item, b.s.blind_note.replace("{mutation}", m).replace("{tests}", tests)));
+        }
+        std::fs::write(&list, t).map_err(|e| e.to_string())?;
+    }
+    say(&format!("\nMUTATION BLIND: {} of {} hunks no test sees (write the test that turns each red, then run again: hunks already seen red are not replayed)", blind.len(), p.hunks.len()));
+    for (m, tests) in &blind {
+        say(&format!("   BLIND {m} (played by: {})", if tests.is_empty() { "no test" } else { tests }));
+    }
+    for m in &unbuilt {
+        say(&format!("   UNBUILT {m}: no line of this hunk builds once swapped (fix the project's mutate-swaps)"));
+    }
+    Ok(RED)
+}
+
+/// The steps of one bench (or of one mutant, `front`), in order; the first verdict ends it.
+fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Result<i32, String> {
     report(b);
     // A queue with nothing to play (no selection, nothing queued, no background red) needs no preparation:
     // deployments are skipped, the queue says "nothing to replay" and sets its mark (never a deployment for nothing).
-    let idle = match (&front, chosen.iter().find(|s| s.kind == Kind::Queue)) {
+    let idle = match (front, chosen.iter().find(|s| s.kind == Kind::Queue)) {
         (Front::Normal, Some(q)) => {
             let m = memory(&b.state);
             m.queued.is_empty() && m.queued_red.is_empty() && matches!(select(b, q, b.state.read(assay_state::Name::step(&q.name)?).as_deref())?, Choice::These(ref n) if n.is_empty())
@@ -764,7 +862,7 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
         _ => false,
     };
     let takeover = plan::takeover_at(&chosen.iter().map(|s| &s.kind).collect::<Vec<_>>(), idle);
-    for (i, st) in chosen.into_iter().enumerate() {
+    for (i, st) in chosen.iter().copied().enumerate() {
         if idle && st.kind == Kind::Prepare {
             continue;
         }
@@ -773,7 +871,7 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
             b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
         }
         say(&format!("\n== {}", st.name));
-        let result = match (&st.kind, &front) {
+        let result = match (&st.kind, front) {
             (Kind::Batch, Front::Normal | Front::Repair) => batch(b, st, b.state.read(assay_state::Name::step(&st.name)?))?,
             (Kind::Batch, Front::Auto(before)) if st.judges_mutation => {
                 batch(b, st, Some(before.clone()))?
@@ -783,7 +881,8 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
             (Kind::Queue, f) => queue(b, st, f)?,
         };
         if let Some(c) = result {
-            if c == RED || c == UNKNOWN {
+            // A mutant's red is said by `mutate_all`, once for the whole run.
+            if (c == RED || c == UNKNOWN) && b.mutation.is_none() || c == UNKNOWN {
                 if c == UNKNOWN {
                     say("\nBENCH UNKNOWN: hardware unreachable (no mark set, replay)");
                 }
@@ -794,7 +893,8 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
         }
     }
     if b.mutation.is_some() {
-        say("\nMUTATION BLIND: no step saw it");
+        say(&format!("MUTATION BLIND ({}): no step saw it", b.mutation.clone().unwrap_or_default()));
+        b.fate.get_or_insert(Fate::Survived);
         return Ok(RED);
     }
     recall_findings(b);
@@ -814,7 +914,7 @@ fn stale_inputs(b: &mut Bench) -> Result<Option<i32>, String> {
     let Some(check) = b.s.stale_check.clone() else { return Ok(None) };
     let look = |b: &Bench| -> Result<Vec<String>, String> {
         let r = shell(b, &check, 60_000)?;
-        if r.code != Some(0) || r.timed_out {
+        if !r.ok() {
             return Err(format!("REFUSED: stale-check failed ({check}): {}", plan::red_lines(&r.output, None)));
         }
         Ok(assay_findings::stale(&r.output))
@@ -832,7 +932,7 @@ fn stale_inputs(b: &mut Bench) -> Result<Option<i32>, String> {
         let start = Instant::now();
         let r = shell(b, &repair, 600_000)?;
         say(&format!("stale-repair: {} ms", start.elapsed().as_millis()));
-        if r.code != Some(0) || r.timed_out {
+        if !r.ok() {
             say(&plan::red_lines(&r.output, None));
             say(&format!("\nBENCH RED: stale inputs, and their repair failed ({repair})"));
             return Ok(Some(RED));
@@ -909,6 +1009,43 @@ fn between(dir: &Path, step: &str, test: &str) -> i32 {
     between_on(dir, step, test, &input)
 }
 
+/// `assay each '<command with {}>' <name>...`: plays the command once per name, `{}` = the name, in the project's
+/// shell, and reports each in the runner protocol (`plan::each_report`). Stops at the first red (exit 1): the bench
+/// keeps the rest for its background queue. ONE runner for every project whose tests split by name (paid
+/// 2026-12-10: two projects carried the same shell script, byte for byte, and a third was about to copy it).
+fn each(dir: &Path, args: &[String]) -> i32 {
+    let Some((template, names)) = args.split_first().filter(|(t, _)| t.contains("{}")) else {
+        say("usage: assay each '<command with {}>' <name>...   ({} = the name; run by a step of assay.conf)");
+        return REFUSED;
+    };
+    let (root, _, s) = match load(dir) {
+        Ok(x) => x,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    for name in names {
+        // The bench that runs this step holds its own limit and stops this whole tree: no second clock here.
+        let r = match assay_os::run(&s.shell, &template.replace("{}", name), &root, &[], std::time::Duration::from_secs(86_400)) {
+            Ok(r) => r,
+            Err(e) => {
+                say(&e);
+                return REFUSED;
+            }
+        };
+        print!("{}", r.output);
+        let green = r.ok();
+        for l in plan::each_report(name, green, r.millis, &r.output) {
+            say(&l);
+        }
+        if !green {
+            return RED;
+        }
+    }
+    GREEN
+}
+
 /// `between` on the runner's output already read (the probe lines among it): the whole decision and its effects.
 fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
     let (root, state, s) = match load(dir) {
@@ -951,7 +1088,7 @@ fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
                 say(line);
                 let r = shell(&b, command, st.limit_ms);
                 let why = match &r {
-                    Ok(r) if r.code == Some(0) && !r.timed_out => None,
+                    Ok(r) if r.ok() => None,
                     Ok(r) => Some(plan::red_lines(&r.output, None).lines().next().unwrap_or("no output").trim().to_string()),
                     Err(e) => Some(e.clone()),
                 };
@@ -983,6 +1120,11 @@ fn first_ranked(b: &Bench) -> Result<Vec<String>, String> {
 /// The mutation offered by the lines added from `base` to the bench's tree (`only_first`: first-ranked
 /// files only). One function for the bench and for `assay probe mutate`.
 fn mutation_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Option<assay_mutate::Mutation> {
+    plan_on(b, first, base, only_first)?.hunks.into_iter().next()?.into_iter().next()
+}
+
+/// Every mutant the lines added from `base` to the bench's tree offer (`only_first`: first-ranked files only).
+fn plan_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Option<assay_mutate::Plan> {
     let rank = |f: &str| if first.iter().any(|p| assay_select::matches(p, f)) { 0 } else { 1 };
     // One `git show` per FILE, never per line (a big diff = hundreds of added lines).
     let texts = std::cell::RefCell::new(std::collections::HashMap::<String, Option<String>>::new());
@@ -1000,30 +1142,35 @@ fn mutation_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Opt
     };
     let added = assay_git::added(&b.root, base, &b.tree, &b.s.mutate_paths).ok()?;
     let added: Vec<_> = added.into_iter().filter(|(f, _, _)| b.s.mutate_paths.iter().any(|p| assay_select::matches(p, f)) && (!only_first || rank(f) == 0)).collect();
-    b.s.mutate.choose(&added, &in_tests, &rank, &assay_select::matches)
+    Some(b.s.mutate.plan(&added, &in_tests, &rank, &assay_select::matches))
 }
 
-fn choose_mutation(b: &Bench) -> Result<Option<(String, assay_mutate::Mutation)>, String> {
+/// The mutants of this bench and the base they were drawn against (the ledger's key). The swap-less hunks of
+/// the change itself come back even when nothing can be broken.
+fn mutation_plan(b: &Bench) -> Result<(Option<String>, assay_mutate::Plan), String> {
     let first = first_ranked(b)?;
-    let try_base = |base: &str, only_first: bool| mutation_on(b, &first, base, only_first);
     // C14: lines added since the last mutation SEEN RED (none yet: since the empty tree), never since the last green.
     let base = plan::mutation_base(b.state.read(assay_mutate::PROOF).as_deref()).or_else(|| assay_git::empty_tree(&b.root));
+    let mut bare = vec![];
     if let Some(base) = base {
-        if let Some(m) = try_base(&base, false) {
-            return Ok(Some((base, m)));
+        if let Some(p) = plan_on(b, &first, &base, false) {
+            if !p.hunks.is_empty() {
+                return Ok((Some(base), p));
+            }
+            bare = p.bare;
         }
     }
     let history = assay_git::commits_touching(&b.root, b.s.mutate_history, &b.s.mutate_history_paths);
     for only_first in [true, false] {
         for c in &history {
             if let Some(base) = assay_git::tree_of(&b.root, &format!("{c}^")) {
-                if let Some(m) = try_base(&base, only_first) {
-                    return Ok(Some((base, m)));
+                if let Some(p) = plan_on(b, &first, &base, only_first).filter(|p| !p.hunks.is_empty()) {
+                    return Ok((Some(base), p));
                 }
             }
         }
     }
-    Ok(None)
+    Ok((None, assay_mutate::Plan { hunks: vec![], bare }))
 }
 
 fn background(dir: &Path, step: &str) -> i32 {
@@ -1472,6 +1619,8 @@ fn main() {
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
         // C28: the runner hands the probe it read after a test; assay judges, repairs, answers by its exit code.
         Some("between") if args.len() == 3 => between(&dir, &args[1], &args[2]),
+        // The runner protocol for tests split by name (one Rust crate, one package): no project writes its own.
+        Some("each") => each(&dir, &args[1..]),
         Some("probe") => probe::probe(&args[1..]),
         // The coding-agent hooks (C24): one payload on stdin, the harness's answer on stdout, always exit 0.
         Some("agent") => agent::agent(&args[1..]),
@@ -1489,7 +1638,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | check | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
             REFUSED
         }
     };
@@ -1498,7 +1647,22 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{background, between_on, copies_files, glob_component, selector_refusal};
+    use super::{Bench, background, between_on, copies_files, glob_component, hold, selector_refusal};
+
+    /// C13: a step AT its budget holds; one millisecond over is the alarm, said once and kept for the verdict.
+    /// Sabotage (seen blind by assay's own mutation, 2026-12-11): `ms <= budget` swapped to `ms > budget`.
+    #[test]
+    fn a_step_at_its_budget_holds_and_one_over_is_slow() {
+        let text = include_str!("../../../assay.conf");
+        let s = super::settings::read(&assay_config::parse(text).unwrap()).unwrap();
+        let d = std::env::temp_dir().join(format!("assay-hold-{}", std::process::id()));
+        let mut b = Bench::new(d.clone(), assay_state::State::new(&d).unwrap(), s);
+        assert!(hold(&mut b, "test", "foreground", 30, 30));
+        assert!(b.slow.is_empty());
+        assert!(!hold(&mut b, "test", "foreground", 31, 30));
+        assert_eq!(b.slow, vec!["test foreground (31 ms for 30)".to_string()]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// C28 `between`, played for real on a project: the probe kept, a changed key repaired by its declared command,
     /// a failed repair = red, no probe = not measured (red, kept state untouched), the typed exception repaired and

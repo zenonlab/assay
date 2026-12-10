@@ -36,7 +36,13 @@ fn words(st: &State, name: assay_state::Name) -> Vec<String> {
 
 fn choose_cmd(a: &[String]) -> Result<i32, String> {
     let [dir, budget, first] = a else { return Err("usage: assay probe choose <dir> <budget ms> <first-rank budgets>".into()) };
-    let st = State::new(dir.as_str()).map_err(|e| e.to_string())?;
+    let front = choose_on(&State::new(dir.as_str()).map_err(|e| e.to_string())?, number(budget, "budget")?, number(first, "first-rank budgets")?)?;
+    println!("{}", front.join(" "));
+    Ok(GREEN)
+}
+
+/// The foreground `choose` makes from a state folder's files (the queue it leaves is saved there).
+fn choose_on(st: &State, budget_ms: u64, first_rank_budgets: u64) -> Result<Vec<String>, String> {
     let tests: Vec<(String, u64)> = st
         .lines(assay_state::name::TESTS)
         .iter()
@@ -45,14 +51,14 @@ fn choose_cmd(a: &[String]) -> Result<i32, String> {
             Some((w.next()?.to_string(), w.next()?.parse().ok()?))
         })
         .collect();
-    let mut mem = memory(&st);
-    let (priority, selection) = (words(&st, assay_state::name::PRIORITY), words(&st, assay_state::name::SELECTION));
+    let mut mem = memory(st);
+    let (priority, selection) = (words(st, assay_state::name::PRIORITY), words(st, assay_state::name::SELECTION));
     let exists = |t: &str| tests.iter().any(|(n, _)| n == t);
     let measured = |t: &str| mem.measured(t);
     let ceiling = |t: &str| tests.iter().find(|(n, _)| n == t).map(|(_, c)| *c).unwrap_or(0);
     let (front, back) = choose(&Request {
-        budget_ms: number(budget, "budget")?,
-        first_rank_budgets: number(first, "first-rank budgets")?,
+        budget_ms,
+        first_rank_budgets,
         priority: &priority,
         selection: &selection,
         queued: &mem.queued,
@@ -62,9 +68,8 @@ fn choose_cmd(a: &[String]) -> Result<i32, String> {
         ceiling_ms: &ceiling,
     });
     mem.queued = back;
-    save(&st, &mem)?;
-    println!("{}", front.join(" "));
-    Ok(GREEN)
+    save(st, &mem)?;
+    Ok(front)
 }
 
 fn record_cmd(a: &[String]) -> Result<i32, String> {
@@ -142,4 +147,21 @@ pub fn probe(args: &[String]) -> i32 {
         println!("{e}");
         REFUSED
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sabotage: a selected name the step does not have (a test renamed away) played, the real one dropped.
+    #[test]
+    fn choose_plays_only_the_tests_the_step_has() {
+        let d = std::env::temp_dir().join(format!("assay-probe-choose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let st = State::new(&d).unwrap();
+        st.write(assay_state::name::TESTS, "t1 5000\n").unwrap();
+        st.write(assay_state::name::SELECTION, "t1 ghost\n").unwrap();
+        assert_eq!(choose_on(&st, 10_000, 1).unwrap(), ["t1"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

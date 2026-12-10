@@ -258,8 +258,19 @@ mod tests {
         let found = detect(&[src("a.rs", &body), src("b.rs", &body)], &S);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].a.0, found[0].b.0), (1, 0));
+        let lines = body.lines().count() as u32;
+        assert!(found[0].a.1 >= 1 && found[0].a.1 < found[0].a.2 && found[0].a.2 <= lines, "line numbers inside the file: {:?} of {lines}", found[0].a);
         let other: String = (0..12).map(|i| format!("    x{i}.push(y{i} * {i});\n")).collect();
         assert!(detect(&[src("a.rs", &body), src("c.rs", &format!("fn g() {{\n{other}}}\n"))], &S).is_empty());
+    }
+
+    /// Sabotage: a raw string not greedy lets the comment rule cut it at its `//` (jscpd's verdict: one string).
+    #[test]
+    fn a_raw_string_holding_a_comment_mark_stays_one_string() {
+        let text = "let s = r\"a // b\"; let t = 1;";
+        let strs: Vec<&str> = rust::rust(text).iter().filter(|t| t.kind == Kind::Str).map(|t| &text[t.start..t.end]).collect();
+        assert_eq!(strs, ["r\"a // b\""]);
+        assert!(!rust::rust(text).iter().any(|t| t.kind == Kind::Comment), "no comment in this line");
     }
 
     #[test]

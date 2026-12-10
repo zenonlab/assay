@@ -94,10 +94,11 @@ struct Forms {
     reds: Vec<String>,
     exits: Vec<String>,
     wraps: Vec<String>,
+    cuts: Vec<String>,
 }
 
 fn forms() -> Forms {
-    let mut f = Forms { words: vec![], files: vec![], reads: vec![], reds: vec![], exits: vec![], wraps: vec![] };
+    let mut f = Forms { words: vec![], files: vec![], reads: vec![], reds: vec![], exits: vec![], wraps: vec![], cuts: vec![] };
     for line in VERDICTS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
         match kind {
@@ -107,6 +108,7 @@ fn forms() -> Forms {
             "red" => f.reds.push(rest.to_lowercase()),
             "exit" => f.exits.push(rest.to_lowercase()),
             "wrap" => f.wraps.push(rest.to_lowercase()),
+            "cut" => f.cuts.push(rest.to_lowercase()),
             // WARNING: an unknown kind is a broken list, refused by the test `the_list_reads_whole`.
             _ => {}
         }
@@ -120,7 +122,7 @@ pub fn unknown_lines() -> Vec<String> {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter(|l| !matches!(l.split(' ').next(), Some("words" | "file" | "read" | "red" | "exit" | "wrap")))
+        .filter(|l| !matches!(l.split(' ').next(), Some("words" | "file" | "read" | "red" | "exit" | "wrap" | "cut")))
         .map(String::from)
         .collect()
 }
@@ -182,6 +184,17 @@ fn piece_is_test(f: &Forms, piece: &str) -> bool {
     let bases: Vec<String> = toks.iter().map(|t| base(t)).collect();
     f.words.iter().any(|w| bases.windows(w.len()).any(|win| win == w.as_slice()))
         || bases.iter().any(|b| f.files.iter().any(|g| glob(g, b)))
+}
+
+/// The test's output reached the agent only in PART: a `cut` word (`head`, `tail`, `grep`…) starts a piece AFTER
+/// the first test piece. Such a run is never recorded green: its red may be in what was cut away (2026-12-10: a
+/// `| head -12` kept twelve lines of noise, the ROUGE lines after them were never read, the run counted green and
+/// the next real run was refused). A cut before the test, or a redirection to a file, shows the whole verdict.
+pub fn output_cut(command: &str) -> bool {
+    let f = forms();
+    let p = pieces(command);
+    let Some(first) = p.iter().position(|x| piece_is_test(&f, x)) else { return false };
+    p[first + 1..].iter().any(|x| x.split_whitespace().next().is_some_and(|w| f.cuts.contains(&base(w))))
 }
 
 /// Does this command run something that renders a verdict on code?
@@ -450,6 +463,18 @@ mod tests {
         assert!(!ratchet(Some(150), 150, h).1.contains("ABOVE"));
         assert_eq!(ratchet(Some(150), 10, h - 1).0, Some(150));
         assert!(ratchet(Some(150), 900, h - 1).1.contains("not judged"));
+    }
+
+    /// Sabotage (seen red 2026-12-10): a run shown through `| head` recorded green on noise, ROUGE cut away.
+    #[test]
+    fn a_verdict_shown_in_part_is_never_green() {
+        assert!(output_cut("forge test -q | tail -5"));
+        assert!(output_cut("wsl -d a -u root -e sh -c 'cd /x && sh tests/verifier.sh 95 2>&1 | head -12'"));
+        assert!(output_cut("cargo test 2>&1 | Select-String FAILED"));
+        assert!(!output_cut("forge test -q"), "the whole output");
+        assert!(!output_cut("forge test -q > log 2>&1"), "a file holds it all");
+        assert!(!output_cut("cat a | head -3 ; forge test -q"), "a cut BEFORE the test cuts nothing of it");
+        assert!(!output_cut("git log | head"), "no test");
     }
 
     #[test]

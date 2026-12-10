@@ -28,6 +28,14 @@ pub struct Ran {
     pub output: String,
 }
 
+impl Ran {
+    /// The run succeeded: exit 0 and not stopped by its limit. The ONE test of success (six call sites wrote it by
+    /// hand, two spellings, before 2026-12-10).
+    pub fn ok(&self) -> bool {
+        self.code == Some(0) && !self.timed_out
+    }
+}
+
 /// `shell` = the project's interpreter words (assay.conf `shell`, e.g. `sh -c`), then the command line.
 fn command(shell: &[String], line: &str) -> Result<Command, String> {
     let (prog, args) = shell.split_first().ok_or("REFUSED: assay.conf `shell` is empty")?;
@@ -192,6 +200,16 @@ mod tests {
 
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sabotage: a timed-out run, or one without a code, counted green.
+    #[test]
+    fn only_exit_zero_within_the_limit_is_success() {
+        let r = |code, timed_out| Ran { code, timed_out, millis: 0, output: String::new() };
+        assert!(r(Some(0), false).ok());
+        assert!(!r(Some(1), false).ok());
+        assert!(!r(Some(0), true).ok(), "stopped by its limit: never a success");
+        assert!(!r(None, false).ok(), "killed by a signal: never a success");
     }
 
     #[test]

@@ -74,6 +74,8 @@ pub mod name {
     pub const IDLE: Name = Name(Cow::Borrowed("idle"));
     pub const IDLE_LOCK: Name = Name(Cow::Borrowed("idle.lock"));
     pub const LAST_RUN: Name = Name(Cow::Borrowed("last-run"));
+    /// C14: the base tree, then the identity of every mutant seen red against it (never replayed).
+    pub const MUTATION_KILLED: Name = Name(Cow::Borrowed("mutation-killed"));
     pub const MUTATION_ORIGINAL: Name = Name(Cow::Borrowed("mutation-original"));
     /// Read by other tools too (a commit guard compares it to the commit: contract C14).
     pub const MUTATION_PROOF: Name = Name(Cow::Borrowed("mutation-proof"));
@@ -92,7 +94,7 @@ pub mod name {
     pub const RED_KEY: Name = Name(Cow::Borrowed("red-key"));
     pub const RED_KEYS: Name = Name(Cow::Borrowed("red-keys"));
     pub const REPAIRED: Name = Name(Cow::Borrowed("repaired"));
-    pub const ALL: &[Name] = &[BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOG, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, PROBE, PRIORITY, SELECTION, TESTS, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOG, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, PROBE, PRIORITY, SELECTION, TESTS, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.
