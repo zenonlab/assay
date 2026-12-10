@@ -31,6 +31,21 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `first-rank-budgets` | Queue: how many budgets a never-measured or changed test may take in the foreground. |
 | `blind-note` | Task written to `work-list` when a mutation goes unseen; `{mutation}` and `{tests}` filled. |
 
+## Findings (C28): what a test did beyond its verdict
+| Setting | Value |
+|---|---|
+| `findings` | Every kind once, `kind=mode`: `state`, `contagion`, `mute`, `stale`; modes `off`, `warn`, `refuse`, `skip`, `repair` (`contagion` never repairs, `mute` only off/warn/refuse). Required. |
+| `slow-factor`, `slow-run` | Contagion judged only: a test is slow above this percent of its typical time (median of its last greens); this many slow in a row make a contagion. |
+| `repairs` | Pairs `key 'command'`: the command `assay between` runs when a test changed this probe key (`state=repair`). |
+| `findings-allow` | Groups `kind test key 'reason'` (key `-` for a contagion): a typed exception; a test the step lacks = dead, refused. |
+| `stale-check` | Stale judged only: command printing one line per artifact older than its sources (`<artifact> <why>`), nothing when fresh. |
+| `stale-repair` | `stale=repair` only: command that rebuilds what `stale-check` named; checked again after. |
+
+A queue's runner hands `assay between <step> -` the probe before its first test, then `assay between <step> <test>`
+after each one (`assay-probe key=value` lines on stdin, every other line ignored; none at all = the state is not
+measured, judged by the `state` mode, never repaired); exit 0 go on, 1 that test is red, 2 stop playing (the rest
+stays queued). Print the probe from an exit trap, so a test that exits by itself still prints it.
+
 ## Automatic mutation (`assay run --mutate auto`)
 | Setting | Value |
 |---|---|

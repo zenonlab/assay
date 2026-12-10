@@ -79,6 +79,8 @@ pub mod name {
     pub const MUTATION_PROOF: Name = Name(Cow::Borrowed("mutation-proof"));
     pub const MUTATION_RUNNING: Name = Name(Cow::Borrowed("mutation-running"));
     /// Inputs of `assay probe choose`, written by another bench to prove parity.
+    /// `assay between` (C28): the probe seen after the last test, the "before" of the next one.
+    pub const PROBE: Name = Name(Cow::Borrowed("probe"));
     pub const PRIORITY: Name = Name(Cow::Borrowed("priority"));
     pub const SELECTION: Name = Name(Cow::Borrowed("selection"));
     pub const TESTS: Name = Name(Cow::Borrowed("tests"));
@@ -90,7 +92,7 @@ pub mod name {
     pub const RED_KEY: Name = Name(Cow::Borrowed("red-key"));
     pub const RED_KEYS: Name = Name(Cow::Borrowed("red-keys"));
     pub const REPAIRED: Name = Name(Cow::Borrowed("repaired"));
-    pub const ALL: &[Name] = &[BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOG, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, PRIORITY, SELECTION, TESTS, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOG, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, PROBE, PRIORITY, SELECTION, TESTS, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.

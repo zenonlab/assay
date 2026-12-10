@@ -87,6 +87,12 @@ pub struct Settings {
     /// Paths whose commits make the history window (`mutate-history-paths`, default `mutate-paths`).
     pub mutate_history_paths: Vec<String>,
     pub blind_note: String,
+    /// C28: what a test did beyond its verdict, and what to do about it.
+    pub findings: assay_findings::Policy,
+    /// C28: command naming each stale artifact (one line each, empty = fresh), run before any step.
+    pub stale_check: Option<String>,
+    /// C28: command that rebuilds what `stale_check` named (`stale=repair`).
+    pub stale_repair: Option<String>,
     pub steps: Vec<StepSettings>,
 }
 
@@ -192,7 +198,29 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         return Err("REFUSED: setting \"detach\" missing from assay.conf (`native`, or a command prefix)".into());
     }
     let has_queue = steps.iter().any(|s| s.kind == Kind::Queue);
+    // C28: every kind of finding declared with its mode (never a default); the slowness settings only when
+    // contagion is judged; a stale-check only when stale is judged, its repair only in `repair` mode.
+    let slow = match (c.text("slow-factor").is_ok(), c.text("slow-run").is_ok()) {
+        (false, false) => None,
+        _ => Some((c.number("slow-factor")?, c.number("slow-run")?)),
+    };
+    let findings = assay_findings::policy(&c.words("findings"), slow, &c.words("repairs"), &c.words("findings-allow"))?;
+    let stale_mode = findings.mode(assay_findings::Kind::Stale);
+    let stale_check = c.text("stale-check").ok().map(str::to_string);
+    let stale_repair = c.text("stale-repair").ok().map(str::to_string);
+    match (stale_mode, &stale_check, &stale_repair) {
+        (assay_findings::Mode::Off, Some(_), _) | (assay_findings::Mode::Off, _, Some(_)) => {
+            return Err("REFUSED: stale-check or stale-repair set while stale=off: they would change nothing".into());
+        }
+        (m, None, _) if m != assay_findings::Mode::Off => return Err("REFUSED: findings: stale is judged, `stale-check` is required".into()),
+        (assay_findings::Mode::Repair, _, None) => return Err("REFUSED: findings: stale=repair, `stale-repair` is required".into()),
+        (m, _, Some(_)) if m != assay_findings::Mode::Repair => return Err("REFUSED: stale-repair set while stale is not `repair`: it would change nothing".into()),
+        _ => {}
+    }
     let settings = Settings {
+        findings,
+        stale_check,
+        stale_repair,
         shell,
         quota: Quota { ratio, full: c.number("full")? as i64, enforced },
         first_rank_budgets: if has_queue { c.number("first-rank-budgets")? } else { 0 },

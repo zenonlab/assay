@@ -121,7 +121,7 @@ fn mutate_cmd(a: &[String]) -> Result<i32, String> {
         Some(_) => return Err(usage.into()),
     };
     let (root, state, s) = crate::load(&std::env::current_dir().map_err(|e| e.to_string())?)?;
-    let b = crate::Bench { root, state, s, tree: tree.clone(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new() };
+    let b = { let mut b = crate::Bench::new(root, state, s); b.tree = tree.clone(); b };
     let first = crate::first_ranked(&b)?;
     if let Some(m) = crate::mutation_on(&b, &first, base, only_first) {
         println!("{} {} {} {}", m.file, m.line, m.from, m.to);

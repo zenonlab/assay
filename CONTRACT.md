@@ -122,6 +122,26 @@ C27 A GREEN prepare step's output is dropped, except its `assay-note <text>` lin
     `<step> done`: a step that splits its own time (a VM start: door, boot) is read in the verdict.
     Tests: `crates/assay/src/plan.rs` (`notes`).
 
+C28 FINDINGS: what a test did BEYOND its verdict, one rule set for every project (`crates/assay-findings`, pure).
+    Three questions, four kinds: inputs up to date (`stale`: the project's `stale-check` names what is older than
+    its sources, judged before any step); effects declared (`state`: a probe the runner reads after each test and
+    hands to `assay between <step> <test|->` on stdin as `assay-probe key=value` lines, `-` = the baseline before
+    the first test; NO probe line = the state is NOT MEASURED, never « every key gone »: the kept state stays the
+    last measured one, refused under `refuse`/`repair`, never repaired; `contagion`:
+    `slow-run` tests in a row each above `slow-factor` % of their typical time = the MEDIAN of their last greens,
+    the culprit = the test right before them, `-` = the preparation, PROVEN by replaying the first slowed test
+    ALONE, once); failure explained (`mute`: a red test that printed no cause). Every kind declared with its mode
+    (`findings kind=mode`, never a default): `off`, `warn` (said, recalled before the verdict), `refuse` (red;
+    a contagion only when PROVEN), `skip` (UNKNOWN, back in the queue, never green: the tests after a changed
+    state are not played, the slowed tests are not recorded, stale inputs end the bench), `repair` (state: the
+    key's `repairs` command runs IN `between`, never in the runner; stale: `stale-repair` then a second check;
+    a failed repair is a refusal). A mode that means nothing for its kind is refused (a mute red is never
+    repaired or skipped). Typed exceptions `findings-allow kind test key 'reason'` (key `-` for a contagion): an
+    allowed state change is still repaired, never a finding; an exception naming a test the step lacks is dead,
+    refused. `between` exits 0 go on, 1 the test is red (`assay-red:` line), 2 stop playing. Tests:
+    `crates/assay-findings` (`a_changed_state_follows_its_mode`, `a_contagion_names_the_test_before_it`,
+    `every_kind_is_declared_once_with_a_mode_that_means_something`).
+
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
 `cargo test`: this repository passes its own `assay gates`, C21) and `.githooks/` (`git config core.hooksPath

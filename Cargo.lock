@@ -9,6 +9,7 @@ dependencies = [
  "assay-agent",
  "assay-config",
  "assay-copies",
+ "assay-findings",
  "assay-gates",
  "assay-git",
  "assay-json",
@@ -33,6 +34,10 @@ version = "0.0.0"
 
 [[package]]
 name = "assay-copies"
+version = "0.0.0"
+
+[[package]]
+name = "assay-findings"
 version = "0.0.0"
 
 [[package]]

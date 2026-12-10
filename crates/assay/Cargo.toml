@@ -13,6 +13,7 @@ doctest = false
 assay-agent = { path = "../assay-agent" }
 assay-config = { path = "../assay-config" }
 assay-copies = { path = "../assay-copies" }
+assay-findings = { path = "../assay-findings" }
 assay-gates = { path = "../assay-gates" }
 assay-git = { path = "../assay-git" }
 assay-mutate = { path = "../assay-mutate" }

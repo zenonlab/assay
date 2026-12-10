@@ -6,6 +6,7 @@
 //!   assay background <root> <step>                    plays the background queue (started by `run`;
 //!                                                     the root is passed: `plan::detached_args`)
 //!   assay flaky-fixed <test> "<cause>"               clears a flaky test with its written cause (C10)
+//!   assay between <step> <test|->                     the probe read after a test, on stdin: judged, repaired (C28)
 //!   assay check                                       reads assay.conf whole, runs nothing
 //! WARNING: the configuration is read WHOLE before anything runs (C17); every exit path goes through
 //! `finish` (mutation restored, quota paid, full suite queued, background started, `on-exit` run).
@@ -47,6 +48,15 @@ struct Bench {
     queue_step: Option<String>,
     /// The steps of this bench (`ASSAY_STEPS`, space-separated): a command can tell which others run with it.
     steps: String,
+    /// C28: every finding line of this bench, recalled before the verdict.
+    findings: Vec<String>,
+}
+
+impl Bench {
+    /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
+    fn new(root: PathBuf, state: State, s: Settings) -> Bench {
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![] }
+    }
 }
 
 /// One report line. A reader that closed early (`assay gates | head`) is not an error of the bench: the write
@@ -336,6 +346,11 @@ enum Front {
 fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<i32>, String> {
     let tests = universe(b, st)?;
     let exists = |t: &str| tests.iter().any(|(c, _)| c.name == t);
+    // C28: an exception naming a test this step does not have is DEAD (it would silence the next one to take the name).
+    let dead = b.s.findings.dead_allows(&exists);
+    if !dead.is_empty() {
+        return Err(format!("REFUSED: findings-allow names tests step {} does not have (dead exceptions): {}", st.name, dead.join(", ")));
+    }
     let mark = b.state.read(assay_state::Name::step(&st.name)?);
     let base = changed(b, mark.as_deref());
     let selection: Vec<String> = match front_kind {
@@ -408,14 +423,20 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let r = shell(b, &line, st.limit_ms)?;
     let ms = start.elapsed().as_millis() as u64;
     print!("{}", r.output);
-    let outcomes = plan::outcomes(&r.output);
-    b.played.extend(outcomes.iter().cloned());
-    let code = match r.code {
+    // C28: the findings `assay between` said during the run, recalled before the verdict.
+    b.findings.extend(assay_findings::lines(&r.output));
+    let mut code = match r.code {
         Some(0) if !r.timed_out => GREEN,
         c if c.is_some() && c == st.unknown_code => UNKNOWN,
         _ => RED,
     };
     say(&format!("tests played ({ms} ms)"));
+    let (outcomes, refused) = if matches!(front_kind, Front::Auto(_) | Front::Named(_)) { (plan::outcomes(&r.output), false) } else { judge_run(b, st, plan::outcomes(&r.output))? };
+    if refused && code == GREEN {
+        say(&format!("BENCH RED: a finding of step {} refuses it (above)", st.name));
+        code = RED;
+    }
+    b.played.extend(outcomes.iter().cloned());
     match front_kind {
         Front::Auto(_) => {
             let m = b.mutation.clone().unwrap_or_default();
@@ -480,6 +501,16 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
         GREEN => None,
         c => Some(c),
     })
+}
+
+/// C28: every finding of this bench, said ONCE before the verdict, whatever the verdict.
+fn recall_findings(b: &Bench) {
+    if !b.findings.is_empty() {
+        say(&format!("FINDINGS ({}): what tests did beyond their verdict (C28)", b.findings.len()));
+        for f in &b.findings {
+            say(&format!("   {}", f.trim_start_matches(assay_findings::PREFIX)));
+        }
+    }
 }
 
 fn order(b: &Bench) {
@@ -644,7 +675,7 @@ fn run(dir: &Path, args: &[String]) -> i32 {
         say(&format!("REFUSED: unknown step {unknown}"));
         return REFUSED;
     }
-    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new() };
+    let mut b = Bench::new(root, state, s);
     if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
         say(&m);
     }
@@ -660,6 +691,9 @@ fn run(dir: &Path, args: &[String]) -> i32 {
 
 fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Result<i32, String> {
     measure(b)?;
+    if let Some(c) = stale_inputs(b)? {
+        return Ok(c);
+    }
     let names: Vec<&str> = chosen.iter().map(|s| s.name.as_str()).collect();
     let chosen: Vec<&StepSettings> = chosen.iter().filter(|s| s.only_with.iter().all(|w| names.contains(&w.as_str()))).collect();
     b.steps = chosen.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" ");
@@ -753,6 +787,7 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
                 if c == UNKNOWN {
                     say("\nBENCH UNKNOWN: hardware unreachable (no mark set, replay)");
                 }
+                recall_findings(b);
                 order(b);
             }
             return Ok(c);
@@ -762,6 +797,7 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
         say("\nMUTATION BLIND: no step saw it");
         return Ok(RED);
     }
+    recall_findings(b);
     if !b.slow.is_empty() {
         say(&format!("\nBENCH RED: too slow: {}\nORDER: shorten these steps (measure part by part), NEVER raise the budget; write the task in {} if it does not fit in minutes.", b.slow.join(" ; "), b.s.work_list));
         return Ok(RED);
@@ -769,6 +805,164 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
     say("\nBENCH GREEN");
     order(b);
     Ok(GREEN)
+}
+
+/// C28: the project's `stale-check` names what is older than its sources; each line follows `stale=<mode>`:
+/// warn says it, refuse ends the bench RED, skip ends it UNKNOWN, repair runs `stale-repair` then checks again.
+fn stale_inputs(b: &mut Bench) -> Result<Option<i32>, String> {
+    use assay_findings::Mode;
+    let Some(check) = b.s.stale_check.clone() else { return Ok(None) };
+    let look = |b: &Bench| -> Result<Vec<String>, String> {
+        let r = shell(b, &check, 60_000)?;
+        if r.code != Some(0) || r.timed_out {
+            return Err(format!("REFUSED: stale-check failed ({check}): {}", plan::red_lines(&r.output, None)));
+        }
+        Ok(assay_findings::stale(&r.output))
+    };
+    let mut found = look(b)?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let mode = b.s.findings.mode(assay_findings::Kind::Stale);
+    if mode == Mode::Repair {
+        for l in &found {
+            say(&format!("{l}: repaired"));
+        }
+        let repair = b.s.stale_repair.clone().unwrap_or_default();
+        let start = Instant::now();
+        let r = shell(b, &repair, 600_000)?;
+        say(&format!("stale-repair: {} ms", start.elapsed().as_millis()));
+        if r.code != Some(0) || r.timed_out {
+            say(&plan::red_lines(&r.output, None));
+            say(&format!("\nBENCH RED: stale inputs, and their repair failed ({repair})"));
+            return Ok(Some(RED));
+        }
+        found = look(b)?;
+        if found.is_empty() {
+            return Ok(None);
+        }
+    }
+    for l in &found {
+        say(l);
+        b.findings.push(l.clone());
+    }
+    Ok(match mode {
+        Mode::Refuse | Mode::Repair => {
+            say("\nBENCH RED: stale inputs (rebuild what is named, or let `stale=repair` do it)");
+            Some(RED)
+        }
+        Mode::Skip => {
+            say("\nBENCH UNKNOWN: stale inputs, nothing played (never green on stale inputs)");
+            Some(UNKNOWN)
+        }
+        _ => None,
+    })
+}
+
+/// C28, after a queue's run: a red without a cause (mute), and a CONTAGION (tests slower than their own past
+/// right after the same test), proven by replaying the first slowed test ALONE. Returns the outcomes to record
+/// (a skipped contagion turns the slowed tests UNKNOWN) and whether a finding refuses the step.
+fn judge_run(b: &mut Bench, st: &StepSettings, outcomes: Vec<Outcome>) -> Result<(Vec<Outcome>, bool), String> {
+    use assay_findings::{Kind, Mode};
+    let p = b.s.findings.clone();
+    let mut refused = false;
+    for o in outcomes.iter().filter(|o| o.verdict == Verdict::Red && o.message.trim().is_empty()) {
+        if let Some((l, r)) = assay_findings::mute_line(&p, &o.test) {
+            say(&l);
+            b.findings.push(l);
+            refused |= r;
+        }
+    }
+    let mut outcomes = outcomes;
+    if p.mode(Kind::Contagion) == Mode::Off {
+        return Ok((outcomes, refused));
+    }
+    let mem = memory(&b.state);
+    let typ = |t: &str| assay_findings::typical(&mem.measured(t));
+    let order: Vec<(String, u64)> = outcomes.iter().filter(|o| o.verdict != Verdict::Unknown).map(|o| (o.test.clone(), o.millis)).collect();
+    let Some((culprit, slowed)) = assay_findings::contagion(&order, &typ, &p) else { return Ok((outcomes, refused)) };
+    // The proof: the first slowed test, ALONE. One test replayed, only when a contagion is seen.
+    let first = slowed[0].clone();
+    let line = plan::command_line(&st.run, Some(std::slice::from_ref(&first)), &st.test_arg, &st.all_args);
+    let alone = shell(b, &line, st.limit_ms).ok().and_then(|r| plan::outcomes(&r.output).into_iter().find(|o| o.test == first && o.verdict == Verdict::Green));
+    let proof = alone.map(|o| assay_findings::proven(o.millis, typ(&first), &p));
+    let (l, r) = assay_findings::contagion_line(&p, &culprit, &slowed, proof);
+    say(&l);
+    b.findings.push(l);
+    refused |= r;
+    if p.mode(Kind::Contagion) == Mode::Skip {
+        for o in outcomes.iter_mut().filter(|o| slowed.contains(&o.test)) {
+            o.verdict = Verdict::Unknown;
+        }
+    }
+    Ok((outcomes, refused))
+}
+
+/// C28: `assay between <step> <test|->`. The runner hands over, on stdin, the probe it read AFTER a test (`-` =
+/// before the first one: the baseline). Every key that changed follows `state=<mode>`; a declared repair runs
+/// HERE, never in the runner (one remedy, one place). Exit: 0 go on, 1 the test is RED (refused, or its repair
+/// failed), 2 stop playing (skip: the tests left stay queued, never green on another state).
+fn between(dir: &Path, step: &str, test: &str) -> i32 {
+    use std::io::Read as _;
+    let (root, state, s) = match load(dir) {
+        Ok(x) => x,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let Some(st) = s.steps.iter().find(|x| x.name == step).cloned() else {
+        say(&format!("REFUSED: unknown step {step}"));
+        return REFUSED;
+    };
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let before = state.read(assay_state::name::PROBE).map(|t| assay_findings::stored(&t)).unwrap_or_default();
+    // ⚠️ No probe line = NOT MEASURED: the kept state stays the last one measured, never overwritten by « nothing ».
+    let acts = match assay_findings::probe(&input) {
+        None if test == "-" => {
+            say("REFUSED: no `assay-probe key=value` line on the input: the state before the first test is not measured");
+            return REFUSED;
+        }
+        None => assay_findings::judge_unmeasured(&s.findings, test),
+        Some(after) => {
+            if let Err(e) = state.write(assay_state::name::PROBE, &assay_findings::render_probe(&after)) {
+                say(&format!("REFUSED: probe not kept ({e})"));
+                return REFUSED;
+            }
+            if test == "-" {
+                return GREEN;
+            }
+            assay_findings::judge_state(&s.findings, test, &assay_findings::changes(&before, &after))
+        }
+    };
+    let mut b = Bench::new(root, state, s);
+    b.steps = step.to_string();
+    let mut failed: Option<String> = None;
+    for a in &acts {
+        match a {
+            assay_findings::Act::Say(l) | assay_findings::Act::Refuse(l) | assay_findings::Act::Skip(l) => say(l),
+            assay_findings::Act::Repair { key, command, line } => {
+                say(line);
+                let r = shell(&b, command, st.limit_ms);
+                let why = match &r {
+                    Ok(r) if r.code == Some(0) && !r.timed_out => None,
+                    Ok(r) => Some(plan::red_lines(&r.output, None).lines().next().unwrap_or("no output").trim().to_string()),
+                    Err(e) => Some(e.clone()),
+                };
+                if let Some(w) = why {
+                    say(&format!("{}state {test} {key}: repair FAILED ({command}): {w}", assay_findings::PREFIX));
+                    failed.get_or_insert(format!("the state it left ({key}) could not be put back: {w}"));
+                }
+            }
+        }
+    }
+    let code = assay_findings::exit_code(&acts, failed.is_some());
+    if code == 1 {
+        let cause = failed.unwrap_or_else(|| acts.iter().find_map(|a| if let assay_findings::Act::Refuse(l) = a { Some(l.trim_start_matches(assay_findings::PREFIX).to_string()) } else { None }).unwrap_or_default());
+        say(&format!("assay-red: {test} {cause}"));
+    }
+    code
 }
 
 /// The mutation: a line added since the queue step's last green; otherwise the most recent change of
@@ -837,7 +1031,7 @@ fn background(dir: &Path, step: &str) -> i32 {
     };
     let Some(st) = s.steps.iter().find(|x| x.name == step).cloned() else { return REFUSED };
     let Ok(Some(lock)) = assay_os::try_lock(&state.path(assay_state::name::BACKGROUND_LOCK)) else { return GREEN };
-    let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new() };
+    let mut b = Bench::new(root, state, s);
     if measure(&mut b).is_err() {
         return REFUSED;
     }
@@ -991,7 +1185,7 @@ fn start(dir: &Path, args: &[String]) -> i32 {
     let mut rest = vec![log.display().to_string()];
     rest.extend(args.iter().cloned());
     let a = plan::detached_args("body", &root.display().to_string(), &rest);
-    let b =Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new() };
+    let b = Bench::new(root, state, s);
     let me = match exe() {
         Ok(m) => m,
         Err(e) => {
@@ -1271,6 +1465,8 @@ fn main() {
         Some("next") => next(&dir),
         Some("background") if args.len() == 3 => background(Path::new(&args[1]), &args[2]),
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
+        // C28: the runner hands the probe it read after a test; assay judges, repairs, answers by its exit code.
+        Some("between") if args.len() == 3 => between(&dir, &args[1], &args[2]),
         Some("probe") => probe::probe(&args[1..]),
         // The coding-agent hooks (C24): one payload on stdin, the harness's answer on stdout, always exit 0.
         Some("agent") => agent::agent(&args[1..]),
@@ -1288,7 +1484,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | check | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | check | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
             REFUSED
         }
     };
@@ -1310,7 +1506,7 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
             let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
-            let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\ndetach native\nwork-list todo\nwork-item -\nstep q\nkind batch\nselect always\nrun {run}\nbudget 1000\nlimit 20000\n");
+            let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\nfindings state=off contagion=off mute=off stale=off\ndetach native\nwork-list todo\nwork-item -\nstep q\nkind batch\nselect always\nrun {run}\nbudget 1000\nlimit 20000\n");
             std::fs::write(d.join("assay.conf"), conf).unwrap();
             std::fs::create_dir_all(d.join(".git/assay")).unwrap();
             std::fs::write(d.join(".git/assay/queued"), "a\nb\n").unwrap();
