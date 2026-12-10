@@ -294,15 +294,19 @@ pub fn green_output(text: &str) -> bool {
         return false;
     }
     let f = forms();
-    let words: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
-    for (i, w) in words.iter().enumerate() {
-        let zero_before = i > 0 && words[i - 1] == "0";
-        let zero_after = words.get(i + 1) == Some(&"0");
-        if f.reds.iter().any(|r| r == w) && !zero_before && !zero_after {
-            return false;
-        }
-        if f.exits.iter().any(|e| e == w) && words.get(i + 1).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()) && *n != "0") {
-            return false;
+    // ⚠️ The zero that excuses a red word is on the SAME line: `# pass 0` then `# fail 1` (node --test) read as
+    // « 0 fail » across the line break, a red run was kept green and its rerun refused (2026-12-10).
+    for line in low.lines() {
+        let words: Vec<&str> = line.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+        for (i, w) in words.iter().enumerate() {
+            let zero_before = i > 0 && words[i - 1] == "0";
+            let zero_after = words.get(i + 1) == Some(&"0");
+            if f.reds.iter().any(|r| r == w) && !zero_before && !zero_after {
+                return false;
+            }
+            if f.exits.iter().any(|e| e == w) && words.get(i + 1).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()) && *n != "0") {
+                return false;
+            }
         }
     }
     true
@@ -482,6 +486,13 @@ mod tests {
         assert_eq!(test_paths("wsl -e sh -c 'cd /mnt/c/a/b && sh tests/verifier.sh'", home), ["C:/a/b"]);
         assert_eq!(test_paths("cd /c/a/b && cargo test", home), ["C:/a/b"]);
         assert_eq!(test_paths("cd /home/u/p && cargo test", home), ["/home/u/p"]);
+    }
+
+    /// 2026-12-10: node --test printed `# pass 0` then `# fail 1`; the zero of the line above made it green.
+    #[test]
+    fn a_zero_excuses_a_red_word_on_its_own_line_only() {
+        assert!(!green_output("not ok 1 - x.test.js\n# pass 0\n# fail 1"));
+        assert!(green_output("# pass 8\n# fail 0"));
     }
 
     #[test]

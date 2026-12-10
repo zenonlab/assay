@@ -904,6 +904,13 @@ fn judge_run(b: &mut Bench, st: &StepSettings, outcomes: Vec<Outcome>) -> Result
 /// failed), 2 stop playing (skip: the tests left stay queued, never green on another state).
 fn between(dir: &Path, step: &str, test: &str) -> i32 {
     use std::io::Read as _;
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    between_on(dir, step, test, &input)
+}
+
+/// `between` on the runner's output already read (the probe lines among it): the whole decision and its effects.
+fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
     let (root, state, s) = match load(dir) {
         Ok(x) => x,
         Err(e) => {
@@ -915,11 +922,9 @@ fn between(dir: &Path, step: &str, test: &str) -> i32 {
         say(&format!("REFUSED: unknown step {step}"));
         return REFUSED;
     };
-    let mut input = String::new();
-    let _ = std::io::stdin().read_to_string(&mut input);
     let before = state.read(assay_state::name::PROBE).map(|t| assay_findings::stored(&t)).unwrap_or_default();
     // ⚠️ No probe line = NOT MEASURED: the kept state stays the last one measured, never overwritten by « nothing ».
-    let acts = match assay_findings::probe(&input) {
+    let acts = match assay_findings::probe(input) {
         None if test == "-" => {
             say("REFUSED: no `assay-probe key=value` line on the input: the state before the first test is not measured");
             return REFUSED;
@@ -1493,7 +1498,31 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{background, copies_files, glob_component, selector_refusal};
+    use super::{background, between_on, copies_files, glob_component, selector_refusal};
+
+    /// C28 `between`, played for real on a project: the probe kept, a changed key repaired by its declared command,
+    /// a failed repair = red, no probe = not measured (red, kept state untouched), the typed exception repaired and
+    /// never red. Sabotage seen red (10/12/2026): a missing probe written as an empty state.
+    #[test]
+    fn between_keeps_the_probe_and_runs_the_declared_repair() {
+        let d = std::env::temp_dir().join(format!("assay-between-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".git/assay")).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
+        let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
+        let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\nfindings state=repair contagion=off mute=off stale=off\nrepairs k 'echo fixed' bad 'exit 3'\nfindings-allow state 54 k 'it restarts the session'\ndetach native\nwork-list todo\nwork-item -\nstep q\nkind batch\nselect always\nrun echo assay: {{tests}} green 1\nbudget 1000\nlimit 20000\n");
+        std::fs::write(d.join("assay.conf"), conf).unwrap();
+        let kept = || std::fs::read_to_string(d.join(".git/assay/probe")).unwrap_or_default().trim_end().to_string() + "\n";
+        assert_ne!(between_on(&d, "q", "-", "noise=1\n"), super::GREEN, "no baseline without a probe line");
+        assert_eq!(between_on(&d, "q", "-", "assay-probe k=1 bad=1\n"), super::GREEN);
+        assert_eq!(kept(), "bad=1\nk=1\n");
+        assert_eq!(between_on(&d, "q", "t1", "vert ok\nassay-probe k=2 bad=1\n"), 0, "k changed: repaired, go on");
+        assert_eq!(between_on(&d, "q", "t2", "assay-probe k=2 bad=2\n"), 1, "a failed repair is red");
+        assert_eq!(between_on(&d, "q", "t3", "vert ok\n"), 1, "no probe: not measured, red under repair");
+        assert_eq!(kept(), "bad=2\nk=2\n", "the kept state stays the last one measured");
+        assert_eq!(between_on(&d, "q", "54", "assay-probe k=3 bad=2\n"), 0, "the exception: repaired, never red");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// C11, played for real: a background run stops as soon as the folder is no longer the tree it started
     /// on, the untouched tests kept queued; on an unchanged tree it plays the whole queue. `echo` and `&&`
