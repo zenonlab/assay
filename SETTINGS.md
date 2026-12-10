@@ -6,7 +6,7 @@ missing or malformed setting is a named refusal, never a default.
 ```text
 # comment (also at the end of a line, outside quotes)
 <name> <value...>            a project setting
-step <name>                  opens a step; its settings follow until the next `step`
+step <name>                  opens a step; its settings follow until the next `step` (a state file name, e.g. `queued`, is refused: the step marker would overwrite it)
 ```
 
 A list is split on whitespace; quote a word to keep a space or a `#` in it (`'#[test]'`). Every command

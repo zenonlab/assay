@@ -64,7 +64,7 @@ fn shell(b: &Bench, line: &str, limit_ms: u64) -> Result<assay_os::Ran, String> 
 fn shell_with(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String)>) -> Result<assay_os::Ran, String> {
     env.extend([
         ("ASSAY_TREE".to_string(), b.tree.clone()),
-        ("ASSAY_STATE".to_string(), b.state.path("").display().to_string()),
+        ("ASSAY_STATE".to_string(), b.state.dir().join("").display().to_string()),
         ("ASSAY_STEPS".to_string(), b.steps.clone()),
     ]);
     assay_os::run(&b.s.shell, line, &b.root, &env, Duration::from_millis(limit_ms))
@@ -85,7 +85,7 @@ fn neutral(s: &Settings) -> impl Fn(&str) -> bool + '_ {
 }
 
 fn measure(b: &mut Bench) -> Result<(), String> {
-    b.tree = assay_git::tree(&b.root, &assay_git::throwaway_index(&b.state.path("")))?;
+    b.tree = assay_git::tree(&b.root, &assay_git::throwaway_index(&b.state.dir().join("")))?;
     let files = assay_git::files(&b.root, &b.tree)?;
     b.key = assay_git::code_key(&files, &neutral(&b.s));
     Ok(())
@@ -93,32 +93,32 @@ fn measure(b: &mut Bench) -> Result<(), String> {
 
 fn memory(st: &State) -> Memory {
     Memory {
-        durations: st.lines("durations"),
-        queued: st.lines("queued"),
-        queued_red: st.lines("queued-red"),
-        red_keys: st.lines("red-keys"),
-        flaky: st.lines("flaky"),
+        durations: st.lines(assay_state::name::DURATIONS),
+        queued: st.lines(assay_state::name::QUEUED),
+        queued_red: st.lines(assay_state::name::QUEUED_RED),
+        red_keys: st.lines(assay_state::name::RED_KEYS),
+        flaky: st.lines(assay_state::name::FLAKY),
     }
 }
 
 fn save(st: &State, m: &Memory) -> Result<(), String> {
-    let w = |n: &str, v: &[String]| st.write_lines(n, v).map_err(|e| e.to_string());
-    w("durations", &m.durations)?;
-    w("queued", &m.queued)?;
-    w("queued-red", &m.queued_red)?;
-    w("red-keys", &m.red_keys)?;
+    let w = |n: assay_state::Name, v: &[String]| st.write_lines(n, v).map_err(|e| e.to_string());
+    w(assay_state::name::DURATIONS, &m.durations)?;
+    w(assay_state::name::QUEUED, &m.queued)?;
+    w(assay_state::name::QUEUED_RED, &m.queued_red)?;
+    w(assay_state::name::RED_KEYS, &m.red_keys)?;
     // A repaired test that left the reds forgets its repair: red again later, it earns a new one (C9).
-    let repaired: Vec<String> = st.lines("repaired").into_iter().filter(|t| m.queued_red.contains(t)).collect();
-    w("repaired", &repaired)?;
-    w("flaky", &m.flaky)
+    let repaired: Vec<String> = st.lines(assay_state::name::REPAIRED).into_iter().filter(|t| m.queued_red.contains(t)).collect();
+    w(assay_state::name::REPAIRED, &repaired)?;
+    w(assay_state::name::FLAKY, &m.flaky)
 }
 
 /// A red was recorded: its code key, and the commit its fix must come after (the proof of C9 is searched
 /// in the commits since this one).
 fn mark_red(st: &State, root: &std::path::Path, key: &str) -> std::io::Result<()> {
-    st.write("red-key", key)?;
+    st.write(assay_state::name::RED_KEY, key)?;
     match assay_git::head(root) {
-        Ok(h) => st.write("red-commit", &h),
+        Ok(h) => st.write(assay_state::name::RED_COMMIT, &h),
         Err(_) => Ok(()),
     }
 }
@@ -199,7 +199,7 @@ fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, St
         Select::Covers => Ok(assay_select::by_coverage(&paths, &covered(b, st)?.into_iter().map(|c| c.0).collect::<Vec<_>>(), &st.all_if, &st.no_effect, &st.all_word)),
         Select::Crates => Ok(assay_select::by_crates(&paths, &crates(b, st)?, &st.no_effect)),
         Select::Command(line) => {
-            let input = b.state.path("changed.tmp");
+            let input = b.state.path(assay_state::name::CHANGED_TMP);
             std::fs::write(&input, plan::selector_input(&paths)).map_err(|e| e.to_string())?;
             let env = vec![("ASSAY_BASE".to_string(), base.unwrap_or_default().to_string())];
             let r = shell_with(b, &format!("{line} < \"{}\"", input.display()), st.limit_ms, env)?;
@@ -239,7 +239,7 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
         Choice::These(n) if n.is_empty() => {
             say("nothing to replay");
             if b.mutation.is_none() {
-                b.state.write(&st.name, &b.tree).map_err(|e| e.to_string())?;
+                b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
             }
             return Ok(None);
         }
@@ -280,7 +280,7 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
     if !hold(b, &st.name, &which, ms, budget) {
         b.remeasure.push(st.name.clone());
     } else {
-        b.state.write(&st.name, &b.tree).map_err(|e| e.to_string())?;
+        b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
     }
     Ok(None)
 }
@@ -292,7 +292,7 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
         return Err(format!("REFUSED: fingerprint of step {} failed", st.name));
     }
     let fp = fp.output.trim().to_string();
-    if b.state.read(&st.name).as_deref() == Some(fp.as_str()) {
+    if b.state.read(assay_state::Name::step(&st.name)?).as_deref() == Some(fp.as_str()) {
         return Ok(None);
     }
     let start = Instant::now();
@@ -318,9 +318,9 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     if !hold(b, &st.name, &which, ms, budget) {
         say(&plan::slow_words(&r.output));
     }
-    b.state.write(&st.name, &fp).map_err(|e| e.to_string())?;
+    b.state.write(assay_state::Name::step(&st.name)?, &fp).map_err(|e| e.to_string())?;
     for step in plan::resets(&r.output) {
-        b.state.remove(&step).map_err(|e| e.to_string())?;
+        b.state.remove(assay_state::Name::step(&step)?).map_err(|e| e.to_string())?;
     }
     Ok(None)
 }
@@ -336,7 +336,7 @@ enum Front {
 fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<i32>, String> {
     let tests = universe(b, st)?;
     let exists = |t: &str| tests.iter().any(|(c, _)| c.name == t);
-    let mark = b.state.read(&st.name);
+    let mark = b.state.read(assay_state::Name::step(&st.name)?);
     let base = changed(b, mark.as_deref());
     let selection: Vec<String> = match front_kind {
         Front::Named(t) if !exists(t) => return Err(format!("REFUSED: unknown test {t}")),
@@ -355,7 +355,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let mut mem = memory(&b.state);
     if selection.is_empty() && mem.queued.is_empty() && mem.queued_red.is_empty() {
         say("nothing to replay");
-        b.state.write(&st.name, &b.tree).map_err(|e| e.to_string())?;
+        b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
         return Ok(None);
     }
     let priority: Vec<String> = base
@@ -363,7 +363,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
         .iter()
         .filter_map(|p| tests.iter().find(|(c, _)| &c.file == p).map(|(c, _)| c.name.clone()))
         .collect();
-    b.state.write("front", &std::process::id().to_string()).map_err(|e| e.to_string())?;
+    b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
     b.queue_step = Some(st.name.clone());
     if let Some(before) = &st.before {
         let r = shell(b, before, st.limit_ms)?;
@@ -403,7 +403,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
         say(&format!("background queue: {} tests (played detached, one at a time; a red replays first next bench)", mem.queued.len()));
     }
     let line = plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args);
-    b.state.write("last-run", &date()).map_err(|e| e.to_string())?;
+    b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
     let start = Instant::now();
     let r = shell(b, &line, st.limit_ms)?;
     let ms = start.elapsed().as_millis() as u64;
@@ -456,7 +456,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     if code != UNKNOWN {
         if let Some(after) = &st.after {
             let start = Instant::now();
-            let log = b.state.path("played.tmp");
+            let log = b.state.path(assay_state::name::PLAYED_TMP);
             std::fs::write(&log, &r.output).map_err(|e| e.to_string())?;
             let a = shell(b, &format!("{after} < \"{}\"", log.display()), st.limit_ms)?;
             if a.code != Some(0) {
@@ -471,7 +471,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
         }
     }
     if code == GREEN && !b.remeasure.contains(&st.name) {
-        b.state.write(&st.name, &b.tree).map_err(|e| e.to_string())?;
+        b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
     }
     for o in outcomes.iter().filter(|o| o.verdict == Verdict::Red) {
         say(&format!("recall: RED  {} {}", o.test, o.message.chars().take(600).collect::<String>()));
@@ -504,7 +504,7 @@ fn report(b: &Bench) {
     let m = memory(&b.state);
     if !m.queued_red.is_empty() {
         say(&format!("BACKGROUND REDS: {}", m.queued_red.join(" ")));
-        if let Some(v) = b.state.read("full-green") {
+        if let Some(v) = b.state.read(assay_state::name::FULL_GREEN) {
             say(&format!("   last GREEN full suite: tree {}; the regression is in the changes after it", &v[..v.len().min(7)]));
         }
     }
@@ -517,26 +517,26 @@ fn report(b: &Bench) {
 /// original's `-s`) and `full` (`<commit> <end> <duration>` of the last one). One reader for the bench
 /// and for `assay probe full`, so the differential test judges the code the bench runs.
 pub(crate) fn full_due(st: &assay_state::State, commit: &str, now: u64, ratio: u64) -> bool {
-    let last = st.read("full");
+    let last = st.read(assay_state::name::FULL);
     let last = last.as_deref().and_then(|l| {
         let w: Vec<&str> = l.split_whitespace().collect();
         Some((w.first().copied()?, w.get(1)?.parse().ok()?, w.get(2)?.parse().ok()?))
     });
-    plan::full_suite_due(st.read("full-running").is_some(), last, commit, now, ratio)
+    plan::full_suite_due(st.read(assay_state::name::FULL_RUNNING).is_some(), last, commit, now, ratio)
 }
 
 /// Every exit path of `run` (C14, C7, C12, C11).
 fn finish(b: &mut Bench, code: i32) -> i32 {
-    let _ = b.state.remove("front");
+    let _ = b.state.remove(assay_state::name::FRONT);
     if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
         say(&m);
     }
     if !b.played.is_empty() {
         let now = assay_os::now();
-        let before = b.state.read("quota").and_then(|t| assay_quota::Reading::parse(&t));
+        let before = b.state.read(assay_state::name::QUOTA).and_then(|t| assay_quota::Reading::parse(&t));
         let seconds = assay_quota::cost(&b.played, b.mutation.is_some());
         let after = assay_quota::pay(b.s.quota, before, now, seconds);
-        let _ = b.state.write("quota", &after.render());
+        let _ = b.state.write(assay_state::name::QUOTA, &after.render());
         if b.s.quota.enforced {
             say(&format!("test time charged: {seconds} s (green tests only; pause {} x that time)", b.s.quota.ratio));
         } else {
@@ -558,13 +558,13 @@ fn finish(b: &mut Bench, code: i32) -> i32 {
                         }
                     }
                     let _ = save(&b.state, &m);
-                    let _ = b.state.write("full-running", &format!("{commit} {}", assay_os::now()));
-                    let _ = b.state.remove("full-mixed");
+                    let _ = b.state.write(assay_state::name::FULL_RUNNING, &format!("{commit} {}", assay_os::now()));
+                    let _ = b.state.remove(assay_state::name::FULL_MIXED);
                     say(&format!("full suite of tree {} queued in the background (never waited for)", &commit[..7.min(commit.len())]));
                 }
             }
         }
-        if !b.state.lines("queued").is_empty() {
+        if !b.state.lines(assay_state::name::QUEUED).is_empty() {
             if let Err(e) = background_start(b, &step) {
                 say(&e);
             }
@@ -586,11 +586,11 @@ fn background_start(b: &Bench, step: &str) -> Result<(), String> {
     let me = exe()?;
     let args = plan::detached_args("background", &b.root.display().to_string(), &[step.to_string()]);
     if b.s.detach.first().map(String::as_str) == Some("native") {
-        assay_os::detach(&me, &args, &b.root, &b.state.path("background.log"))?;
+        assay_os::detach(&me, &args, &b.root, &b.state.path(assay_state::name::BACKGROUND_LOG))?;
     } else {
         let r = shell(b, &plan::detached_line(&b.s.detach, &me.display().to_string(), &args), 60_000)?;
         if r.code != Some(0) {
-            return Err(format!("BACKGROUND NOT STARTED (code {:?}): {} tests wait in the queue until the next bench. {}", r.code, b.state.lines("queued").len(), r.output.trim()));
+            return Err(format!("BACKGROUND NOT STARTED (code {:?}): {} tests wait in the queue until the next bench. {}", r.code, b.state.lines(assay_state::name::QUEUED).len(), r.output.trim()));
         }
     }
     Ok(())
@@ -600,11 +600,11 @@ fn background_start(b: &Bench, step: &str) -> Result<(), String> {
 /// name), so the new queue could not start (paid 2026-12-05: 71 tests stalled 10 min, start refused in
 /// silence). Ended here ONLY on proof: its kernel lock is held, and the PID was written under it.
 fn end_idle(state: &assay_state::State) {
-    let p = state.path("idle.lock");
+    let p = state.path(assay_state::name::IDLE_LOCK);
     if !matches!(assay_os::try_lock(&p), Ok(None)) {
         return;
     }
-    let Some(pid) = state.read("idle").and_then(|t| t.trim().parse::<u32>().ok()) else { return };
+    let Some(pid) = state.read(assay_state::name::IDLE).and_then(|t| t.trim().parse::<u32>().ok()) else { return };
     match assay_os::terminate(pid) {
         // Waits for its death: the kernel releases the lock then.
         Ok(()) => drop(assay_os::lock(&p)),
@@ -620,7 +620,7 @@ fn run(dir: &Path, args: &[String]) -> i32 {
             return REFUSED;
         }
     };
-    let Ok(Some(_lock)) = assay_os::try_lock(&state.path("bench.lock")) else {
+    let Ok(Some(_lock)) = assay_os::try_lock(&state.path(assay_state::name::BENCH_LOCK)) else {
         say("REFUSED: another bench runs on this repository");
         return REFUSED;
     };
@@ -666,16 +666,16 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
     let charged = chosen.iter().any(|s| s.kind == Kind::Queue);
     let mut front = Front::Normal;
     if charged {
-        let reading = b.state.read("quota").and_then(|t| assay_quota::Reading::parse(&t));
+        let reading = b.state.read(assay_state::name::QUOTA).and_then(|t| assay_quota::Reading::parse(&t));
         if let Err(r) = assay_quota::may_run(b.s.quota, reading, assay_os::now()) {
-            let queued = b.state.lines("queued-red");
-            let repaired = b.state.lines("repaired");
+            let queued = b.state.lines(assay_state::name::QUEUED_RED);
+            let repaired = b.state.lines(assay_state::name::REPAIRED);
             // The proof lives in the commits since the red (`red-commit`): a fix measured, never guessed.
-            let proof = b.state.read("red-commit").and_then(|c| assay_git::messages_since(&b.root, c.trim()).ok()).is_some_and(|m| assay_quota::has_proof(&m));
-            let decision = assay_quota::repair(!queued.is_empty(), b.state.read("red-key").as_deref(), &b.key, proof, queued.iter().any(|t| repaired.contains(t)));
+            let proof = b.state.read(assay_state::name::RED_COMMIT).and_then(|c| assay_git::messages_since(&b.root, c.trim()).ok()).is_some_and(|m| assay_quota::has_proof(&m));
+            let decision = assay_quota::repair(!queued.is_empty(), b.state.read(assay_state::name::RED_KEY).as_deref(), &b.key, proof, queued.iter().any(|t| repaired.contains(t)));
             if mutate.is_none() && decision.is_ok() {
                 front = Front::Repair;
-                b.state.write_lines("repaired", &queued).map_err(|e| e.to_string())?;
+                b.state.write_lines(assay_state::name::REPAIRED, &queued).map_err(|e| e.to_string())?;
                 say(&format!("REPAIR: quota empty, measured fix of {}: ONLY these reds replay, ONCE; only a GREEN run is charged", queued.join(" ")));
             } else {
                 match decision {
@@ -725,7 +725,7 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
     let idle = match (&front, chosen.iter().find(|s| s.kind == Kind::Queue)) {
         (Front::Normal, Some(q)) => {
             let m = memory(&b.state);
-            m.queued.is_empty() && m.queued_red.is_empty() && matches!(select(b, q, b.state.read(&q.name).as_deref())?, Choice::These(ref n) if n.is_empty())
+            m.queued.is_empty() && m.queued_red.is_empty() && matches!(select(b, q, b.state.read(assay_state::Name::step(&q.name)?).as_deref())?, Choice::These(ref n) if n.is_empty())
         }
         _ => false,
     };
@@ -736,11 +736,11 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
         }
         // C11: the background yields BEFORE the first deployment, not only at the queue (it holds the hardware).
         if takeover == Some(i) {
-            b.state.write("front", &std::process::id().to_string()).map_err(|e| e.to_string())?;
+            b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
         }
         say(&format!("\n== {}", st.name));
         let result = match (&st.kind, &front) {
-            (Kind::Batch, Front::Normal | Front::Repair) => batch(b, st, b.state.read(&st.name))?,
+            (Kind::Batch, Front::Normal | Front::Repair) => batch(b, st, b.state.read(assay_state::Name::step(&st.name)?))?,
             (Kind::Batch, Front::Auto(before)) if st.judges_mutation => {
                 batch(b, st, Some(before.clone()))?
             }
@@ -836,13 +836,13 @@ fn background(dir: &Path, step: &str) -> i32 {
         }
     };
     let Some(st) = s.steps.iter().find(|x| x.name == step).cloned() else { return REFUSED };
-    let Ok(Some(lock)) = assay_os::try_lock(&state.path("background.lock")) else { return GREEN };
+    let Ok(Some(lock)) = assay_os::try_lock(&state.path(assay_state::name::BACKGROUND_LOCK)) else { return GREEN };
     let mut b = Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new() };
     if measure(&mut b).is_err() {
         return REFUSED;
     }
     let journal = |b: &Bench, title: &str, out: &str| {
-        let p = b.state.path("background.journal");
+        let p = b.state.path(assay_state::name::BACKGROUND_JOURNAL);
         let mut t = std::fs::read_to_string(&p).unwrap_or_default();
         t.push_str(&format!("== {} {title}\n{out}\n", date()));
         let cut = t.len().saturating_sub(200_000);
@@ -851,10 +851,10 @@ fn background(dir: &Path, step: &str) -> i32 {
     };
     // The tree a running full suite certifies: any other tree seen at the start or after a test makes the
     // suite MIXED (C12). Residual, declared: an edit made AND undone within one test is not seen.
-    let full_tree = |b: &Bench| b.state.read("full-running").and_then(|r| r.split_whitespace().next().map(str::to_string));
+    let full_tree = |b: &Bench| b.state.read(assay_state::name::FULL_RUNNING).and_then(|r| r.split_whitespace().next().map(str::to_string));
     if let Some(f) = full_tree(&b) {
         if plan::tree_moved(&f, &b.tree) {
-            let _ = b.state.write("full-mixed", &b.tree);
+            let _ = b.state.write(assay_state::name::FULL_MIXED, &b.tree);
         }
     }
     // C11: this run OWNS the tree it started on. Re-measured after each test: once the folder is another
@@ -866,13 +866,13 @@ fn background(dir: &Path, step: &str) -> i32 {
     loop {
         let mem = memory(&b.state);
         let Some(t) = mem.queued.first().cloned() else { break };
-        if b.state.exists("front") {
+        if b.state.exists(assay_state::name::FRONT) {
             return GREEN;
         }
-        let _ = b.state.write("last-run", &date());
+        let _ = b.state.write(assay_state::name::LAST_RUN, &date());
         let line = plan::command_line(&st.run, Some(std::slice::from_ref(&t)), &st.test_arg, &st.all_args);
         let Ok(r) = shell(&b, &line, st.limit_ms) else { break };
-        if b.state.exists("front") {
+        if b.state.exists(assay_state::name::FRONT) {
             return GREEN;
         }
         let outcomes = plan::outcomes(&r.output);
@@ -893,7 +893,7 @@ fn background(dir: &Path, step: &str) -> i32 {
             let _ = mark_red(&b.state, &b.root, &b.key);
         }
         if let Some(after) = &st.after {
-            let log = b.state.path("background-played.tmp");
+            let log = b.state.path(assay_state::name::BACKGROUND_PLAYED_TMP);
             let _ = std::fs::write(&log, &r.output);
             let _ = shell(&b, &format!("{after} < \"{}\"", log.display()), st.limit_ms);
         }
@@ -901,7 +901,7 @@ fn background(dir: &Path, step: &str) -> i32 {
         if measure(&mut b).is_err() || plan::tree_moved(&owned, &b.tree) {
             moved = true;
             if full_tree(&b).is_some() {
-                let _ = b.state.write("full-mixed", &b.tree);
+                let _ = b.state.write(assay_state::name::FULL_MIXED, &b.tree);
             }
             journal(&b, "queue stopped: the folder is no longer the tree this run started on (tests kept for the next bench)", "");
             break;
@@ -910,38 +910,38 @@ fn background(dir: &Path, step: &str) -> i32 {
             break;
         }
     }
-    if b.state.exists("front") || (!moved && !b.state.lines("queued").is_empty()) {
+    if b.state.exists(assay_state::name::FRONT) || (!moved && !b.state.lines(assay_state::name::QUEUED).is_empty()) {
         return GREEN;
     }
-    if let Some(r) = b.state.read("full-running") {
+    if let Some(r) = b.state.read(assay_state::name::FULL_RUNNING) {
         let w: Vec<&str> = r.split_whitespace().collect();
         if let (Some(c), Some(Ok(start))) = (w.first(), w.get(1).map(|s| s.parse::<u64>())) {
             let end = assay_os::now();
-            let mixed = b.state.exists("full-mixed");
+            let mixed = b.state.exists(assay_state::name::FULL_MIXED);
             let id = if mixed { plan::MIXED } else { c };
-            let _ = b.state.write("full", &format!("{id} {end} {}", end.saturating_sub(start)));
+            let _ = b.state.write(assay_state::name::FULL, &format!("{id} {end} {}", end.saturating_sub(start)));
             if mixed {
                 journal(&b, "full suite NOT certified: the tree changed while it ran (the next one is due after the pause)", "");
-            } else if b.state.lines("queued-red").is_empty() {
-                let _ = b.state.write("full-green", c);
+            } else if b.state.lines(assay_state::name::QUEUED_RED).is_empty() {
+                let _ = b.state.write(assay_state::name::FULL_GREEN, c);
             }
         }
-        let _ = b.state.remove("full-running");
-        let _ = b.state.remove("full-mixed");
+        let _ = b.state.remove(assay_state::name::FULL_RUNNING);
+        let _ = b.state.remove(assay_state::name::FULL_MIXED);
     }
     let Some(idle) = b.s.idle.clone() else { return GREEN };
     let ended = assay_os::now();
     // The idle waiter holds `idle.lock` and writes its PID UNDER it: a new bench ends it (`end_idle`) instead
     // of finding the detached slot busy (C11).
-    let Ok(Some(idle_lock)) = assay_os::try_lock(&b.state.path("idle.lock")) else { return GREEN };
-    let _ = b.state.write("idle", &std::process::id().to_string());
+    let Ok(Some(idle_lock)) = assay_os::try_lock(&b.state.path(assay_state::name::IDLE_LOCK)) else { return GREEN };
+    let _ = b.state.write(assay_state::name::IDLE, &std::process::id().to_string());
     drop(lock);
     // DECLARED wait: "nobody wants the hardware any more" is undecidable from here (contract C11).
     std::thread::sleep(Duration::from_secs(b.s.idle_seconds));
     // Released BEFORE the idle command: a bench never ends this run in the middle of switching the hardware off.
     drop(idle_lock);
-    let last = b.state.read("last-run").and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
-    if !b.state.exists("front") && last <= ended {
+    let last = b.state.read(assay_state::name::LAST_RUN).and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
+    if !b.state.exists(assay_state::name::FRONT) && last <= ended {
         let _ = shell(&b, &idle, 600_000);
     }
     GREEN
@@ -963,7 +963,7 @@ fn flaky_fixed(dir: &Path, test: &str, cause: &str) -> i32 {
     match m.flaky_fixed(test, cause) {
         Ok(line) => {
             let _ = save(&state, &m);
-            let p = state.path("flaky.journal");
+            let p = state.path(assay_state::name::FLAKY_JOURNAL);
             let mut t = std::fs::read_to_string(&p).unwrap_or_default();
             t.push_str(&format!("{} {line}\n", date()));
             let keep: Vec<&str> = t.lines().collect();
@@ -987,7 +987,7 @@ fn start(dir: &Path, args: &[String]) -> i32 {
             return REFUSED;
         }
     };
-    let log = state.path("bench.log");
+    let log = state.path(assay_state::name::BENCH_LOG);
     let mut rest = vec![log.display().to_string()];
     rest.extend(args.iter().cloned());
     let a = plan::detached_args("body", &root.display().to_string(), &rest);
@@ -1000,7 +1000,7 @@ fn start(dir: &Path, args: &[String]) -> i32 {
         }
     };
     let r = if b.s.detach.first().map(String::as_str) == Some("native") {
-        assay_os::detach(&me, &a, &b.root, &b.state.path("body.log")).map(|_| ())
+        assay_os::detach(&me, &a, &b.root, &b.state.path(assay_state::name::BODY_LOG)).map(|_| ())
     } else {
         shell(&b, &plan::detached_line(&b.s.detach, &me.display().to_string(), &a), 60_000).map(|_| ())
     };
@@ -1059,7 +1059,7 @@ fn status(dir: &Path) -> i32 {
             return REFUSED;
         }
     };
-    let Ok(t) = std::fs::read_to_string(state.path("bench.log")) else {
+    let Ok(t) = std::fs::read_to_string(state.path(assay_state::name::BENCH_LOG)) else {
         say("no bench (log missing)");
         return UNKNOWN;
     };

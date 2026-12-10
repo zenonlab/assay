@@ -167,6 +167,8 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         return Err("REFUSED: assay.conf declares no step".into());
     }
     for s in &steps {
+        // A step's marker is a state file named after it: a step called like a state file would overwrite it.
+        assay_state::Name::step(&s.name)?;
         if let Some(u) = s.only_with.iter().find(|u| !steps.iter().any(|t| &t.name == *u)) {
             return Err(format!("REFUSED: step {}: only-with names unknown step {u}", s.name));
         }

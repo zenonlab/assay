@@ -30,7 +30,7 @@ fn number<T: std::str::FromStr>(v: &str, what: &str) -> Result<T, String> {
     v.parse().map_err(|_| format!("REFUSED: {what} \"{v}\" is not a number"))
 }
 
-fn words(st: &State, name: &str) -> Vec<String> {
+fn words(st: &State, name: assay_state::Name) -> Vec<String> {
     st.lines(name).iter().flat_map(|l| l.split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect()
 }
 
@@ -38,7 +38,7 @@ fn choose_cmd(a: &[String]) -> Result<i32, String> {
     let [dir, budget, first] = a else { return Err("usage: assay probe choose <dir> <budget ms> <first-rank budgets>".into()) };
     let st = State::new(dir.as_str()).map_err(|e| e.to_string())?;
     let tests: Vec<(String, u64)> = st
-        .lines("tests")
+        .lines(assay_state::name::TESTS)
         .iter()
         .filter_map(|l| {
             let mut w = l.split_whitespace();
@@ -46,7 +46,7 @@ fn choose_cmd(a: &[String]) -> Result<i32, String> {
         })
         .collect();
     let mut mem = memory(&st);
-    let (priority, selection) = (words(&st, "priority"), words(&st, "selection"));
+    let (priority, selection) = (words(&st, assay_state::name::PRIORITY), words(&st, assay_state::name::SELECTION));
     let exists = |t: &str| tests.iter().any(|(n, _)| n == t);
     let measured = |t: &str| mem.measured(t);
     let ceiling = |t: &str| tests.iter().find(|(n, _)| n == t).map(|(_, c)| *c).unwrap_or(0);

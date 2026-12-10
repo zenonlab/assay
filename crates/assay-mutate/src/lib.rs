@@ -161,8 +161,8 @@ pub fn module_parents(file: &str) -> Vec<String> {
     p
 }
 
-const RUNNING: &str = "mutation-running";
-const ORIGINAL: &str = "mutation-original";
+const RUNNING: assay_state::Name = assay_state::name::MUTATION_RUNNING;
+const ORIGINAL: assay_state::Name = assay_state::name::MUTATION_ORIGINAL;
 
 /// Applies the mutation under `root`, original kept in the state. Refused: a mutation already running,
 /// a mutation with no effect (code put back at once).
@@ -205,7 +205,7 @@ pub fn restore(root: &Path, state: &State) -> Result<Option<String>, String> {
 }
 
 /// The state record of the last automatic mutation's verdict (C14): what a commit gate reads.
-pub const PROOF: &str = "mutation-proof";
+pub const PROOF: assay_state::Name = assay_state::name::MUTATION_PROOF;
 
 /// The proof's text: the tree the mutation was made on, then `red <mutation>` (a test saw it) or `none`
 /// (no added line could be broken). A blind mutation writes NOTHING: the previous proof stays for its own tree.
