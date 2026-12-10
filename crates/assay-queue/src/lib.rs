@@ -65,6 +65,16 @@ pub fn choose(r: &Request) -> (Vec<String>, Vec<String>) {
     (front, back)
 }
 
+/// What the foreground is ALLOWED to take (C13): the step's budget, or more when `choose` itself planned more
+/// (rank 0 runs up to `first_rank_budgets` budgets, C4): then the planned estimates plus the reserve. A step
+/// slower than what its own plan allowed is an ALARM; a step slower only because rank 0 was let through is not.
+/// WARNING: paid 2026-12-10: rank 0 planned 59.7 s (within 4 budgets of 20 s), judged against 30 s ⇒ every
+/// bench with new or changed tests ended RED by construction, the alarm said nothing true.
+pub fn allowance_ms(r: &Request, front: &[String], budget_ms: u64, reserve_ms: u64) -> u64 {
+    let planned: u64 = front.iter().map(|t| estimate(&(r.measured)(t), (r.ceiling_ms)(t))).sum();
+    budget_ms.max(planned.saturating_add(reserve_ms))
+}
+
 /// REPAIR (C9): the background reds ALONE in the foreground; every other test waits in the queue IN
 /// RANK ORDER (C4), exactly as `choose` would rank it. WARNING: never appended in arrival order (paid
 /// 2026-12-05: a new test was played 71st of 71 in the background, behind every measured one).
@@ -222,6 +232,26 @@ mod tests {
         assert_eq!(back, v(&["old"]), "the plain budget is already taken by rank 0");
         let (front, back) = pick(10_000, &["n1", "n2", "n3"], &[], &[], &m);
         assert_eq!((front.len(), back.len()), (1, 2));
+    }
+
+    #[test]
+    fn the_foreground_is_allowed_what_its_own_plan_let_through() {
+        let m = memory(&["n1 15000", "n2 15000", "n3 15000", "old 100"]);
+        let measured = |t: &str| m.measured(t);
+        let r = Request {
+            budget_ms: 20_000,
+            first_rank_budgets: 4,
+            priority: &[],
+            selection: &[],
+            queued: &[],
+            queued_red: &[],
+            exists: &|_| true,
+            measured: &measured,
+            ceiling_ms: &|_| 60_000,
+        };
+        assert_eq!(allowance_ms(&r, &v(&["n1", "n2", "n3"]), 30_000, 10_000), 55_000, "rank 0 planned 45 s: allowed 45 + reserve");
+        assert_eq!(allowance_ms(&r, &v(&["old"]), 30_000, 10_000), 30_000, "a small plan keeps the plain budget");
+        assert_eq!(allowance_ms(&r, &v(&["never"]), 30_000, 10_000), 70_000, "never measured: its ceiling");
     }
 
     #[test]

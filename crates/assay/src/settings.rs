@@ -176,6 +176,12 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         return Err("REFUSED: setting \"shell\" missing from assay.conf (project)".into());
     }
     let ratio = c.number("ratio")?;
+    // WARNING `quota` has no default (C7): `on` or `off`, anything else refused by name.
+    let enforced = match c.text("quota")? {
+        "on" => true,
+        "off" => false,
+        v => return Err(format!("REFUSED: setting \"quota\" is `on` or `off`, not `{v}`")),
+    };
     if ratio == 0 {
         return Err("REFUSED: ratio 0 would mean an endless quota".into());
     }
@@ -186,7 +192,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
     let has_queue = steps.iter().any(|s| s.kind == Kind::Queue);
     let settings = Settings {
         shell,
-        quota: Quota { ratio, full: c.number("full")? as i64 },
+        quota: Quota { ratio, full: c.number("full")? as i64, enforced },
         first_rank_budgets: if has_queue { c.number("first-rank-budgets")? } else { 0 },
         neutral: c.words("neutral"),
         work_list: c.text("work-list")?.to_string(),

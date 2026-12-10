@@ -81,7 +81,7 @@ fn record_cmd(a: &[String]) -> Result<i32, String> {
 fn quota_cmd(a: &[String]) -> Result<i32, String> {
     let usage = "usage: assay probe quota <file> <now> <ratio> <full> balance | may | pay [all]";
     let (Some(file), Some(now), Some(ratio), Some(full), Some(what)) = (a.first(), a.get(1), a.get(2), a.get(3), a.get(4)) else { return Err(usage.into()) };
-    let s = Settings { ratio: number(ratio, "ratio")?, full: number(full, "full")? };
+    let s = Settings { ratio: number(ratio, "ratio")?, full: number(full, "full")?, enforced: true };
     let now: u64 = number(now, "now")?;
     let reading = std::fs::read_to_string(file).ok().and_then(|t| Reading::parse(&t));
     match (what.as_str(), a.get(5)) {

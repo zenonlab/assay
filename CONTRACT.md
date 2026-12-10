@@ -29,7 +29,8 @@ C5  Estimated duration = the LONGEST of the last 3 greens; never measured = the 
 C6  Stop at the first red in the foreground.
 C7  Test-time quota: a reservoir refilled by one second every `ratio` seconds, capped at `full`; only
     green is charged, once; a mutation run charges everything it plays; settings in the project's file,
-    missing or not a whole number => REFUSED (never a default).
+    missing or not a whole number => REFUSED (never a default). `quota on|off` (no default): `off` never
+    refuses, the reservoir is still paid and shown. Test: `assay_quota::tests::quota_off_never_refuses_but_still_counts`.
 C8  A quota refusal names the NEXT TASK (the first open line of the project's work list), never "wait".
 C9  Repair: empty reservoir BUT background reds AND code key changed since the last red AND a commit since
     that red carrying a `Measured: <command> => <what it showed>` line AND none of these reds repaired
@@ -50,7 +51,9 @@ C12 Full suite: no manual command; queued in the background on exit when none is
     a MIXED suite that certifies nothing), pause `ratio` x its duration; report = background reds + last
     tree with a green full suite.
 C13 Time budget per step (single source), overrun = ALARM: the bench goes on then ends RED with the order
-    to shorten; never raise the budget; a slow step does not set its mark. A slow prepare step shows its
+    to shorten; never raise the budget; a slow step does not set its mark. A queue step is judged against what
+    its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
+    Test: `assay_queue::tests::the_foreground_is_allowed_what_its_own_plan_let_through`. A slow prepare step shows its
     own last words (directives left out), so the bench log names the part that grew.
 C14 Automatic mutation: the first line ADDED since the last mutation SEEN RED (the tree of a `red` proof; no such
     proof yet: since the empty tree; never since the last green, never a `none` proof), outside comments and tests, carrying a

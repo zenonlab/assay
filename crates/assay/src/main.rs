@@ -373,6 +373,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
             return Ok(Some(UNKNOWN));
         }
     }
+    let mut allowed_ms = st.budget_ms;
     let front: Vec<String> = match front_kind {
         Front::Named(_) | Front::Auto(_) => selection.clone(),
         Front::Repair | Front::Normal => {
@@ -391,6 +392,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
             };
             // Repair (C9): the reds alone; the rest queued by rank, like a normal run would rank it.
             let (front, back) = if matches!(front_kind, Front::Repair) { assay_queue::repair(&r) } else { assay_queue::choose(&r) };
+            allowed_ms = assay_queue::allowance_ms(&r, &front, st.budget_ms, st.reserve_ms);
             mem.queued = back;
             front
         }
@@ -448,7 +450,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     if !mem.queued_red.is_empty() {
         mark_red(&b.state, &b.root, &b.key).map_err(|e| e.to_string())?;
     }
-    if code == GREEN && !hold(b, &st.name, "foreground", ms, st.budget_ms) {
+    if code == GREEN && !hold(b, &st.name, "foreground", ms, allowed_ms) {
         b.remeasure.push(st.name.clone());
     }
     if code != UNKNOWN {
@@ -535,7 +537,11 @@ fn finish(b: &mut Bench, code: i32) -> i32 {
         let seconds = assay_quota::cost(&b.played, b.mutation.is_some());
         let after = assay_quota::pay(b.s.quota, before, now, seconds);
         let _ = b.state.write("quota", &after.render());
-        say(&format!("test time charged: {seconds} s (green tests only; pause {} x that time)", b.s.quota.ratio));
+        if b.s.quota.enforced {
+            say(&format!("test time charged: {seconds} s (green tests only; pause {} x that time)", b.s.quota.ratio));
+        } else {
+            say(&format!("test time counted: {seconds} s (quota off: no pause)"));
+        }
     }
     if let (Some(step), None) = (b.queue_step.clone(), &b.mutation) {
         // WARNING: a full suite is the suite of a TREE, never of a commit: the tests play the folder as it is,
@@ -1304,7 +1310,7 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
             let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
-            let conf = format!("shell {shell}\nratio 30\nfull 1\ndetach native\nwork-list todo\nwork-item -\nstep q\nkind batch\nselect always\nrun {run}\nbudget 1000\nlimit 20000\n");
+            let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\ndetach native\nwork-list todo\nwork-item -\nstep q\nkind batch\nselect always\nrun {run}\nbudget 1000\nlimit 20000\n");
             std::fs::write(d.join("assay.conf"), conf).unwrap();
             std::fs::create_dir_all(d.join(".git/assay")).unwrap();
             std::fs::write(d.join(".git/assay/queued"), "a\nb\n").unwrap();

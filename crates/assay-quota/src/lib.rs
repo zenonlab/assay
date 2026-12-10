@@ -3,7 +3,9 @@
 //! 30-minute pause, and two benches in a row are impossible. Only a GREEN run is paid, once; a mutation
 //! run pays for everything it plays (its red is the proof). Pure functions: the caller reads and writes
 //! the state line (`balance instant`).
-//! WARNING: `ratio` and `full` are the project owner's values, read from assay.conf, never written here.
+//! WARNING: `ratio`, `full` and `quota` are the project owner's values, read from assay.conf, never written here.
+//! `quota off` (C7): the reservoir is still paid and shown, but never refuses a bench (a framework option: a
+//! project whose method already batches its proofs does not need the pause).
 
 use assay_state::{Outcome, Verdict};
 
@@ -11,6 +13,8 @@ use assay_state::{Outcome, Verdict};
 pub struct Settings {
     pub ratio: u64,
     pub full: i64,
+    /// `quota on` = true. WARNING never defaulted: assay.conf says it, or the bench is refused.
+    pub enforced: bool,
 }
 
 /// The written quota state: balance in seconds (negative = debt) at instant `at` (seconds since 1970).
@@ -48,7 +52,7 @@ pub struct Refusal {
 
 pub fn may_run(s: Settings, r: Option<Reading>, now: u64) -> Result<(), Refusal> {
     let b = balance(s, r, now);
-    if b > 0 {
+    if b > 0 || !s.enforced {
         return Ok(());
     }
     Err(Refusal { balance: b, minutes: ((1 - b) as u64 * s.ratio).div_ceil(60) })
@@ -104,7 +108,7 @@ pub fn has_proof(messages: &str) -> bool {
 mod tests {
     use super::*;
 
-    const S: Settings = Settings { ratio: 30, full: 1 };
+    const S: Settings = Settings { ratio: 30, full: 1, enforced: true };
 
     fn o(v: Verdict, ms: u64) -> Outcome {
         Outcome { test: "t".into(), verdict: v, millis: ms, message: String::new() }
@@ -116,6 +120,15 @@ mod tests {
         assert_eq!(after, Reading { balance: -59, at: 1000 });
         assert_eq!(may_run(S, Some(after), 1000 + 30 * 60 - 1), Err(Refusal { balance: 0, minutes: 1 }));
         assert_eq!(may_run(S, Some(after), 1000 + 30 * 60), Ok(()));
+    }
+
+    #[test]
+    fn quota_off_never_refuses_but_still_counts() {
+        let off = Settings { enforced: false, ..S };
+        let after = pay(off, None, 0, 600);
+        assert_eq!(after, Reading { balance: -599, at: 0 }, "still paid: the balance stays readable");
+        assert_eq!(may_run(off, Some(after), 1), Ok(()));
+        assert!(may_run(S, Some(after), 1).is_err(), "the same debt refuses when the quota is on");
     }
 
     #[test]

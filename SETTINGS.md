@@ -18,6 +18,7 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 |---|---|
 | `shell` | Command prefix that runs a command line (`sh -c`). Required. |
 | `ratio` | Quota: the reservoir of test seconds refills by one second every `ratio` real seconds. Above 0. |
+| `quota` | Quota: `on` refuses a bench while the reservoir is empty; `off` never refuses (the reservoir is still paid and shown). No default. |
 | `full` | Seconds the reservoir holds when full (`ratio 30, full 1`: one minute of green tests buys a 30-minute pause). |
 | `neutral` | Path patterns that never change the code key (docs, lists): editing them is never a fix. |
 | `work-list` | The project's task list; the bench ends with the next task. |
