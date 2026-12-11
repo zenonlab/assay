@@ -7,7 +7,7 @@
 //! State (per user, never per repository): `assay_os::user_state_dir()/agent/`, every file bounded.
 
 use assay_agent::report::Report;
-use assay_agent::{Ledger, answer, green_output, harnesses, refusal, signature, test_paths};
+use assay_agent::{Ledger, answer, harnesses, refusal, signature, test_paths};
 use assay_json::Value;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};

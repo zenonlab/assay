@@ -1157,23 +1157,10 @@ fn plan_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Option<
     let show = |f: &str| texts.borrow_mut().entry(f.to_string()).or_insert_with(|| assay_git::show(&b.root, &b.tree, f).ok()).clone();
     // A file its parent module declares under the test marker (`#[cfg(test)] mod proof;`) is test-only, and so
     // is every file below it (08/12/2026: such a file was mutated; no programme contains it). Depth-bounded walk.
-    fn test_only(b: &Bench, show: &dyn Fn(&str) -> Option<String>, f: &str, depth: u8) -> bool {
-        depth > 0 && assay_mutate::module_parents(f).iter().any(|p| {
-            p != f && show(p).is_some_and(|t| b.s.mutate.test_only_files(p, &t).iter().any(|x| x == f) || test_only(b, show, p, depth - 1))
-        })
-    }
-    let in_tests = |f: &str, l: usize| {
-        let text = show(f);
-        test_only(b, &show, f, 8) || text.as_deref().map(|t| b.s.mutate.after_test_marker(t, l)).unwrap_or(true)
-    };
+    let in_tests = |f: &str, l: usize| b.s.mutate.in_tests(f, l, &show);
     // C14: code built only for another system (`#[cfg(unix)]` on Windows, a `mod unix;` file) is never mutated
     // here: no test of this system contains it. Named `elsewhere`, judged by a bench on its own system.
-    fn other_os_file(show: &dyn Fn(&str) -> Option<String>, f: &str, depth: u8) -> bool {
-        depth > 0 && assay_mutate::module_parents(f).iter().any(|p| {
-            p != f && show(p).is_some_and(|t| assay_mutate::elsewhere_files(p, &t, &assay_mutate::HERE).iter().any(|x| x == f) || other_os_file(show, p, depth - 1))
-        })
-    }
-    let elsewhere = |f: &str, l: usize| other_os_file(&show, f, 8) || show(f).is_some_and(|t| assay_mutate::elsewhere(&t, l, &assay_mutate::HERE));
+    let elsewhere = |f: &str, l: usize| assay_mutate::built_elsewhere(f, l, &show, &assay_mutate::HERE);
     let added = assay_git::added(&b.root, base, &b.tree, &b.s.mutate_paths).ok()?;
     let added: Vec<_> = added.into_iter().filter(|(f, _, _)| b.s.mutate_paths.iter().any(|p| assay_select::matches(p, f)) && (!only_first || rank(f) == 0)).collect();
     Some(b.s.mutate.plan(&added, &in_tests, &elsewhere, &rank, &assay_select::matches))

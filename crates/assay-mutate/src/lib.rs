@@ -332,6 +332,12 @@ impl Rules {
     /// followed by an out-of-line declaration (`mod proof;`) puts nothing after it in the tests: that marker
     /// makes another FILE test-only (`test_only_files`). WARNING: never `any line before holds the marker`
     /// again: a `#[cfg(test)] mod proof;` at the top of a file then hid the whole file from mutation.
+    /// Whether line `line` of `file` is test code: a file under a test-only parent module, or a line after the test
+    /// marker. A file `show` cannot read counts as test: never mutated on a guess.
+    pub fn in_tests(&self, file: &str, line: usize, show: &dyn Fn(&str) -> Option<String>) -> bool {
+        under_parent(file, show, &|p, t| self.test_only_files(p, t), 8) || show(file).map(|t| self.after_test_marker(&t, line)).unwrap_or(true)
+    }
+
     pub fn after_test_marker(&self, text: &str, line: usize) -> bool {
         let Some(m) = self.test_marker.as_deref() else { return false };
         let lines: Vec<&str> = text.lines().take(line.saturating_sub(1)).collect();
@@ -383,6 +389,22 @@ fn module_dir(file: &str) -> String {
 }
 
 /// The files that may declare `file` as their child module (Rust layout): the caller reads each that exists.
+/// Whether a parent module of `file` (`module_parents`, at most `depth` levels up) names it in `declared`
+/// (`Settings::test_only_files`, `elsewhere_files`), or is itself so named: an attribute on a `mod x;` holds for
+/// every file below it. `show` reads a file of the tree (`None` = absent). The ONE walk of both questions.
+pub fn under_parent(file: &str, show: &dyn Fn(&str) -> Option<String>, declared: &dyn Fn(&str, &str) -> Vec<String>, depth: u8) -> bool {
+    depth > 0
+        && module_parents(file).iter().any(|p| {
+            p != file && show(p).is_some_and(|t| declared(p, &t).iter().any(|x| x == file) || under_parent(p, show, declared, depth - 1))
+        })
+}
+
+/// Whether line `line` of `file` is built only for another system than `t`: the file under a parent built
+/// elsewhere, or the line inside a `#[cfg]` false for `t`. An unreadable file is no evidence: built here.
+pub fn built_elsewhere(file: &str, line: usize, show: &dyn Fn(&str) -> Option<String>, t: &Target) -> bool {
+    under_parent(file, show, &|p, x| elsewhere_files(p, x, t), 8) || show(file).is_some_and(|x| elsewhere(&x, line, t))
+}
+
 pub fn module_parents(file: &str) -> Vec<String> {
     let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
     let (dir, _) = if name == "mod.rs" { dir.rsplit_once('/').map(|(d, n)| (d, n)).unwrap_or(("", dir)) } else { (dir, name) };
@@ -506,6 +528,43 @@ mod tests {
         assert!(!on(24), "after the gated fn");
         let parent = "#[cfg(unix)]\nmod unix;\n#[cfg(windows)]\nmod win;\nmod both;\n#[cfg(test)]\nmod t;\n";
         assert_eq!(elsewhere_files("crates/x/src/lib.rs", parent, &WIN), ["crates/x/src/unix.rs", "crates/x/src/unix/mod.rs"]);
+    }
+
+    /// Sabotage (seen blind by assay, 2026-12-11): `depth > 0 &&` swapped to `||`, every file counted built
+    /// elsewhere and nothing mutated; the walk was then copied twice in main.rs, untested.
+    #[test]
+    fn a_file_under_a_parent_built_elsewhere_is_elsewhere_too() {
+        let files = |f: &str| match f {
+            "src/lib.rs" => Some("#[cfg(unix)]\nmod unix;\nmod both;\n".to_string()),
+            "src/unix.rs" => Some("mod deep;\n".to_string()),
+            "src/both.rs" => Some("mod inner;\n".to_string()),
+            _ => None,
+        };
+        let here = |p: &str, t: &str| elsewhere_files(p, t, &WIN);
+        assert!(under_parent("src/unix.rs", &files, &here, 8), "named by its parent");
+        assert!(under_parent("src/unix/deep.rs", &files, &here, 8), "below a file built elsewhere");
+        assert!(!under_parent("src/unix/deep.rs", &files, &here, 1), "the walk stops at its depth");
+        assert!(!under_parent("src/both/inner.rs", &files, &here, 8), "built on every system");
+        assert!(!under_parent("src/lib.rs", &files, &here, 8), "the root has no parent naming it");
+        // Sabotage (seen blind by assay, 2026-12-11): `||` swapped, a line gated in its own file was built here.
+        let own = |f: &str| (f == "src/a.rs").then(|| "fn a() {}\n#[cfg(unix)]\nfn b() {\n    x();\n}\n".to_string());
+        assert!(built_elsewhere("src/a.rs", 4, &own, &WIN) && !built_elsewhere("src/a.rs", 1, &own, &WIN));
+        assert!(built_elsewhere("src/unix.rs", 1, &files, &WIN), "or under its parent");
+        assert!(!built_elsewhere("src/gone.rs", 1, &own, &WIN), "unreadable: built here");
+    }
+
+    /// Sabotage (seen blind by assay, 2026-12-11): `unwrap_or(true)` swapped, an unreadable file was mutated.
+    #[test]
+    fn a_test_line_is_under_a_test_parent_or_after_the_marker() {
+        let r = rust();
+        let files = |f: &str| match f {
+            "src/lib.rs" => Some("fn a() {}\n#[cfg(test)]\nmod proof;\n#[cfg(test)]\nmod t {\n    x();\n}\n".to_string()),
+            "src/proof.rs" => Some("fn p() {}\n".to_string()),
+            _ => None,
+        };
+        assert!(r.in_tests("src/proof.rs", 1, &files), "a test-only file");
+        assert!(r.in_tests("src/lib.rs", 6, &files) && !r.in_tests("src/lib.rs", 1, &files), "after the marker only");
+        assert!(r.in_tests("src/gone.rs", 1, &files), "unreadable: never mutated on a guess");
     }
 
     #[test]
