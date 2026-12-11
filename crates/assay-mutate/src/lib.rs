@@ -249,8 +249,21 @@ fn find(t: &str, op: &str) -> Option<usize> {
         let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
         t.match_indices(op).map(|(i, _)| i).find(|&i| !in_string(t, i) && !t[..i].chars().next_back().is_some_and(ident) && !t[i + op.len()..].chars().next().is_some_and(ident))
     } else {
-        t.match_indices(&format!(" {op} ")).map(|(i, _)| i + 1).find(|&i| !in_string(t, i))
+        t.match_indices(&format!(" {op} ")).map(|(i, _)| i + 1).find(|&i| !in_string(t, i) && left_operand(t, i))
     }
+}
+
+/// A swapped symbol is a BINARY operator: the text before byte `i` ends an operand. WARNING: `move || x`,
+/// `f(|| x)` and `= || x` open a closure, never an `or`: swapped, they never build (2026-12-11: four `|| => &&`
+/// mutants of one repository, no line of their hunk left to try, so no proof could ever be written).
+fn left_operand(t: &str, i: usize) -> bool {
+    let before = t[..i].trim_end();
+    let Some(c) = before.chars().next_back() else { return false };
+    if !(c.is_ascii_alphanumeric() || c == '_' || matches!(c, ')' | ']' | '}' | '?' | '\'' | '"')) {
+        return false;
+    }
+    let word = &before[before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len()..];
+    !matches!(word, "move" | "return" | "in" | "else" | "break")
 }
 
 /// Byte `i` of `t` lies inside a `"…"` string: an odd number of unescaped double quotes before it.
@@ -627,6 +640,19 @@ mod tests {
         assert_eq!(r.swap(r#"    c.args(["-c", "core.trustCtime=false"]);"#), None, "a word inside a string is text, never code");
         assert_eq!(mutate(r#"say("a == b"); if c == d {"#, "==", "!="), Some(r#"say("a == b"); if c != d {"#.to_string()), "the operator OUTSIDE the string");
         assert_eq!(r.swap(r#"    let q = "say \"a\" == "; ok = true;"#), s("true", "false"), "an escaped quote does not close the string");
+    }
+
+    /// A closure without arguments is no `or` (2026-12-11: swapped, it never builds).
+    #[test]
+    fn the_bars_of_a_closure_are_never_swapped() {
+        let r = rust();
+        assert_eq!(r.swap("    std::thread::spawn(move || {"), None, "move ||: a closure");
+        assert_eq!(r.swap(r#"    env_or("APPDATA", || join(&a))"#), None, ", ||: a closure");
+        assert_eq!(r.swap("    fail_open(d, || {"), None);
+        assert_eq!(mutate("let f = || a || b;", "||", "&&"), Some("let f = || a && b;".to_string()), "the `or` after the closure");
+        assert_eq!(r.swap("    ok = f(x) || y[0] == 1;"), s("==", "!="), "after `)` the || is an or, the first swap rule still decides");
+        assert_eq!(mutate("ok = f(x) || y;", "||", "&&"), Some("ok = f(x) && y;".to_string()));
+        assert_eq!(mutate(" || x", "||", "&&"), None, "nothing before it: no left operand");
     }
 
     #[test]

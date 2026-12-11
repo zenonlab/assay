@@ -58,7 +58,8 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
 C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
     SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
     `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's
-    list (chain swaps refused on binding lines); a mutant that does not build (the step's build fails, or every red
+    list (chain swaps refused on binding lines; a symbol only where an operand ends before it, so `move || x` or
+    `f(|| x)` opens a closure and is never swapped); a mutant that does not build (the step's build fails, or every red
     test's first red line is a compiler `error`) gives way to the hunk's next line, never counted seen. Mutants play
     ONE AT A TIME (a red must say which one it saw), first-ranked files first, a file's hunks together. A mutant seen
     red goes to state `mutation-killed` (the base, then `file from to text`) at once and is never replayed against
