@@ -7,6 +7,7 @@
 //! State (per user, never per repository): `assay_os::user_state_dir()/agent/`, every file bounded.
 
 use assay_agent::report::Report;
+use assay_agent::week;
 use assay_agent::{Ledger, answer, harnesses, refusal, signature, test_paths};
 use assay_json::Value;
 use std::io::{Read, Seek, SeekFrom};
@@ -43,18 +44,8 @@ fn key(command: &str, cwd: &str) -> String {
 
 fn now_text() -> String {
     let s = assay_os::now();
-    let (d, r) = (s / 86_400, s % 86_400);
-    // Civil date from days (H. Hinnant), UTC.
-    let z = d as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", r / 3600, r % 3600 / 60)
+    let r = s % 86_400;
+    format!("{} {:02}:{:02} UTC", week::civil((s / 86_400) as i64), r / 3600, r % 3600 / 60)
 }
 
 fn with_lock<T>(dir: &Path, f: impl FnOnce() -> T) -> Option<T> {
@@ -215,9 +206,23 @@ fn report(v: &Value) -> Option<String> {
         offset += start as u64;
     }
     let end = lines.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+    let before = week::refusals(&report.failures);
     for l in lines[..end].split(|b| *b == b'\n') {
         report.line(&String::from_utf8_lossy(l));
     }
+    // The week's refusals, every session of this machine: what this turn added (`week.rs`).
+    let grew = week::deltas(&before, &week::refusals(&report.failures));
+    let wp = dir.join("week.tsv");
+    let this_week = week::week_of(assay_os::now());
+    let week_line = with_lock(&dir, || {
+        let ledger = std::fs::read_to_string(&wp).unwrap_or_default();
+        let ledger = if grew.is_empty() { ledger } else { week::add(&ledger, &this_week, &grew) };
+        if !grew.is_empty() {
+            let _ = std::fs::write(&wp, &ledger);
+        }
+        week::text(&ledger, &this_week)
+    })
+    .unwrap_or_default();
     offset += end as u64;
     std::fs::write(&saved, format!("{offset} {partial}\n{}", report.to_json())).ok()?;
     let say = if partial == "whole" { String::new() } else { format!(" ({partial})") };
@@ -228,7 +233,7 @@ fn report(v: &Value) -> Option<String> {
     if after != before {
         std::fs::write(&rp, format!("{}\n", after.unwrap_or_default())).ok()?;
     }
-    std::fs::write(dir.join(format!("{sid}.txt")), format!("Session {sid}{say}\n{}\n{line}\n", report.text(CAUSES))).ok()?;
+    std::fs::write(dir.join(format!("{sid}.txt")), format!("Session {sid}{say}\n{}\n{line}\nContext windows of this session (tokens: the harness's count):\n{}\n{week_line}\n", report.text(CAUSES), report.window.text())).ok()?;
     prune(&dir);
     None
 }

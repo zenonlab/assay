@@ -128,8 +128,13 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     a RATCHET (one file per user: the lowest share a session reached over at least 60 min of tool time, it only goes
     down; above it the report says LOST SHARE ABOVE ITS RATCHET; `the_lost_time_ratchet_only_goes_down`), then names ONCE, by job NAME (a rebuild under a new pid is the same job; a name gone at a stop is forgotten),
     the development work still held through the memory door (`admit jobs --below 2`; harness answer
-    `block-stop`, never when `stop_hook_active`); `start` gives the report
-    back as context. State per user (`assay-os::user_state_dir`), bounded: 300 greens, 50 pending, 30 reports.
+    `block-stop`, never when `stop_hook_active`); the report also gives each context WINDOW of the session (between
+    two compactions): its floor (first request's input), its peak, what hooks injected and how much of it a block
+    already injected in the same window repeated, the tool output, and the harness's own pre/post compaction counts
+    (`a_window_has_its_floor_peak_repeats_and_the_harness_count`, at most 6 closed windows kept), and the hook
+    REFUSALS of the week (Monday, UTC), every session added, against the week before (`week.tsv`, 8 weeks kept;
+    `the_ledger_adds_deltas_keeps_eight_weeks_and_compares_with_last_week`); `start` gives the report
+    back as context. State per user (`assay-os::user_state_dir`), bounded: 300 greens, 50 pending, 30 reports, 8 weeks.
     Tests: `crates/assay-agent` (`refuses_the_same_key...`, `every_harness_answer...`, `counts_a_replay...`, `a_shell_write_before_a_test...`),
     `crates/assay-json`.
 C27 A GREEN prepare step's output is dropped, except its `assay-note <text>` lines, said in the bench log after

@@ -11,6 +11,8 @@
 #![forbid(unsafe_code)]
 
 pub mod report;
+pub mod window;
+pub mod week;
 
 const VERDICTS: &str = include_str!("../verdicts.txt");
 const HARNESSES: &str = include_str!("../harnesses.txt");

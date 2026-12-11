@@ -5,6 +5,7 @@
 //! Transcript form read: Claude Code JSONL (`message.content[]` with `tool_use` / `tool_result`, `timestamp`).
 //! Another harness's transcript gives an empty report (declared, never a wrong one).
 
+use crate::window::Window;
 use crate::{is_test, may_write_first, signature};
 use assay_json::{Value, parse};
 use std::collections::BTreeMap;
@@ -93,6 +94,8 @@ pub struct Report {
     waiting: BTreeMap<String, (u64, String)>,
     unpaid: Vec<(String, u64)>,
     tests_since_edit: Vec<String>,
+    /// Where each context window went (`window.rs`).
+    pub window: Window,
 }
 
 /// Milliseconds since the epoch of an RFC 3339 UTC time (`2026-12-07T10:00:05.123Z`), or `None`.
@@ -124,10 +127,18 @@ fn text_of(v: &Value) -> String {
 impl Report {
     /// One transcript line. A line that is not a transcript event is ignored.
     pub fn line(&mut self, l: &str) {
-        if !l.contains("tool_") && !l.contains("<task-id>") {
+        let window = l.contains("\"usage\"") || l.contains("compact_boundary") || l.contains("hook_additional_context");
+        if !window && !l.contains("tool_") && !l.contains("<task-id>") {
             return;
         }
         let Ok(v) = parse(l) else { return };
+        // ONE parse per line: the window measure reads the same record (`window.rs`).
+        self.window.event(&v);
+        if let Some(Value::List(content)) = v.get("message").and_then(|m| m.get("content")) {
+            for b in content.iter().filter(|b| b.str_at("type") == Some("tool_result")) {
+                self.window.tool_output(b.get("content").map(text_of).unwrap_or_default().chars().count());
+            }
+        }
         let Some(at) = v.str_at("timestamp").and_then(epoch_ms) else { return };
         if let Some(i) = l.find("<task-id>") {
             let id: String = l[i + 9..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
@@ -273,6 +284,7 @@ impl Report {
             ("waiting".into(), Value::Object(self.waiting.iter().map(|(k, (a, kind))| (k.clone(), Value::List(vec![num(*a), Value::Text(kind.clone())]))).collect())),
             ("unpaid".into(), Value::List(self.unpaid.iter().map(|(c, a)| Value::List(vec![Value::Text(c.clone()), num(*a)])).collect())),
             ("tests_since_edit".into(), Value::List(self.tests_since_edit.iter().map(|s| Value::Text(s.clone())).collect())),
+            ("window".into(), self.window.to_value()),
         ])
         .to_json()
     }
@@ -308,6 +320,7 @@ impl Report {
         }
         r.unpaid = list(v.get("unpaid")).iter().map(|p| { let l = list(Some(p)); (l.first().and_then(Value::text).unwrap_or("").to_string(), n(l.get(1))) }).collect();
         r.tests_since_edit = list(v.get("tests_since_edit")).iter().filter_map(|s| s.text().map(String::from)).collect();
+        r.window = Window::from_value(v.get("window"));
         r
     }
 }
@@ -360,6 +373,9 @@ mod tests {
         assert_eq!(r.failures["missing"].ms, 120_000);
         assert_eq!(r.waits["test"].ms, 300_000);
         assert!(r.text(8).contains("wait on background test x1: 5.0 min"), "{}", r.text(8));
+        // The window counts what tool RESULTS gave back, never a tool call's input.
+        let out: usize = ["ok", "ok", "ls: No such file or directory", "moved to the background (ID: bz1)"].iter().map(|s| s.chars().count()).sum();
+        assert_eq!(r.window.tool_chars, out as u64);
         assert_eq!(Report::from_json(&r.to_json()), r);
     }
 
