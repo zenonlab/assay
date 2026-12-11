@@ -126,8 +126,8 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     the same test signature with no edit and no piece that may write in between: the SAME rule as `pre`; a background
     wait = only the idle tail between the agent's last tool call and the notification), with its lost share against
     a RATCHET (one file per user: the lowest share a session reached over at least 60 min of tool time, it only goes
-    down; above it the report says LOST SHARE ABOVE ITS RATCHET; `the_lost_time_ratchet_only_goes_down`), then names ONCE per
-    job the development work still held through the memory door (`admit jobs --below 2`; harness answer
+    down; above it the report says LOST SHARE ABOVE ITS RATCHET; `the_lost_time_ratchet_only_goes_down`), then names ONCE, by job NAME (a rebuild under a new pid is the same job; a name gone at a stop is forgotten),
+    the development work still held through the memory door (`admit jobs --below 2`; harness answer
     `block-stop`, never when `stop_hook_active`); `start` gives the report
     back as context. State per user (`assay-os::user_state_dir`), bounded: 300 greens, 50 pending, 30 reports.
     Tests: `crates/assay-agent` (`refuses_the_same_key...`, `every_harness_answer...`, `counts_a_replay...`, `a_shell_write_before_a_test...`),

@@ -43,31 +43,37 @@ pub fn ratchet(previous: Option<u64>, permille: u64, tool_ms: u64) -> (Option<u6
 }
 
 /// Heavy development work still held when the agent stops its turn: `admit jobs --below 2` lines
-/// (`<pid>\t<priority>\t<yields>\t<age s>\t<name>`) minus the pids already said. Returns the pids to remember
-/// and the message, `None` when there is nothing new to say (each job is said ONCE: a bench VM kept on with
-/// reason is not nagged every turn).
-pub fn forgotten(jobs: &str, said: &[u32]) -> (Vec<u32>, Option<String>) {
-    let mut pids = vec![];
+/// (`<pid>\t<priority>\t<yields>\t<age s>\t<name>`). A job is known by its NAME, never its pid: a mutation
+/// campaign rebuilds the same project under a new pid per mutant, and a pid key announced it at EVERY turn end
+/// (8 turns in a row, measured 2026-12-11), noise an agent learns to ignore. Returns the names to remember (every
+/// name running now: a name absent at a stop is forgotten, so a later build of it is said again) and the
+/// message, `None` when nothing new runs (a bench VM kept on with its reason is not nagged every turn).
+pub fn forgotten(jobs: &str, said: &[String]) -> (Vec<String>, Option<String>) {
+    let mut running: Vec<String> = vec![];
     let mut lines = vec![];
     for l in jobs.lines() {
         let f: Vec<&str> = l.splitn(5, '\t').collect();
         let (Some(pid), Some(name)) = (f.first().and_then(|p| p.parse::<u32>().ok()), f.get(4)) else { continue };
-        if said.contains(&pid) {
+        let name = name.trim().to_string();
+        if running.contains(&name) {
+            continue;
+        }
+        running.push(name.clone());
+        if said.contains(&name) {
             continue;
         }
         let age = f.get(3).and_then(|a| a.parse::<u64>().ok()).map_or(String::new(), |a| format!(", running for {} min", a / 60));
-        pids.push(pid);
         lines.push(format!("- {name} (pid {pid}, priority {}{age})", f.get(1).unwrap_or(&"?")));
     }
-    if pids.is_empty() {
-        return (pids, None);
+    if lines.is_empty() {
+        return (running, None);
     }
     let msg = format!(
         "HEAVY WORK STILL RUNNING at the end of your turn (development work holding memory through the door):\n{}\n\
-         If its proof is done, stop it now; if it must stay on, say why in one line. Said once per job.",
+         If its proof is done, stop it now; if it must stay on, say why in one line. Said once while it keeps running.",
         lines.join("\n")
     );
-    (pids, Some(msg))
+    (running, Some(msg))
 }
 
 /// The harnesses declared in `harnesses.txt`.
@@ -580,13 +586,26 @@ rc=4"));
 
     #[test]
     fn a_forgotten_heavy_job_is_said_once() {
+        let v = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<String>>();
         let jobs = "19076\t0\tn\t1500\tbench VM\n200\t1\ty\t-\tbuild x\nbad line\n";
-        let (pids, msg) = forgotten(jobs, &[]);
-        assert_eq!(pids, [19076, 200]);
+        let (names, msg) = forgotten(jobs, &[]);
+        assert_eq!(names, v(&["bench VM", "build x"]));
         let msg = msg.unwrap();
         assert!(msg.contains("bench VM (pid 19076, priority 0, running for 25 min)") && msg.contains("build x (pid 200, priority 1)"), "{msg}");
-        assert_eq!(forgotten(jobs, &[19076, 200]), (vec![], None));
+        assert_eq!(forgotten(jobs, &names), (names.clone(), None));
         assert_eq!(forgotten("", &[]), (vec![], None));
+    }
+
+    #[test]
+    fn a_heavy_job_is_known_by_its_name_not_its_pid() {
+        let v = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let names = v(&["bench VM", "build x"]);
+        // A campaign rebuilding the same project under a new pid is the SAME job: said once (measured 2026-12-11).
+        assert_eq!(forgotten("201\t1\ty\t-\tbuild x\n", &names), (v(&["build x"]), None));
+        // Gone at a stop, it is forgotten: a later build of it is said again.
+        let (gone, _) = forgotten("19076\t0\tn\t1500\tbench VM\n", &names);
+        assert_eq!(gone, v(&["bench VM"]));
+        assert!(forgotten("300\t1\ty\t-\tbuild x\n", &gone).1.is_some());
     }
 
     #[test]

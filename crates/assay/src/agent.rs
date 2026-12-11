@@ -171,19 +171,18 @@ fn stop(v: &Value, harness: &str) -> Option<String> {
 }
 
 /// `admit jobs --below 2` (the door's own list: development work, never what the human waits for). admit
-/// absent or silent = nothing said. Each job is said once per session (`<sid>.said`).
+/// absent or silent = nothing said. Each job (by name) is said once while it keeps running (`<sid>.said`).
 fn forgotten_work(v: &Value, harness: &str) -> Option<String> {
     let sid = safe(v.str_at("session_id")?);
     let out = std::process::Command::new("admit").args(["jobs", "--below", "2"]).output().ok().filter(|o| o.status.success())?;
     let dir = state()?.join("reports");
     std::fs::create_dir_all(&dir).ok()?;
     let said_path = dir.join(format!("{sid}.said"));
-    let said: Vec<u32> = std::fs::read_to_string(&said_path).unwrap_or_default().split_whitespace().filter_map(|p| p.parse().ok()).collect();
-    let (pids, msg) = assay_agent::forgotten(&String::from_utf8_lossy(&out.stdout), &said);
-    let msg = msg?;
-    let all: Vec<String> = said.iter().chain(pids.iter()).rev().take(100).map(u32::to_string).collect();
-    std::fs::write(&said_path, all.join(" ")).ok()?;
-    answer(harness, "block-stop", &msg)
+    // One name per line (a name holds spaces); only what runs NOW is kept, so the file stays bounded by the door.
+    let said: Vec<String> = std::fs::read_to_string(&said_path).unwrap_or_default().lines().map(String::from).collect();
+    let (running, msg) = assay_agent::forgotten(&String::from_utf8_lossy(&out.stdout), &said);
+    std::fs::write(&said_path, running.join("\n")).ok()?;
+    answer(harness, "block-stop", &msg?)
 }
 
 /// Reads the transcript from where the last Stop left it, at most `REPORT_CHUNK` bytes, whole lines only.
