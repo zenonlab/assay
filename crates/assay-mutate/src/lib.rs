@@ -48,6 +48,154 @@ pub struct Mutation {
 pub struct Plan {
     pub hunks: Vec<Vec<Mutation>>,
     pub bare: Vec<String>,
+    /// Hunks compiled only for ANOTHER system (`#[cfg(unix)]` code on Windows): no test here can see them, so
+    /// they are named, written in the proof, and judged by a bench on their own system (2026-12-11).
+    pub elsewhere: Vec<String>,
+}
+
+/// The system a build targets, as `#[cfg(...)]` reads it: `family` (`unix`, `windows`), `os` (`linux`, `macos`…).
+pub struct Target<'a> {
+    pub family: &'a str,
+    pub os: &'a str,
+}
+
+/// The system this binary runs on: the one whose tests the bench plays.
+pub const HERE: Target<'static> = Target { family: std::env::consts::FAMILY, os: std::env::consts::OS };
+
+/// What a `cfg` predicate says about `t`: `Some` when it names only the system (`unix`, `windows`,
+/// `target_os = "…"`, `target_family = "…"`, through `not`, `all`, `any`), `None` when it depends on anything
+/// else (`test`, a feature): such code may be built here, so it is never set aside.
+pub fn cfg_holds(p: &str, t: &Target) -> Option<bool> {
+    let p = p.trim();
+    let call = |name: &str| p.strip_prefix(name).map(str::trim_start).and_then(|r| r.strip_prefix('(')).and_then(|r| r.strip_suffix(')'));
+    if let Some(inner) = call("not") {
+        return cfg_holds(inner, t).map(|v| !v);
+    }
+    for (name, all) in [("all", true), ("any", false)] {
+        if let Some(inner) = call(name) {
+            let v: Vec<Option<bool>> = top_level_args(inner).iter().map(|a| cfg_holds(a, t)).collect();
+            let decisive = Some(!all);
+            return if v.contains(&decisive) { decisive } else if v.iter().all(|x| x.is_some()) { Some(all) } else { None };
+        }
+    }
+    match p {
+        "unix" => return Some(t.family == "unix"),
+        "windows" => return Some(t.family == "windows"),
+        _ => {}
+    }
+    let (k, v) = p.split_once('=')?;
+    let v = v.trim().trim_matches('"');
+    match k.trim() {
+        "target_os" => Some(v == t.os),
+        "target_family" => Some(v == t.family),
+        _ => None,
+    }
+}
+
+/// The comma-separated arguments of a predicate list, commas inside parentheses kept.
+fn top_level_args(s: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut start) = (vec![], 0i32, 0);
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out.into_iter().filter(|a| !a.trim().is_empty()).collect()
+}
+
+/// The predicate of a `#[cfg(…)]` attribute line and the code written after it on the same line.
+fn cfg_attribute(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_start().strip_prefix("#[cfg(")?;
+    let mut depth = 1i32;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&rest[..i], rest[i + 1..].trim_start().strip_prefix(']')?));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The braces of a line of code, outside strings, characters and `//` comments: `+1` / `-1` each.
+fn braces(line: &str) -> Vec<i32> {
+    let b = line.as_bytes();
+    let (mut out, mut i, mut in_str) = (vec![], 0, false);
+    while i < b.len() {
+        match b[i] {
+            b'\\' if in_str => i += 1,
+            b'"' => in_str = !in_str,
+            b'/' if !in_str && b.get(i + 1) == Some(&b'/') => break,
+            b'\'' if !in_str && b.get(i + 2) == Some(&b'\'') => i += 2,
+            b'{' if !in_str => out.push(1),
+            b'}' if !in_str => out.push(-1),
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Is line `line` (1-based) of `text` compiled only for another system than `t`? It is when an enclosing item or
+/// block, or the statement itself, carries a `#[cfg(…)]` that is false for `t` (`#[cfg(unix)]` then `fn x() {`,
+/// `#[cfg(unix)] { … }`, `#[cfg(windows)] use x;`). Brace counting, never a parser: braces in strings, characters
+/// and comments are skipped; an attribute whose predicate depends on anything else sets nothing aside.
+pub fn elsewhere(text: &str, line: usize, t: &Target) -> bool {
+    let (mut depth, mut gated, mut pending) = (0i32, Vec::<i32>::new(), false);
+    for (i, raw) in text.lines().enumerate() {
+        let mut code = raw;
+        if let Some((pred, after)) = cfg_attribute(raw) {
+            pending |= cfg_holds(pred, t) == Some(false);
+            code = after;
+        }
+        let inside = pending || !gated.is_empty();
+        let item = code.trim();
+        let attribute_only = item.is_empty() || item.starts_with("#[");
+        for d in braces(code) {
+            if d > 0 {
+                depth += 1;
+                if pending {
+                    gated.push(depth);
+                    pending = false;
+                }
+            } else {
+                if gated.last() == Some(&depth) {
+                    gated.pop();
+                }
+                depth -= 1;
+            }
+        }
+        if !attribute_only && item.ends_with(';') && !item.contains('{') {
+            pending = false;
+        }
+        if i + 1 == line {
+            return inside;
+        }
+    }
+    false
+}
+
+/// Files a parent module compiles only for another system (`#[cfg(unix)]` then `mod unix;`): `parent` = the
+/// declaring file's path. Every line of such a file is elsewhere.
+pub fn elsewhere_files(parent: &str, text: &str, t: &Target) -> Vec<String> {
+    let dir = module_dir(parent);
+    text.lines()
+        .enumerate()
+        .filter_map(|(i, l)| out_of_line_module(l).filter(|_| elsewhere(text, i + 1, t)))
+        .flat_map(|n| [format!("{dir}{n}.rs"), format!("{dir}{n}/mod.rs")])
+        .collect()
 }
 
 /// Added lines `(file, line, text)` grouped into hunks: a run of consecutive lines of ONE file.
@@ -138,16 +286,17 @@ impl Rules {
 
     /// Picks the mutation: the first candidate of the first hunk of `plan`. None = nothing to break.
     pub fn choose(&self, added: &[(String, usize, String)], in_tests: &dyn Fn(&str, usize) -> bool, rank: &dyn Fn(&str) -> u8, matches: &dyn Fn(&str, &str) -> bool) -> Option<Mutation> {
-        self.plan(added, in_tests, rank, matches).hunks.into_iter().next().and_then(|h| h.into_iter().next())
+        self.plan(added, in_tests, &|_, _| false, rank, matches).hunks.into_iter().next().and_then(|h| h.into_iter().next())
     }
 
     /// The mutants of a change: every hunk of ADDED lines outside test files and test modules
     /// (`in_tests(file, line)`), lowest `rank` first (0 = cheapest to rebuild), then in diff order, so the
     /// mutants of one file follow each other and its build stays warm. A hunk of only blank, skipped (comment)
-    /// or test lines is no code: neither a mutant nor `bare`.
-    pub fn plan(&self, added: &[(String, usize, String)], in_tests: &dyn Fn(&str, usize) -> bool, rank: &dyn Fn(&str) -> u8, matches: &dyn Fn(&str, &str) -> bool) -> Plan {
+    /// or test lines is no code: neither a mutant nor `bare`. Lines built only for another system
+    /// (`elsewhere(file, line)`) are never mutated here; a hunk of only such lines is named `elsewhere`.
+    pub fn plan(&self, added: &[(String, usize, String)], in_tests: &dyn Fn(&str, usize) -> bool, elsewhere: &dyn Fn(&str, usize) -> bool, rank: &dyn Fn(&str) -> u8, matches: &dyn Fn(&str, &str) -> bool) -> Plan {
         let mut ranked: Vec<(u8, Vec<Mutation>)> = vec![];
-        let mut bare = vec![];
+        let (mut bare, mut other) = (vec![], vec![]);
         for h in hunks(added) {
             let file = &h[0].0;
             if self.test_files.iter().any(|p| matches(p, file)) {
@@ -156,6 +305,12 @@ impl Rules {
             // Cheap tests first: blank and skipped lines; `in_tests` reads the file (git) last.
             let code: Vec<&(String, usize, String)> = h.iter().filter(|(_, _, t)| !self.no_code(t)).filter(|(f, l, _)| !in_tests(f, *l)).collect();
             let Some(first) = code.first() else { continue };
+            let code: Vec<&(String, usize, String)> = code.iter().copied().filter(|(f, l, _)| !elsewhere(f, *l)).collect();
+            if code.is_empty() {
+                other.push(format!("{}:{}", first.0, first.1));
+                continue;
+            }
+            let first = code[0];
             let c: Vec<Mutation> = code.iter().filter_map(|(f, l, t)| self.swap(t).map(|(from, to)| Mutation { file: f.clone(), line: *l, from, to, text: t.clone() })).collect();
             if c.is_empty() {
                 bare.push(format!("{}:{}", first.0, first.1));
@@ -164,7 +319,7 @@ impl Rules {
             }
         }
         ranked.sort_by_key(|(r, _)| *r);
-        Plan { hunks: ranked.into_iter().map(|(_, c)| c).collect(), bare }
+        Plan { hunks: ranked.into_iter().map(|(_, c)| c).collect(), bare, elsewhere: other }
     }
 
     /// A line that is no code to mutate: blank, or skipped by the project's rules (a comment, an attribute).
@@ -180,8 +335,10 @@ impl Rules {
     pub fn after_test_marker(&self, text: &str, line: usize) -> bool {
         let Some(m) = self.test_marker.as_deref() else { return false };
         let lines: Vec<&str> = text.lines().take(line.saturating_sub(1)).collect();
+        // WARNING: the marker counts only where it OPENS the line, as an attribute does. A comment naming it
+        // (`/// e.g. #[cfg(test)]`) once hid the whole rest of its file, the mutation engine itself (2026-12-11).
         lines.iter().enumerate().any(|(i, l)| {
-            l.contains(m) && match lines[i + 1..].iter().find(|n| !n.trim().is_empty()) {
+            l.trim_start().starts_with(m) && match lines[i + 1..].iter().find(|n| !n.trim().is_empty()) {
                 Some(n) => out_of_line_module(n).is_none(),
                 None => !l.trim_end().ends_with(';'),
             } && out_of_line_module(l.split(m).nth(1).unwrap_or("")).is_none()
@@ -196,7 +353,7 @@ impl Rules {
         let lines: Vec<&str> = text.lines().collect();
         let mut names = vec![];
         for (i, l) in lines.iter().enumerate() {
-            let Some(after) = l.split(m).nth(1) else { continue };
+            let Some(after) = l.trim_start().strip_prefix(m) else { continue };
             let decl = if after.trim().is_empty() { lines[i + 1..].iter().find(|n| !n.trim().is_empty()).copied() } else { Some(after) };
             if let Some(name) = decl.and_then(out_of_line_module) {
                 names.push(name);
@@ -287,7 +444,7 @@ pub const PROOF: assay_state::Name = assay_state::name::MUTATION_PROOF;
 /// when no hunk could be broken), then one `bare <file:line>` per hunk no swap could break. A run with a blind
 /// hunk writes NOTHING: the previous proof stays for its own tree. WARNING: the verdict stays on line 2 (`red …`
 /// or `none`): a commit gate reads those two lines only (`proof_tree`, and its copy in that gate).
-pub fn proof_text(tree: &str, red: &[String], bare: &[String]) -> String {
+pub fn proof_text(tree: &str, red: &[String], bare: &[String], elsewhere: &[String]) -> String {
     let mut t = format!("{tree}\n");
     if red.is_empty() {
         t.push_str("none\n");
@@ -297,6 +454,9 @@ pub fn proof_text(tree: &str, red: &[String], bare: &[String]) -> String {
     }
     for b in bare {
         t.push_str(&format!("bare {b}\n"));
+    }
+    for e in elsewhere {
+        t.push_str(&format!("elsewhere {e}\n"));
     }
     t
 }
@@ -312,11 +472,58 @@ pub fn proof_tree(text: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
+    const WIN: Target = Target { family: "windows", os: "windows" };
+    const LINUX: Target = Target { family: "unix", os: "linux" };
+
+    #[test]
+    fn a_cfg_names_the_system_or_says_nothing() {
+        assert_eq!(cfg_holds("unix", &WIN), Some(false));
+        assert_eq!(cfg_holds("unix", &LINUX), Some(true));
+        assert_eq!(cfg_holds("windows", &WIN), Some(true));
+        assert_eq!(cfg_holds("not(windows)", &WIN), Some(false));
+        assert_eq!(cfg_holds("target_os = \"macos\"", &LINUX), Some(false));
+        assert_eq!(cfg_holds("target_family = \"unix\"", &LINUX), Some(true));
+        assert_eq!(cfg_holds("all(unix, feature = \"x\")", &WIN), Some(false), "one false member decides all()");
+        assert_eq!(cfg_holds("all(unix, feature = \"x\")", &LINUX), None, "a feature may be off");
+        assert_eq!(cfg_holds("any(windows, target_os = \"linux\")", &LINUX), Some(true));
+        assert_eq!(cfg_holds("any(windows, test)", &LINUX), None);
+        assert_eq!(cfg_holds("all(unix, not(target_os = \"macos\"))", &LINUX), Some(true));
+        assert_eq!(cfg_holds("test", &WIN), None);
+    }
+
+    /// Sabotage (seen red 2026-12-11): every line counted as built here, so `#[cfg(unix)]` code on Windows was
+    /// mutated, played green by tests that never contain it, and reported BLIND (forge, three hunks).
+    #[test]
+    fn code_built_for_another_system_is_set_aside_by_its_braces() {
+        let t = "fn a() {\n    let x = 1;\n}\n#[cfg(unix)]\nfn b() {\n    let s = \"}\";\n    if c == '{' { x(); }\n}\nfn c() {\n    #[cfg(unix)]\n    {\n        y();\n    }\n    #[cfg(windows)]\n    z();\n    w();\n}\n#[cfg(unix)]\nfn d(\n    a: u8,\n) -> u8 {\n    a\n}\nfn e() {}\n";
+        let on = |l| elsewhere(t, l, &WIN);
+        assert!(!on(2), "plain code");
+        assert!(on(5) && on(6) && on(7) && on(8), "a unix fn, braces in a string and a char skipped");
+        assert!(!on(9) && on(12) && !on(16), "a unix block inside a fn, then plain code again");
+        assert!(!on(15), "a windows statement is built on Windows");
+        assert!(elsewhere(t, 15, &LINUX) && !elsewhere(t, 12, &LINUX));
+        assert!(on(19) && on(20) && on(22), "a signature over several lines");
+        assert!(!on(24), "after the gated fn");
+        let parent = "#[cfg(unix)]\nmod unix;\n#[cfg(windows)]\nmod win;\nmod both;\n#[cfg(test)]\nmod t;\n";
+        assert_eq!(elsewhere_files("crates/x/src/lib.rs", parent, &WIN), ["crates/x/src/unix.rs", "crates/x/src/unix/mod.rs"]);
+    }
+
+    #[test]
+    fn a_hunk_built_only_elsewhere_is_named_never_mutated() {
+        let added: Vec<(String, usize, String)> = [("src/a.rs", 4, "    if a == b {"), ("src/a.rs", 5, "    x == y"), ("src/b.rs", 9, "    p == q")].iter().map(|(f, l, t)| (f.to_string(), *l, t.to_string())).collect();
+        let m = |p: &str, f: &str| p.split('*').filter(|x| !x.is_empty()).all(|x| f.contains(x));
+        let away = |f: &str, l: usize| f.ends_with("b.rs") || l == 4;
+        let p = rust().plan(&added, &|_, _| false, &away, &|_| 0, &m);
+        assert_eq!(p.elsewhere, ["src/b.rs:9"]);
+        assert_eq!(p.hunks.len(), 1);
+        assert_eq!(p.hunks[0].iter().map(|m| m.line).collect::<Vec<_>>(), [5], "the line built elsewhere is never a candidate");
+    }
+
     #[test]
     fn a_proof_names_its_tree_and_only_a_verdict_makes_one() {
-        assert_eq!(proof_tree(&proof_text("abc", &["a.rs:3 == => !=".into()], &[])), Some("abc"));
-        assert_eq!(proof_tree(&proof_text("abc", &[], &["a.rs:9".into()])), Some("abc"));
-        assert_eq!(proof_text("abc", &["a.rs:3 x".into(), "b.rs:1 y".into()], &["c.rs:2".into()]), "abc\nred a.rs:3 x\nred b.rs:1 y\nbare c.rs:2\n");
+        assert_eq!(proof_tree(&proof_text("abc", &["a.rs:3 == => !=".into()], &[], &[])), Some("abc"));
+        assert_eq!(proof_tree(&proof_text("abc", &[], &["a.rs:9".into()], &[])), Some("abc"));
+        assert_eq!(proof_text("abc", &["a.rs:3 x".into(), "b.rs:1 y".into()], &["c.rs:2".into()], &["u.rs:4".into()]), "abc\nred a.rs:3 x\nred b.rs:1 y\nbare c.rs:2\nelsewhere u.rs:4\n");
         assert_eq!(proof_tree("abc\nblind x\n"), None);
         assert_eq!(proof_tree("abc\n"), None);
         assert_eq!(proof_tree("\nred x\n"), None);
@@ -375,6 +582,9 @@ mod tests {
         assert_eq!((got.file.as_str(), got.line, got.from.as_str()), ("crates/piece/src/b.rs", 9, "true"));
         assert_eq!(r.choose(&added[2..3], &in_tests, &rank, &m), None);
         assert!(r.after_test_marker("fn a() {}\n#[cfg(test)]\nmod t {\n", 4));
+        // Sabotage (seen red 2026-12-11): `contains`, and a doc comment hid every line after it.
+        assert!(!r.after_test_marker("/// a line after `#[cfg(test)]` is a test\nfn a() {\n    x == y\n", 3));
+        assert!(r.test_only_files("src/lib.rs", "// see `#[cfg(test)]` then\nmod proof;\n").is_empty());
         assert!(!r.after_test_marker("fn a() {}\n#[cfg(test)]\n", 1));
     }
 
@@ -394,7 +604,7 @@ mod tests {
         ];
         let none = |_: &str, _: usize| false;
         let m = |p: &str, f: &str| p.split('*').filter(|x| !x.is_empty()).all(|x| f.contains(x));
-        let p = rust().plan(&added, &none, &|f| if f.ends_with("b.rs") { 0 } else { 1 }, &m);
+        let p = rust().plan(&added, &none, &|_, _| false, &|f| if f.ends_with("b.rs") { 0 } else { 1 }, &m);
         let at: Vec<Vec<(&str, usize)>> = p.hunks.iter().map(|h| h.iter().map(|x| (x.file.as_str(), x.line)).collect()).collect();
         assert_eq!(at, vec![vec![("src/b.rs", 31)], vec![("src/a.rs", 4), ("src/a.rs", 5)]], "one entry per hunk, cheapest first, its candidates in order");
         assert_eq!(p.bare, ["src/a.rs:20"], "a hunk no swap can break is said, a comment hunk is not");

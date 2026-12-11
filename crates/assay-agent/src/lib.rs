@@ -299,6 +299,12 @@ fn replays_said() -> String {
     REPLAYS.iter().map(|(k, w)| format!("#replay:{k} ({w})")).collect::<Vec<_>>().join("; ")
 }
 
+/// C24: a test run is recorded green only when it did not fail, its output was shown whole (`output_cut`), and
+/// that output says no red (`green_output`). One rule, read by the agent's `post`.
+pub fn records_green(failed: bool, command: &str, output: &str) -> bool {
+    !failed && !output_cut(command) && green_output(output)
+}
+
 /// Does the output say green? Any red word is NOT green, except when a zero counts it (`0 failed`,
 /// `failed: 0`); `code N` with N not zero is red; work sent to the background has no verdict yet.
 pub fn green_output(text: &str) -> bool {
@@ -475,6 +481,11 @@ mod tests {
         assert!(!output_cut("forge test -q > log 2>&1"), "a file holds it all");
         assert!(!output_cut("cat a | head -3 ; forge test -q"), "a cut BEFORE the test cuts nothing of it");
         assert!(!output_cut("git log | head"), "no test");
+        // Sabotage (seen blind by assay, 2026-12-11): `||` swapped to `&&` in `post`, a cut green recorded.
+        assert!(records_green(false, "forge test -q", "test result: ok. 3 passed"));
+        assert!(!records_green(false, "forge test -q | tail -3", "test result: ok. 3 passed"));
+        assert!(!records_green(true, "forge test -q", "test result: ok. 3 passed"));
+        assert!(!records_green(false, "forge test -q", "test result: FAILED. 1 failed"));
     }
 
     #[test]

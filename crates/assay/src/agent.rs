@@ -149,7 +149,7 @@ fn post(v: &Value, failed: bool) -> Option<String> {
         let (k, _) = pending_take(&dir, &id)?;
         let out = v.get("tool_response").map(Value::all_text).unwrap_or_default();
         // A verdict seen in part (`| head`) is never green: its red may be in the part cut away.
-        if failed || assay_agent::output_cut(&command) || !green_output(&out) {
+        if !assay_agent::records_green(failed, &command, &out) {
             return None;
         }
         let p = dir.join("green.tsv");

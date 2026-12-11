@@ -2,6 +2,46 @@
 
 use assay_state::{Outcome, Verdict};
 
+/// The bench's exit codes (C1): one list, read by `main.rs` and by every decision below.
+pub const GREEN: i32 = 0;
+pub const RED: i32 = 1;
+pub const REFUSED: i32 = 2;
+pub const UNKNOWN: i32 = 3;
+pub const QUOTA: i32 = 4;
+
+/// What the steps made of ONE mutant (C14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// A test saw it.
+    Killed,
+    /// Every step ran and none saw it: the hunk is not tested.
+    Survived,
+    /// The mutated code does not build: the hunk's next candidate line is tried.
+    Unbuilt,
+}
+
+/// C14: the fate of a mutant from its queue step's code and outcomes. A red made only by the compiler is no test
+/// seeing it (`unbuilt`); any other red is a kill; anything else, the mutant lived.
+pub fn mutant_fate(code: i32, outcomes: &[Outcome]) -> Fate {
+    match code == RED {
+        true if unbuilt(outcomes) => Fate::Unbuilt,
+        true => Fate::Killed,
+        false => Fate::Survived,
+    }
+}
+
+/// C14, after one mutant: (record it in the killed ledger, stop trying this hunk's lines). Only an unbuilt
+/// mutant moves on to the hunk's next line; only a killed one is never replayed.
+pub fn after_mutant(fate: Fate) -> (bool, bool) {
+    (fate == Fate::Killed, fate != Fate::Unbuilt)
+}
+
+/// After a step ends with code `c`: (recall the findings and give the order, say the hardware was unreachable).
+/// A mutant's red is said once by the mutation run, never as a bench red; an unknown is always said.
+pub fn step_end(c: i32, mutating: bool) -> (bool, bool) {
+    ((c == RED || c == UNKNOWN) && !mutating || c == UNKNOWN, c == UNKNOWN)
+}
+
 /// Runner protocol: `assay: <test> green|red|unknown <millis>` per test played, and
 /// `assay-red: <test> <message>` for the first red line of a test (C16).
 pub fn outcomes(output: &str) -> Vec<Outcome> {
@@ -187,8 +227,13 @@ pub fn detached_line(prefix: &[String], me: &str, args: &[String]) -> String {
 /// step only, a deployment waited behind background tests (22 s for a 15 s budget).
 pub fn takeover_at(kinds: &[&crate::settings::Kind], idle: bool) -> Option<usize> {
     use crate::settings::Kind;
-    let q = kinds.iter().position(|k| **k == Kind::Queue)?;
+    let q = queue_at(kinds)?;
     Some(if idle { q } else { kinds[..q].iter().position(|k| **k == Kind::Prepare).unwrap_or(q) })
+}
+
+/// Where the queue step stands among the chosen steps, if one was chosen.
+pub fn queue_at(kinds: &[&crate::settings::Kind]) -> Option<usize> {
+    kinds.iter().position(|k| **k == crate::settings::Kind::Queue)
 }
 
 /// C14: the tree an automatic mutation diffs against = the tree of the last mutation SEEN RED (`mutation-proof`,
@@ -217,6 +262,25 @@ mod tests {
         assert_eq!(each_report("core", false, 7, "error[E0425]: x\n"), ["assay: core red 7", "assay-red: core error[E0425]: x"]);
         let r = outcomes(&each_report("core", false, 7, "error: y").join("\n"));
         assert!(unbuilt(&r), "the protocol `assay each` writes is the one the bench reads");
+    }
+
+    /// Sabotage (seen blind by assay, 2026-12-11): each `==` of these decisions swapped while they lived in main.rs.
+    #[test]
+    fn a_mutant_is_killed_lived_or_unbuilt_and_the_run_acts_on_it() {
+        use crate::settings::Kind::{Batch, Prepare, Queue};
+        let o = |out: &str| outcomes(out);
+        assert_eq!(mutant_fate(RED, &o("assay: a red 9\nassay-red: a error[E0308]: x\n")), Fate::Unbuilt);
+        assert_eq!(mutant_fate(RED, &o("assay: a red 9\nassay-red: a thread panicked\n")), Fate::Killed);
+        assert_eq!(mutant_fate(GREEN, &o("assay: a green 9\n")), Fate::Survived);
+        assert_eq!(after_mutant(Fate::Killed), (true, true));
+        assert_eq!(after_mutant(Fate::Survived), (false, true));
+        assert_eq!(after_mutant(Fate::Unbuilt), (false, false));
+        assert_eq!(step_end(RED, false), (true, false));
+        assert_eq!(step_end(RED, true), (false, false), "a mutant's red is said by the mutation run");
+        assert_eq!(step_end(UNKNOWN, true), (true, true));
+        assert_eq!(step_end(GREEN, false), (false, false));
+        assert_eq!(queue_at(&[&Batch, &Prepare, &Queue]), Some(2));
+        assert_eq!(queue_at(&[&Batch, &Prepare]), None);
     }
 
     /// Sabotage: a mutant that breaks the build counted as seen red proves a hunk no test reads.

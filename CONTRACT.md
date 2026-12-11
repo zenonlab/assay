@@ -63,14 +63,18 @@ C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one f
     ONE AT A TIME (a red must say which one it saw), first-ranked files first, a file's hunks together. A mutant seen
     red goes to state `mutation-killed` (the base, then `file from to text`) at once and is never replayed against
     that base; a ledger of another base is ignored. Every blind hunk is named in the same run. A hunk with no
-    swappable line is `bare`: said, recorded, never judged. Tests = test files
-    (`mutate-test-files`), lines after a test marker that opens a BLOCK, and files a parent module declares
+    swappable line is `bare`: said, recorded, never judged. Code built only for ANOTHER system (a `#[cfg(...)]`
+    naming the system false here, on its item, block or statement, or a `mod x;` so declared, and every file
+    below it) is never mutated here: no test of this system contains it; a hunk of only such lines is
+    `elsewhere`, said and recorded, judged by a bench on that system (test
+    `code_built_for_another_system_is_set_aside_by_its_braces`). Tests = test files
+    (`mutate-test-files`), lines after a test marker that opens a BLOCK (the marker counts only where it starts the line: one quoted in a comment marks nothing), and files a parent module declares
     under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it); original kept, put
     back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
     full suite on mutated code. Nothing added since then: the most recent change of the window
     (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed.
     Proof: when EVERY hunk was seen red, state `mutation-proof` = the tree BEFORE the mutants, one `red <line>` per
-    hunk, one `bare <file:line>` per bare hunk; nothing to break writes the tree + `none` (+ its `bare` lines); a run
+    hunk, one `bare <file:line>` per bare hunk, one `elsewhere <file:line>` per hunk built elsewhere; nothing to break writes the tree + `none` (+ its `bare` lines); a run
     with a blind or unbuilt hunk, or whose tree moved during the run, writes nothing. The verdict stays on line 2:
     a commit gate reads the first two lines (exact files).
 C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
@@ -150,6 +154,15 @@ C28 FINDINGS: what a test did BEYOND its verdict, one rule set for every project
     refused. `between` exits 0 go on, 1 the test is red (`assay-red:` line), 2 stop playing. Tests:
     `crates/assay-findings` (`a_changed_state_follows_its_mode`, `a_contagion_names_the_test_before_it`,
     `every_kind_is_declared_once_with_a_mode_that_means_something`).
+
+C29 `assay init`: the `assay.conf` of a Rust repository comes from ONE template (`crates/assay/template.conf`,
+    compiled into the binary), never from a sibling's copy. What differs is READ from the project: the crates of
+    its Cargo workspace (`members`, plus `.` when the root is also a package), under the folder `forge.conf`
+    names (`workdir`). It writes `BACKLOG.md` (the work list) when absent, reads the result back whole (C17), and
+    NEVER overwrites an existing `assay.conf` (refused by name). assay's own `assay.conf` IS the rendered template.
+    Tests: `members_are_read_on_one_line_or_several_with_the_root_package`,
+    `the_rendered_conf_reads_whole_with_the_fleet_settings`, `assay_benches_itself_with_the_template`,
+    `init_writes_the_template_once_and_never_overwrites`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
