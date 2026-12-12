@@ -41,8 +41,13 @@ pub fn private_words<'a>(text: &str, terms: &'a [String]) -> Vec<&'a str> {
 }
 
 /// Reads the terms of `{"terms": ["a", "b"]}` without a JSON library: the strings of the `terms` array.
+/// A file without a `"terms"` key is a LINE list: one term per line, blank lines and `#` comments skipped,
+/// a byte-order mark ignored (the shape of a hand-kept list).
 pub fn parse_terms(json: &str) -> Option<Vec<String>> {
-    let start = json.find("\"terms\"")?;
+    let Some(start) = json.find("\"terms\"") else {
+        let lines = json.trim_start_matches('\u{feff}').lines().map(str::trim);
+        return Some(lines.filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect());
+    };
     let rest = &json[start + 7..];
     let open = rest.find('[')?;
     let close = rest[open..].find(']')? + open;
@@ -96,10 +101,74 @@ pub fn undocumented(keys: &[String], doc: &str) -> Vec<String> {
     keys.iter().filter(|k| !doc.contains(&format!("`{k}`"))).cloned().collect()
 }
 
+/// The account a repository is published under: the owner segment of its `origin` URL
+/// (`https://host/owner/name`, `git@host:owner/name`, `ssh://git@host/owner/name`). None when the URL has no
+/// host-then-owner shape (a local path, an empty string).
+pub fn publisher(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = match url.find("://") {
+        Some(i) => {
+            let after = &url[i + 3..];
+            &after[after.find('/')? + 1..]
+        }
+        None => {
+            let colon = url.find(':')?;
+            if !url[..colon].contains('@') {
+                return None;
+            }
+            &url[colon + 1..]
+        }
+    };
+    let owner = rest.split('/').next()?;
+    if owner.is_empty() || !rest[owner.len()..].starts_with('/') {
+        return None;
+    }
+    Some(owner.to_string())
+}
+
+/// The private list without the publishing account: that name is public BY CONSTRUCTION (it is in the URL every
+/// clone carries), so judging it would refuse every file that names its own repository. Compared ignoring ASCII
+/// case; every other term stays.
+pub fn without_publisher(terms: Vec<String>, owner: Option<&str>) -> Vec<String> {
+    match owner {
+        Some(o) => terms.into_iter().filter(|t| !t.eq_ignore_ascii_case(o)).collect(),
+        None => terms,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn publisher_reads_the_owner_of_every_url_shape() {
+        assert_eq!(publisher("https://example.org/acme/tool.git").as_deref(), Some("acme"));
+        assert_eq!(publisher("git@example.org:acme/tool.git").as_deref(), Some("acme"));
+        assert_eq!(publisher("ssh://git@example.org/acme/tool").as_deref(), Some("acme"));
+        assert_eq!(publisher("  https://example.org/acme/tool\n").as_deref(), Some("acme"));
+        assert_eq!(publisher("/srv/git/tool.git"), None);
+        assert_eq!(publisher("file:tool"), None);
+        assert_eq!(publisher("https://example.org/acme"), None);
+        assert_eq!(publisher("https://example.org"), None);
+        assert_eq!(publisher(""), None);
+    }
+
+    #[test]
+    fn parse_terms_reads_json_and_line_lists() {
+        assert_eq!(parse_terms(r#"{"note": "x", "terms": ["a", "b\"c"]}"#), Some(vec!["a".to_string(), "b\"c".to_string()]));
+        assert_eq!(parse_terms("\u{feff}# list\n alpha \n\n# more\nbeta\n"), Some(vec!["alpha".to_string(), "beta".to_string()]));
+        assert_eq!(parse_terms("# only a comment\n"), Some(Vec::new()));
+        assert_eq!(parse_terms(r#"{"terms": "no array"}"#), None);
+    }
+
+    #[test]
+    fn without_publisher_drops_only_the_owner() {
+        let terms = || vec!["Acme".to_string(), "secret".to_string()];
+        assert_eq!(without_publisher(terms(), Some("acme")), vec!["secret".to_string()]);
+        assert_eq!(without_publisher(terms(), Some("other")), terms());
+        assert_eq!(without_publisher(terms(), None), terms());
+    }
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")

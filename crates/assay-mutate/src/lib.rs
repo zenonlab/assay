@@ -475,13 +475,24 @@ pub fn restore(root: &Path, state: &State) -> Result<Option<String>, String> {
 /// The state record of the last automatic mutation's verdict (C14): what a commit gate reads.
 pub const PROOF: assay_state::Name = assay_state::name::MUTATION_PROOF;
 
-/// The proof's text: the tree the mutants were made on, then one `red <mutation>` per hunk a test saw (`none`
-/// when no hunk could be broken), then one `bare <file:line>` per hunk no swap could break. A run with a blind
-/// hunk writes NOTHING: the previous proof stays for its own tree. WARNING: the verdict stays on line 2 (`red …`
-/// or `none`): a commit gate reads those two lines only (`proof_tree`, and its copy in that gate).
-pub fn proof_text(tree: &str, red: &[String], bare: &[String], elsewhere: &[String]) -> String {
+/// The proof's text: the tree the mutants were made on, then one `blind <mutation>` per hunk no test saw and one
+/// `unbuilt <mutation>` per hunk no swap built (FIRST: line 2 then names an unproven hunk, so a gate that reads
+/// only lines 1-2 refuses the whole proof, fail-closed), one `red <mutation>` per hunk a test saw (`none` when
+/// nothing at all could be broken), one `bare <file:line>` per hunk no swap could break, one `elsewhere <file:line>`
+/// per hunk built for another system, and, when a hunk is unproven, `base <tree>`: the base this run started from,
+/// so the next run replays the unproven hunks (never hidden by a moved base). WARNING: a commit gate judges each
+/// file it commits against this text (`proof_tree` + `proof_unproven`, and their copy in that gate): a file named
+/// by a `blind`/`unbuilt` line is refused, every other file of the tree passes. 2026-12-11: a proof written only
+/// when EVERY hunk was red let one old blind hunk (dictation) block a commit of another file (login screen).
+pub fn proof_text(tree: &str, red: &[String], blind: &[String], unbuilt: &[String], bare: &[String], elsewhere: &[String], base: Option<&str>) -> String {
     let mut t = format!("{tree}\n");
-    if red.is_empty() {
+    for m in blind {
+        t.push_str(&format!("blind {m}\n"));
+    }
+    for m in unbuilt {
+        t.push_str(&format!("unbuilt {m}\n"));
+    }
+    if red.is_empty() && blind.is_empty() && unbuilt.is_empty() {
         t.push_str("none\n");
     }
     for m in red {
@@ -493,14 +504,36 @@ pub fn proof_text(tree: &str, red: &[String], bare: &[String], elsewhere: &[Stri
     for e in elsewhere {
         t.push_str(&format!("elsewhere {e}\n"));
     }
+    if let Some(b) = base.filter(|_| !blind.is_empty() || !unbuilt.is_empty()) {
+        t.push_str(&format!("base {b}\n"));
+    }
     t
 }
 
-/// The tree a proof certifies, if the text is a proof (two lines, the second `red …` or `none`).
+/// The verdict words a proof's line 2 may carry.
+const VERDICTS: [&str; 4] = ["none", "red ", "blind ", "unbuilt "];
+
+/// The tree a proof certifies, if the text is a proof (line 1 a tree, line 2 a verdict).
 pub fn proof_tree(text: &str) -> Option<&str> {
     let mut l = text.lines();
     let (tree, verdict) = (l.next()?.trim(), l.next()?.trim());
-    (!tree.is_empty() && (verdict == "none" || verdict.starts_with("red "))).then_some(tree)
+    (!tree.is_empty() && VERDICTS.iter().any(|v| verdict == "none" || (v.ends_with(' ') && verdict.starts_with(v)))).then_some(tree)
+}
+
+/// The files a proof does NOT prove: each one named by a `blind` or `unbuilt` line (`<file>:<line> …`).
+pub fn proof_unproven(text: &str) -> Vec<&str> {
+    let mut f: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("blind ").or_else(|| l.strip_prefix("unbuilt ")))
+        .filter_map(|m| m.split(':').next())
+        .collect();
+    f.dedup();
+    f
+}
+
+/// The base a partial proof (one with an unproven hunk) started from, if it says one.
+pub fn proof_base(text: &str) -> Option<&str> {
+    text.lines().find_map(|l| l.strip_prefix("base ")).map(str::trim).filter(|b| !b.is_empty())
 }
 
 #[cfg(test)]
@@ -591,14 +624,32 @@ mod tests {
         assert_eq!(p.hunks[0].iter().map(|m| m.line).collect::<Vec<_>>(), [5], "the line built elsewhere is never a candidate");
     }
 
+    /// Sabotage (2026-12-11): the proof written only when every hunk was red (one old blind hunk refused every
+    /// commit of every other file); `blind` after `red` (a gate reading two lines passed a blind file); no `base`
+    /// (the next run started after the blind hunk and never replayed it).
     #[test]
     fn a_proof_names_its_tree_and_only_a_verdict_makes_one() {
-        assert_eq!(proof_tree(&proof_text("abc", &["a.rs:3 == => !=".into()], &[], &[])), Some("abc"));
-        assert_eq!(proof_tree(&proof_text("abc", &[], &["a.rs:9".into()], &[])), Some("abc"));
-        assert_eq!(proof_text("abc", &["a.rs:3 x".into(), "b.rs:1 y".into()], &["c.rs:2".into()], &["u.rs:4".into()]), "abc\nred a.rs:3 x\nred b.rs:1 y\nbare c.rs:2\nelsewhere u.rs:4\n");
-        assert_eq!(proof_tree("abc\nblind x\n"), None);
+        let r = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(proof_tree(&proof_text("abc", &r(&["a.rs:3 == => !="]), &[], &[], &[], &[], None)), Some("abc"));
+        assert_eq!(proof_tree(&proof_text("abc", &[], &[], &[], &r(&["a.rs:9"]), &[], None)), Some("abc"));
+        assert_eq!(proof_text("abc", &r(&["a.rs:3 x", "b.rs:1 y"]), &[], &[], &r(&["c.rs:2"]), &r(&["u.rs:4"]), Some("old")), "abc\nred a.rs:3 x\nred b.rs:1 y\nbare c.rs:2\nelsewhere u.rs:4\n", "all red: no base");
+        assert_eq!(proof_tree("abc\nlost x\n"), None);
         assert_eq!(proof_tree("abc\n"), None);
         assert_eq!(proof_tree("\nred x\n"), None);
+    }
+
+    /// The exact proof of 2026-12-11 (login screen proven, dictation blind, notifications unbuilt): this literal is
+    /// copied verbatim in safe-growth's `a_blind_hunk_refuses_its_own_file_and_never_another` (one contract, C14).
+    #[test]
+    fn a_partial_proof_lists_its_unproven_hunks_first_and_keeps_its_base() {
+        let r = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mixed = proof_text("abc", &r(&["src/login.rs:40 && => ||"]), &r(&["src/dictation.rs:907 == => !="]), &r(&["src/notifications.rs:571 < => <="]), &[], &[], Some("old"));
+        assert_eq!(mixed, "abc\nblind src/dictation.rs:907 == => !=\nunbuilt src/notifications.rs:571 < => <=\nred src/login.rs:40 && => ||\nbase old\n");
+        assert_eq!(proof_tree(&mixed), Some("abc"));
+        assert!(!mixed.lines().nth(1).unwrap().starts_with("red ") && mixed.lines().nth(1).unwrap() != "none", "a gate reading two lines refuses it");
+        assert_eq!(proof_unproven(&mixed), ["src/dictation.rs", "src/notifications.rs"]);
+        assert_eq!(proof_base(&mixed), Some("old"));
+        assert!(proof_unproven(&proof_text("abc", &r(&["a.rs:3 x"]), &[], &[], &[], &[], None)).is_empty());
     }
 
     fn v(t: &[&str]) -> Vec<String> {
@@ -715,11 +766,11 @@ mod tests {
         let r = rust();
         assert!(!r.after_test_marker(PARENT, 8), "`#[cfg(test)] mod proof;` must not hide the real code after it");
         assert!(!r.after_test_marker("#[cfg(test)] mod proof;\nfn a() {\n    a == b\n}\n", 3), "same, on one line");
-        assert_eq!(r.test_only_files("src/dictation/mod.rs", PARENT), ["src/dictation/proof.rs", "src/dictation/proof/mod.rs"]);
+        assert_eq!(r.test_only_files("src/dictation.rs", PARENT), ["src/dictation/proof.rs", "src/dictation/proof/mod.rs"]);
         assert_eq!(r.test_only_files("src/x.rs", "#[cfg(test)] pub(crate) mod helper;\n"), ["src/x/helper.rs", "src/x/helper/mod.rs"]);
         assert!(r.test_only_files("src/x.rs", "#[cfg(test)]\nmod tests {\n").is_empty(), "an inline block names no file");
-        assert!(module_parents("src/dictation/proof.rs").contains(&"src/dictation/mod.rs".to_string()));
-        assert!(module_parents("src/dictation/proof/mod.rs").contains(&"src/dictation/mod.rs".to_string()));
+        assert!(module_parents("src/dictation/proof.rs").contains(&"src/dictation.rs".to_string()));
+        assert!(module_parents("src/dictation/proof/mod.rs").contains(&"src/dictation.rs".to_string()));
         assert!(module_parents("src/x/helper.rs").contains(&"src/x.rs".to_string()));
     }
 

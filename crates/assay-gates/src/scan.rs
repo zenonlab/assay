@@ -188,6 +188,9 @@ pub fn run_only(dir: &Path, env: &dyn Fn(&str) -> Option<String>, selected: &[&s
             _ => return (2, vec!["assay gates: CANNOT MEASURE: the private list is unreadable, malformed or empty".into()]),
         },
     };
+    let origin = Command::new("git").args(["-c", "safe.directory=*", "remote", "get-url", "origin"]).current_dir(dir).output();
+    let owner = origin.ok().filter(|o| o.status.success()).and_then(|o| crate::publisher(&String::from_utf8_lossy(&o.stdout)));
+    let terms = crate::without_publisher(terms, owner.as_deref());
     let account = env("USER").or_else(|| env("USERNAME"));
     let home = env("HOME").or_else(|| env("USERPROFILE"));
     let identity = personal::identity(account.as_deref(), home.as_deref());

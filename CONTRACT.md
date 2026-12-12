@@ -74,10 +74,16 @@ C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one f
     back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
     full suite on mutated code. Nothing added since then: the most recent change of the window
     (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed.
-    Proof: when EVERY hunk was seen red, state `mutation-proof` = the tree BEFORE the mutants, one `red <line>` per
-    hunk, one `bare <file:line>` per bare hunk, one `elsewhere <file:line>` per hunk built elsewhere; nothing to break writes the tree + `none` (+ its `bare` lines); a run
-    with a blind or unbuilt hunk, or whose tree moved during the run, writes nothing. The verdict stays on line 2:
-    a commit gate reads the first two lines (exact files).
+    Proof: every run on a tree that did not move writes state `mutation-proof` = the tree BEFORE the mutants, then
+    one `blind <mutation>` per hunk no test saw and one `unbuilt <mutation>` per hunk no swap built (first, so line 2
+    names them), one `red <mutation>` per hunk seen red (`none` when nothing at all could be broken), one
+    `bare <file:line>` per bare hunk, one `elsewhere <file:line>` per hunk built elsewhere, and, when a hunk is
+    unproven, `base <tree>` = the base the run started from: a partial proof never moves the base (its unproven
+    hunks are replayed next run). A run whose tree moved writes nothing. A commit gate judges each committed file:
+    content equal to the proof's tree AND named by no `blind`/`unbuilt` line (a gate reading lines 1-2 only refuses
+    every partial proof: fail-closed). Tests `a_proof_names_its_tree_and_only_a_verdict_makes_one`,
+    `only_a_mutation_seen_red_moves_the_mutation_base`, `a_partial_proof_lists_its_unproven_hunks_first_and_keeps_its_base`,
+    `a_partial_proof_never_moves_the_mutation_base`.
 C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
 C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute.
 C17 The bench reads its whole configuration before acting (refusal before any test runs). A setting nothing reads (a project setting written after a `step` line, which belongs to that step; a misspelt name) is refused by name: it would change nothing while the file says it does.
@@ -90,7 +96,9 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     (tracked and new, not ignored): English, no machine path, no real e-mail (RFC 2606 domains pass), no fleet IP
     (100.64/10), no phone number (E.164 `+` 8 to 15 digits, or national `0[1-9]` + 8 digits, a whole word; never a
     longer digit run nor `0123456789`), no IBAN (ISO 13616 shape AND mod-97 check), no account name (`USER`/`USERNAME`, last segment of `HOME`/`USERPROFILE`, generic accounts
-    excluded), no word of the private list (`PERSONAL_DATA_GUARD_TERMS_FILE`; absent = generic mode, said).
+    excluded), no word of the private list (`PERSONAL_DATA_GUARD_TERMS_FILE`, JSON `{"terms": [...]}` or one term per line with
+    `#` comments; absent = generic mode, said), except the account
+    the repository is published under (owner of its `origin` URL: public by construction).
     A private term is never printed. Exceptions TYPED in `.assay-gates` (`<gate> <path> <type> <reason>`,
     types translation, fixture, covered, oracle); a dead exception is red. Exit 0 clean, 1 findings, 2 could
     not measure. `--only a,b` judges a subset, `--skip a,b` every gate but those (exceptions of the gates

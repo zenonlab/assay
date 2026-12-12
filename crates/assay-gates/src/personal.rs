@@ -1,7 +1,7 @@
 //! PERSONAL DATA a secret scanner does not catch: a real e-mail, a machine IP of the private fleet, the
 //! name of the account or of its home folder, a word of the maintainer's private list.
 //! Ported from the Node `personal-data-guard` (its rules, kept here one for one):
-//! - E-MAIL: a local part, `@`, then a domain with a dot, except the domains reserved for documentation (RFC 2606: `example.`, `test.`).
+//! - E-MAIL: a local part, `@`, then a domain with a dot, except the domains reserved for documentation (RFC 2606: `example.`, `test.`, and the TLDs `example`, `test`, `invalid`, `localhost`).
 //! - MACHINE IP: the CGNAT block 100.64/10 (the private fleet's addresses). Documentation ranges never match it.
 //! - IDENTITY: account name and home folder's last segment, read from the environment, never written here;
 //!   generic accounts (`runner`, `root`...) are words, never identities (13 false positives measured on a CI).
@@ -91,6 +91,8 @@ pub fn has_email(line: &str) -> bool {
         let d = d.strip_suffix(b".").unwrap_or(&d);
         let tld = d.rsplit(|c| *c == b'.').next().unwrap_or(b"");
         let unit = SYSTEMD_UNIT_TYPES.iter().any(|u| tld == u.as_bytes());
+        // RFC 2606 also reserves four whole TLDs (`billing@acme.example` is documentation, never a person).
+        let reserved = reserved || [&b"example"[..], b"test", b"invalid", b"localhost"].contains(&tld);
         !reserved && !unit && d.contains(&b'.') && d[0] != b'.' && tld.len() >= 2 && tld.iter().all(u8::is_ascii_alphabetic)
     })
 }
@@ -296,6 +298,9 @@ mod tests {
         assert!(has_email(&a), "a hyphenated domain is still caught");
         assert!(!has_email(&format!("{}@{}.org", "x", "example")));
         assert!(!has_email(&format!("{}@{}.com", "x", "test")));
+        assert!(!has_email(&format!("{}@acme.{}", "billing", "example")));
+        assert!(!has_email(&format!("{}@host.{}", "x", "invalid")));
+        assert!(has_email(&format!("{}@{}.examples", "x", "acme")), "only the exact reserved TLD passes");
         assert!(!has_email("a@b.c and @handle and git@host"));
         assert!(has_email(&format!("{}@{}.io", "a", "b")));
         assert!(!has_email("systemctl enable getty@tty1.service serial-getty@ttyS0.service.d"));

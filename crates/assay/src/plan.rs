@@ -242,8 +242,14 @@ pub fn queue_at(kinds: &[&crate::settings::Kind]) -> Option<usize> {
 /// base taken from it hid every line written since: the next automatic mutation said « nothing to break » and its
 /// proof let a commit gate pass code no mutation ever touched (2026-12-08, four crates moved into a project). A
 /// `none` proof written by that hole would hide the same lines again, so only a RED proof moves the base.
+/// A PARTIAL proof (a `blind`/`unbuilt` hunk) NEVER moves it: its `base` line is the base its run started from, so
+/// the next run replays the unproven hunks (the red ones stay in the ledger of that base, never replayed).
 pub fn mutation_base(proof: Option<&str>) -> Option<String> {
-    let mut l = proof?.lines();
+    let text = proof?;
+    if !assay_mutate::proof_unproven(text).is_empty() {
+        return assay_mutate::proof_base(text).map(str::to_string);
+    }
+    let mut l = text.lines();
     let (tree, verdict) = (l.next()?.trim(), l.next()?.trim());
     (!tree.is_empty() && verdict.starts_with("red ")).then(|| tree.to_string())
 }
@@ -301,6 +307,14 @@ mod tests {
         assert_eq!(mutation_base(None), None, "no proof yet: the whole code is added");
         assert_eq!(mutation_base(Some("abc\n")), None);
         assert_eq!(mutation_base(Some("\nred x\n")), None);
+    }
+
+    /// Sabotage (2026-12-11): a partial proof moving the base past its blind hunk (never replayed, never proven).
+    #[test]
+    fn a_partial_proof_never_moves_the_mutation_base() {
+        assert_eq!(mutation_base(Some("abc\nblind src/a.rs:9 == => !=\nred src/b.rs:3 && => ||\nbase old\n")).as_deref(), Some("old"));
+        assert_eq!(mutation_base(Some("abc\nred src/b.rs:3 && => ||\nunbuilt src/a.rs:9 < => <=\nbase old\n")).as_deref(), Some("old"), "wherever the unproven line sits");
+        assert_eq!(mutation_base(Some("abc\nblind src/a.rs:9 == => !=\n")), None, "partial without its base: from the empty tree, never from its own");
     }
 
     #[test]

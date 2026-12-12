@@ -775,7 +775,7 @@ fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
     if p.hunks.is_empty() {
         say("AUTOMATIC MUTATION: no line added since the last mutation seen red carries a swappable operator (nothing to break)");
         // C14: « nothing to break » is a proof too, for THIS tree only (a commit gate reads it).
-        b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&before, &[], &p.bare, &p.elsewhere)).map_err(|e| e.to_string())?;
+        b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&before, &[], &[], &[], &p.bare, &p.elsewhere, None)).map_err(|e| e.to_string())?;
         return Ok(REFUSED);
     }
     let key = base.unwrap_or_default();
@@ -827,11 +827,16 @@ fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
         say("\nMUTATION REFUSED: the code changed during the run (no proof for a tree nobody mutated)");
         return Ok(REFUSED);
     }
+    // C14: the proof is written for EVERY run on an unmoved tree, one verdict per hunk: a commit gate refuses the
+    // files of a blind or unbuilt hunk and passes the others. ⚠️ NEVER back to « written only when all are red »:
+    // 2026-12-11, one old blind hunk (dictation) refused a commit of another file (login screen) that was proven.
+    let blind_lines: Vec<String> = blind.iter().map(|(m, _)| m.clone()).collect();
+    b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&before, &red, &blind_lines, &unbuilt, &p.bare, &p.elsewhere, Some(&key))).map_err(|e| e.to_string())?;
     if blind.is_empty() && unbuilt.is_empty() {
-        b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&before, &red, &p.bare, &p.elsewhere)).map_err(|e| e.to_string())?;
         say(&format!("\nMUTATION SEEN RED: every hunk ({}) is seen by a test; proof written", red.len()));
         return Ok(GREEN);
     }
+    say("\nPARTIAL PROOF written: the files of the hunks below cannot be committed; every other file of this tree can");
     if !blind.is_empty() && !b.s.blind_note.is_empty() {
         let list = b.root.join(&b.s.work_list);
         let mut t = std::fs::read_to_string(&list).unwrap_or_default();
