@@ -370,7 +370,8 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
                 b.fate = Some(Fate::Survived);
                 return Ok(Some(RED));
             }
-            Choice::All => return Err("REFUSED: the mutation selects all: name a test (--mutate <test>)".into()),
+            // ⚠️ The refusal NAMES the mutant, like the blind case above: an unnamed one left the hunk unknown (13/12/2026).
+            Choice::All => return Err(plan::selects_all_refusal(b.mutation.as_deref())),
         },
         _ => match select(b, st, mark.as_deref())? {
             Choice::All => tests.iter().map(|(c, _)| c.name.clone()).collect(),

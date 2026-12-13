@@ -167,6 +167,13 @@ pub fn mutation_unbuilt(step: &str, mutation: &str, output: &str) -> String {
     format!("BENCH RED: step {step} did not build the mutation ({mutation}): {first}")
 }
 
+/// The refusal of a mutation whose step would select every test. WARNING: it MUST name the mutant (file, line,
+/// swap) like the blind verdict: unnamed, the hunk to cover was unknown and the pass was lost (2026-12-13).
+pub fn selects_all_refusal(mutation: Option<&str>) -> String {
+    let m = mutation.filter(|m| !m.is_empty()).unwrap_or("no mutant named");
+    format!("REFUSED: the mutation ({m}) selects all: cover that line with a test the step selects, or name one (--mutate <test>)")
+}
+
 /// C14: a queue run red ONLY because the mutated code did not build: every red test's first red line
 /// (`assay-red:`) is a compiler `error`. Such a red is no test seeing the mutant (counted seen, a swap that breaks
 /// the build would prove any hunk tested); the hunk's next line is tried. A red without a message is a test's.
@@ -325,6 +332,15 @@ mod tests {
         // 2026-12-07: the memory door refused the test run; the verdict named the build line instead.
         let r = mutation_unbuilt("rust", "m", "rust: build 11.00s\nforge: REFUSED by the memory door: memory left 9880 MB\ncode=0");
         assert!(r.ends_with(": forge: REFUSED by the memory door: memory left 9880 MB"), "{r}");
+    }
+
+    /// Sabotage seen red 13/12/2026: the mutant left out of the text.
+    #[test]
+    fn a_selects_all_refusal_names_its_mutant() {
+        let r = selects_all_refusal(Some("src/core.rs:12 == => !="));
+        assert!(r.contains("(src/core.rs:12 == => !=) selects all") && r.starts_with("REFUSED"), "{r}");
+        assert!(selects_all_refusal(None).contains("no mutant named"), "never blank");
+        assert!(selects_all_refusal(Some("")).contains("no mutant named"), "never blank");
     }
 
     #[test]
