@@ -111,7 +111,11 @@ pub fn quote(s: &str) -> String {
     o
 }
 
+/// WARNING a leading byte order mark is skipped (RFC 8259 section 8.1 lets a parser ignore it): a Windows console set
+/// to UTF-8 writes one in front of what it pipes to a program, and a hook that refused to read it allowed everything
+/// it was asked to judge, in silence.
 pub fn parse(text: &str) -> Result<Value, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut p = Parser { b: text.as_bytes(), i: 0 };
     p.ws();
     let v = p.value(0)?;
@@ -278,6 +282,13 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leading_byte_order_mark_is_skipped() {
+        let v = parse("\u{feff}{\"a\":1}").expect("BOM in front of an object");
+        assert_eq!(v, parse("{\"a\":1}").unwrap());
+        assert!(parse("{\"a\":1}\u{feff}").is_err(), "only in FRONT: anywhere else it is text");
+    }
 
     #[test]
     fn reads_a_hook_payload_and_writes_it_back() {

@@ -269,7 +269,15 @@ pub fn agent(args: &[String]) -> i32 {
     if std::io::stdin().read_to_string(&mut input).is_err() {
         return 0;
     }
-    let Ok(v) = assay_json::parse(&input) else { return 0 };
+    // An input that cannot be read is SAID (the harness shows stderr), never a silent allow: a judge that reads nothing
+    // judges nothing (a Windows console's byte order mark let every job through, measured).
+    let v = match assay_json::parse(&input) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("assay agent {event}: payload not read ({e}): nothing judged");
+            return 0;
+        }
+    };
     let out = match event {
         "pre" => pre(&v, harness),
         "post" => post(&v, false),

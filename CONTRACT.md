@@ -126,7 +126,9 @@ C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] [--j
     jscpd itself), `copies_reads_files_in_jscpd_order`, `ignore_pattern_matches_one_component`.
 C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemini]`: hooks for ANY coding-agent
     harness, one payload on stdin, the harness's own answer on stdout (`crates/assay-agent/harnesses.txt`: a new
-    harness = lines there), ALWAYS exit 0 (our bug never blocks a tool call). `pre` FIRST refuses any command that
+    harness = lines there), ALWAYS exit 0 (our bug never blocks a tool call). A payload led by a byte order mark is
+    read (`assay_json::parse`, test `a_leading_byte_order_mark_is_skipped`); one that cannot be read is said on
+    stderr, never a silent allow. `pre` FIRST refuses any command that
     starts a heavy program outside a memory door, in the command itself or in a script it names (read one level,
     `heavy::command_refusal`, the SAME list and matcher as the `heavy-door` gate; test
     `a_typed_command_or_a_script_it_runs_is_refused_outside_the_door`). `pre` REFUSES a command that renders
