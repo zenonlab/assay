@@ -54,7 +54,11 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     to shorten; never raise the budget; a slow step does not set its mark. A queue step is judged against what
     its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
     Test: `assay_queue::tests::the_foreground_is_allowed_what_its_own_plan_let_through`. A slow prepare step shows its
-    own last words (directives left out), so the bench log names the part that grew.
+    own last words (directives left out), so the bench log names the part that grew. Time a command spent waiting
+    at a memory door is not its own: every command gets a fresh `ADMIT_WAIT_REPORT` file (passed across WSL by
+    `WSLENV`), and past its limit it goes on while the waits reported so far keep it within limit + waits (the
+    frozen `wait|done <id> <ms>` lines of admit, re-read once a second); its measured time leaves the waits out. Tests:
+    `assay_os::tests::a_wait_the_door_reports_is_taken_off_the_limit`, `…a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them`.
 C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
     SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
     `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's

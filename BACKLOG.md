@@ -4,6 +4,7 @@ One line per open item: `- [ ] <binary sentence>`; a closed item becomes `- [x]`
 
 - [x] assay has a work list: `assay.conf` named `BACKLOG.md` and the file did not exist (2026-12-11).
 - [x] A project's `assay.conf` is written by `assay init` from one template, never copied from a sibling (C29, 2026-12-11).
+- [ ] `assay start --mutate auto` returns at once: on 2026-12-13 in forge it took over 10 s before saying "bench started" (cause not measured: the tree read, or the detached child holding the caller's pipe). Close: measure where the start spends its time, keep it under one second, and a test that times it.
 - [ ] A compiler warning fails the bench of every Rust repository: on 2026-12-11 an unused import (`green_output`, agent.rs) passed the build, the tests, the mutation proof and the commit gates, and was seen only by chance in the Linux build. Close: a `deny warnings` setting carried by the template (C29) and by `stack check`.
 - [ ] A first mutation run (no proof yet, empty base) walks a file one surviving line per run: forge took four runs for stack's `install`. Close: the first run plays every candidate line of a whole-file hunk and names every blind one in one pass.
 - [ ] A file has a size ceiling that only goes down (code lines and items per file, typed exceptions: generated, table, oracle), carried by `assay gates` for the whole fleet: `crates/assay/src/main.rs` holds 1 826 lines (2026-12-11).

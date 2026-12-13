@@ -66,12 +66,89 @@ fn stop_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// The variable the memory door (admit) reads to report its waits: `wait <id> <unix ms>` then `done <id> <unix ms>`.
+/// ⚠️ FROZEN format, written by admit (`admit_decide::wait_line`): parsed here by `waited_ms`, never reformed.
+pub const WAIT_REPORT_VAR: &str = "ADMIT_WAIT_REPORT";
+
+/// Milliseconds the door's requests waited, as of `now_ms`: closed waits whole, open ones up to now; any other
+/// line ignored (a torn append).
+pub fn waited_ms(report: &str, now_ms: u64) -> u64 {
+    let mut open: Vec<(&str, u64)> = Vec::new();
+    let mut total = 0u64;
+    for l in report.lines() {
+        let w: Vec<&str> = l.trim_end_matches('\r').split(' ').collect();
+        let [kind, id, ms] = w[..] else { continue };
+        let Ok(ms) = ms.parse::<u64>() else { continue };
+        match kind {
+            "wait" => open.push((id, ms)),
+            "done" => {
+                if let Some(i) = open.iter().position(|(o, _)| *o == id) {
+                    total = total.saturating_add(ms.saturating_sub(open.swap_remove(i).1));
+                }
+            }
+            _ => {}
+        }
+    }
+    open.iter().fold(total, |t, (_, s)| t.saturating_add(now_ms.saturating_sub(*s)))
+}
+
+/// May a run past `limit` go on? Yes while `limit` plus the waits still lies ahead (`elapsed < limit + waited`).
+pub fn within_limit(elapsed: Duration, limit: Duration, waited: Duration) -> bool {
+    elapsed < limit.saturating_add(waited)
+}
+
+/// The wait report of ONE run: a fresh file named to the tree, removed when the run ends.
+struct WaitReport {
+    path: std::path::PathBuf,
+    next_read: Option<Instant>,
+}
+
+impl WaitReport {
+    fn name(c: &mut Command) -> WaitReport {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("assay-door-wait-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        c.env(WAIT_REPORT_VAR, &path);
+        // Across the WSL border (Windows to wsl.exe, or WSL to forge.exe) only what WSLENV lists passes; `/p` translates.
+        if cfg!(windows) || Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists() {
+            let old = std::env::var("WSLENV").unwrap_or_default();
+            c.env("WSLENV", if old.is_empty() { format!("{WAIT_REPORT_VAR}/p") } else { format!("{old}:{WAIT_REPORT_VAR}/p") });
+        }
+        WaitReport { path, next_read: None }
+    }
+
+    /// Milliseconds the run's requests waited at the door so far.
+    fn waited_ms(&self) -> u64 {
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        waited_ms(&std::fs::read_to_string(&self.path).unwrap_or_default(), now_ms)
+    }
+
+    /// Past the limit: true while the waits reported so far keep the run within it.
+    fn extends(&mut self, start: Instant, limit: Duration) -> bool {
+        if self.next_read.is_some_and(|t| Instant::now() < t) {
+            return true;
+        }
+        let ok = within_limit(start.elapsed(), limit, Duration::from_millis(self.waited_ms()));
+        // DECLARED time: no kernel event says "the door admitted it"; an open wait grows, re-read once a second.
+        self.next_read = ok.then(|| Instant::now() + Duration::from_secs(1));
+        ok
+    }
+}
+
+impl Drop for WaitReport {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// Runs `line` in `dir` through `shell`, stopping its tree after `limit`. Input closed (a test never
 /// waits on a keyboard). Output read by threads, so a chatty test never blocks on a full pipe.
 pub fn run(shell: &[String], line: &str, dir: &Path, env: &[(String, String)], limit: Duration) -> Result<Ran, String> {
     let mut c = command(shell, line)?;
     c.current_dir(dir).envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut c);
+    let mut report = WaitReport::name(&mut c);
     let start = Instant::now();
     let mut child = c.spawn().map_err(|e| format!("REFUSED: cannot start `{}` ({e})", shell.join(" ")))?;
     let pipe = |p: Option<Box<dyn Read + Send>>| {
@@ -91,14 +168,18 @@ pub fn run(shell: &[String], line: &str, dir: &Path, env: &[(String, String)], l
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break Some(s);
         }
-        if start.elapsed() >= limit {
+        // ⚠️ Time a memory door made the tree WAIT is not the run's: taken off the limit (2026-12-13, a build cut at
+        // 60 s while it only waited for room). Read only past the limit, once a second while a wait is open.
+        if start.elapsed() >= limit && !report.extends(start, limit) {
             timed_out = true;
             stop_tree(&mut child);
             break None;
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let millis = start.elapsed().as_millis() as u64;
+    // The time the run's own work took: a wait at the door is neither its limit's nor its budget's (C13).
+    let millis = (start.elapsed().as_millis() as u64).saturating_sub(report.waited_ms());
+    drop(report);
     let mut output = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
     output.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
     Ok(Ran { code: status.and_then(|s| s.code()), timed_out, millis, output })
@@ -230,6 +311,32 @@ mod tests {
         let r = run(&sh(), line, &d, &[], Duration::from_millis(300)).unwrap();
         assert!(r.timed_out);
         assert!(r.millis < 10_000, "stopped late: {} ms", r.millis);
+    }
+
+    /// 2026-12-13: a bench step was cut at its 60 s limit while its build only waited at the memory door.
+    #[test]
+    fn a_wait_the_door_reports_is_taken_off_the_limit() {
+        let _s = serial();
+        let d = std::env::temp_dir();
+        // An open wait since 1970: the run is never cut while it lasts, and ends by itself.
+        let line = if cfg!(windows) { "(echo wait t 0)>%ADMIT_WAIT_REPORT% & ping -n 2 127.0.0.1 > NUL" } else { "echo 'wait t 0' > \"$ADMIT_WAIT_REPORT\"; sleep 1.5" };
+        let r = run(&sh(), line, &d, &[], Duration::from_millis(300)).unwrap();
+        assert!(!r.timed_out && r.code == Some(0), "cut during a reported wait: {r:?}");
+        assert_eq!(r.millis, 0, "the wait is not the run's own time");
+    }
+
+    #[test]
+    fn a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them() {
+        let r = "wait 7-1 1000\nwait 8-2 1500\ndone 7-1 4000\n";
+        assert_eq!(waited_ms(r, 5000), 3000 + 3500, "one closed, one open up to now");
+        assert_eq!(waited_ms(&format!("{r}done 8-2 2500\r\n"), 9000), 3000 + 1000, "both closed (a CR tolerated)");
+        assert_eq!(waited_ms("done 9-9 100\nwait x\nnoise 1 2\nwait 1-1 10 extra\n", 50), 0, "unmatched and malformed lines count nothing");
+        assert_eq!(waited_ms("wait 1-1 100\n", 50), 0, "a clock that went back never underflows");
+        assert_eq!(waited_ms("wait a 1000\ndone b 5000\n", 6000), 5000, "a done closes its own request's wait only");
+        let s = Duration::from_secs;
+        assert!(within_limit(s(70), s(60), s(15)));
+        assert!(!within_limit(s(75), s(60), s(15)), "exactly the limit plus the waits: over");
+        assert!(!within_limit(s(61), s(60), s(0)));
     }
 
     #[test]
