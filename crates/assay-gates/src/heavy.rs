@@ -178,7 +178,18 @@ fn holds_door(line: &str, doors: &[String]) -> bool {
     })
 }
 
-/// Line numbers of `text` (file `path`) that start a heavy program outside every door.
+/// `--no-wait` (the CLI) or `wait: false` (a Rust request) on a line that goes through a door.
+/// In Rust only the request field counts, outside a string literal (a test's sample text is no request).
+fn refuses_at_once(path: &str, line: &str) -> bool {
+    if !path.ends_with(".rs") {
+        return line.contains("--no-wait");
+    }
+    // Quotes that open or close a literal: an escaped `\"` inside one never does.
+    line.match_indices("wait: false").any(|(i, _)| line[..i].match_indices('"').filter(|(q, _)| !line[..*q].ends_with('\\')).count() % 2 == 0)
+}
+
+/// Line numbers of `text` (file `path`) that start a heavy program outside every door, or through a door asked to
+/// refuse at once.
 pub fn outside_door(path: &str, text: &str, progs: &[Program], doors: &[String]) -> Vec<usize> {
     if !judged(path) {
         return Vec::new();
@@ -189,11 +200,18 @@ pub fn outside_door(path: &str, text: &str, progs: &[Program], doors: &[String])
     for (n, line) in text.lines().enumerate() {
         // A byte-order mark opens some scripts (PowerShell with accents): it is not part of the first line.
         let line = line.trim_start_matches('\u{feff}');
-        if is_comment(line) {
+        // ⚠️ A line CONTINUING a command (`\` `` ` `` `^`) is never a comment: `  --no-wait …` read as a Lua `--` comment
+        // hid an option of the line above (2026-12-13, test a_door_asked_to_refuse_at_once_is_red).
+        if prev_open.is_none() && is_comment(line) {
             continue;
         }
         let through_door = holds_door(line, doors) || prev_open.is_some_and(|p| holds_door(p, doors));
         if !through_door && progs.iter().any(|p| launches_of(lang, line, p)) {
+            out.push(n + 1);
+        }
+        // A door asked to REFUSE AT ONCE instead of waiting (2026-12-13: the bench VM was refused while a build held
+        // the room for a minute). The door waits, and refuses by itself only what can never fit the machine.
+        if through_door && refuses_at_once(path, line) && out.last() != Some(&(n + 1)) {
             out.push(n + 1);
         }
         let t = line.trim_end();
@@ -298,6 +316,19 @@ mod tests {
         assert_eq!(bad("a.py", "subprocess.Popen([\"ollama\", \"serve\"])"), vec![1]);
         assert_eq!(bad("a.ps1", "cmake --build build-vulkan --config Release"), vec![1]);
         assert_eq!(bad("b.sh", "ok\nfoo && makepkg -s"), vec![2]);
+    }
+
+    /// 2026-12-13: the bench VM asked the door with --no-wait and was refused while a build held the room.
+    #[test]
+    fn a_door_asked_to_refuse_at_once_is_red() {
+        assert_eq!(bad("a.sh", "\"$porte\" run --name x --max 9 --no-wait -- z"), vec![1]);
+        assert!(bad("a.rs", "assert!(bad(\"a.rs\", \"admit::run(&Request { wait: false })\"));").is_empty(), "a sample in a string");
+        assert_eq!(bad("a.sh", "admit run --name x \\\n  --max 9 --no-wait -- qemu-system-x86_64"), vec![2]);
+        assert_eq!(bad("a.sh", "admit run --name x --max 9 \\\n  --no-wait -- qemu-system-x86_64"), vec![2], "an option opening a continued line");
+        assert_eq!(bad("a.rs", "let r = admit::run(&Request { wait: false, ..q }, p, |_| ());"), vec![1]);
+        assert!(bad("a.sh", "admit run --name x --max 9 -- z").is_empty(), "waiting is the rule");
+        assert!(bad("a.sh", "# admit run --no-wait (said in a comment)").is_empty());
+        assert!(bad("a.sh", "grep -- --no-wait notes.txt").is_empty(), "no door on the line");
     }
 
     #[test]
