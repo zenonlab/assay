@@ -180,12 +180,30 @@ fn holds_door(line: &str, doors: &[String]) -> bool {
 
 /// `--no-wait` (the CLI) or `wait: false` (a Rust request) on a line that goes through a door.
 /// In Rust only the request field counts, outside a string literal (a test's sample text is no request).
+/// Outside quotes too, in every language: a guard that SEARCHES for `--no-wait` and names it in its message is no
+/// request (2026-12-13, arch-config guard 98).
 fn refuses_at_once(path: &str, line: &str) -> bool {
-    if !path.ends_with(".rs") {
-        return line.contains("--no-wait");
+    let (word, quotes): (&str, &[char]) = if path.ends_with(".rs") { ("wait: false", &['"']) } else { ("--no-wait", &['"', '\'']) };
+    line.match_indices(word).any(|(i, _)| outside_quotes(&line[..i], quotes))
+}
+
+/// True when the end of `before` lies outside every literal opened by one of `quotes` (an escaped `\"` neither opens
+/// nor closes one). In Rust `'` is a lifetime or a char, so only `"` counts there.
+fn outside_quotes(before: &str, quotes: &[char]) -> bool {
+    let mut open: Option<char> = None;
+    let mut escaped = false;
+    for c in before.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if open == Some(c) {
+            open = None;
+        } else if open.is_none() && quotes.contains(&c) {
+            open = Some(c);
+        }
     }
-    // Quotes that open or close a literal: an escaped `\"` inside one never does.
-    line.match_indices("wait: false").any(|(i, _)| line[..i].match_indices('"').filter(|(q, _)| !line[..*q].ends_with('\\')).count() % 2 == 0)
+    open.is_none()
 }
 
 /// Line numbers of `text` (file `path`) that start a heavy program outside every door, or through a door asked to
@@ -329,6 +347,14 @@ mod tests {
         assert!(bad("a.sh", "admit run --name x --max 9 -- z").is_empty(), "waiting is the rule");
         assert!(bad("a.sh", "# admit run --no-wait (said in a comment)").is_empty());
         assert!(bad("a.sh", "grep -- --no-wait notes.txt").is_empty(), "no door on the line");
+    }
+
+    /// 2026-12-13: arch-config guard 98 searches the door line for --no-wait and names it in its red message.
+    #[test]
+    fn a_refusing_option_counts_only_outside_quotes() {
+        let guard = "echo \"$_f\" | grep -q -- '--no-wait' && echo \"lancer_par_porte: --no-wait (refused at once)\"";
+        assert!(bad("a.sh", guard).is_empty(), "a guard that searches for the option and names it");
+        assert_eq!(bad("a.sh", "lancer_par_porte u \"n\" 9 --no-wait 'q'"), vec![1], "quotes elsewhere on the line");
     }
 
     #[test]

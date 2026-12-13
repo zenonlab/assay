@@ -107,7 +107,7 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     ps1, rs, py, js...), a heavy program of `crates/assay-gates/heavy.txt` (a VM, a model server, a native
     build) started in COMMAND position outside every door of that list is red; a mention (a process list, a
     log name) and a comment are not launches; a line continuing a command (`\` `` ` `` `^`) is never a comment. A door
-    asked to refuse at once (`--no-wait`, a Rust `wait: false` outside a string) is red too: the door waits, and
+    asked to refuse at once (`--no-wait`, a Rust `wait: false`, outside quotes) is red too: the door waits, and
     refuses by itself only what can never fit the machine. Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`,
     `the_repository_passes_its_own_gates`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
