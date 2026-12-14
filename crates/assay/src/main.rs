@@ -534,9 +534,10 @@ fn order(b: &Bench) {
     let list = std::fs::read_to_string(b.root.join(&b.s.work_list)).unwrap_or_default();
     if !m.queued_red.is_empty() {
         // 🛑 Never "run again" alone (2026-12-06: that order made one test replay three times on guessed fixes,
-        // the time went to watching the bench). One measured fix, one replay, and the NEXT TASK meanwhile.
+        // the time went to watching the bench; 2026-12-14: « replay ONCE » read as one replay PER red, a bench per
+        // fix). The measured fix JOINS the batch: the next run proves it with every other task written meanwhile.
         let next = plan::next_task(&list, &b.s.work_item, &b.s.refusal_skips).unwrap_or_else(|| format!("none: write the next one in {}", b.s.work_list));
-        say(&format!("ORDER: 1. MEASURE the cause of {} in the system (never guess). 2. Fix it, commit with a line `{} <command> => <what it showed>`. 3. `assay run` ONCE (its one free replay). 4. Do not watch it: next task now: {next}", m.queued_red.join(" "), assay_quota::PROOF));
+        say(&format!("ORDER: 1. MEASURE the cause of {} in the system (never guess). 2. Fix it (commit line `{} <command> => <what it showed>`). 3. Do NOT run again for this fix alone: write EVERY other task you can write now, then ONE run proves them all. Next task now: {next}", m.queued_red.join(" "), assay_quota::PROOF));
     } else if let Some(f) = m.flaky.first() {
         let t = assay_state::key(f);
         let msg: String = f.splitn(4, ' ').nth(3).unwrap_or("").chars().take(200).collect();
