@@ -81,7 +81,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `count-word` | The word after the number of tests run (`passed;`): zero counted is red. |
 | `fingerprint` | Prepare: command printing what the target holds; a change runs the step. A run may print `assay-reset <step>` and `assay-note <text>` (said in the log, C27). |
 | `before`, `after`, `after-budget` | Queue: command before playing; command reading the played output on stdin, and its budget. |
-| `unknown-code` | Exit code meaning "target unreachable": unknown, never green. |
+| `unknown-code` | Exit code meaning "target unreachable": unknown, never green, never red, for every step kind (prepare, batch, queue, background: one decision, `plan::exit_of`). |
 | `only-with` | Steps that must run in the same bench for this one to run. |
 | `mutation` | `judge`: this batch step also judges a mutation; `red-word` in its output = seen. |
 | `red-word` | The word of a red line, recalled before the verdict. |

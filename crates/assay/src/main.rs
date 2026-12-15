@@ -285,6 +285,9 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
         say(&format!("step {} green despite the mutation: the next step judges", st.name));
         return Ok(None);
     }
+    if unreachable(st, &r) {
+        return Ok(Some(UNKNOWN));
+    }
     if !r.ok() {
         say(&red_lines(&r.output, st.red_word.as_deref()));
         say(&format!("BENCH RED: {} ({})", st.name, cause_of(&r, st.limit_ms)));
@@ -303,6 +306,16 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
     Ok(None)
 }
 
+/// The step exited with its declared « target unreachable » code (`plan::exit_of`, every step kind): said, unknown.
+fn unreachable(st: &StepSettings, r: &assay_os::Ran) -> bool {
+    if plan::exit_of(r.code, r.timed_out, st.unknown_code) != plan::Exit::Unknown {
+        return false;
+    }
+    say(&red_lines(&r.output, None));
+    say(&format!("UNKNOWN: {} could not reach its target (code {:?}); nothing played", st.name, r.code));
+    true
+}
+
 fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     let fp = shell(b, st.fingerprint.as_deref().unwrap_or(""), st.limit_ms)?;
     if fp.code != Some(0) {
@@ -316,9 +329,7 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     let start = Instant::now();
     let r = shell(b, &st.run, st.limit_ms)?;
     let ms = start.elapsed().as_millis() as u64;
-    if r.code.is_some() && r.code == st.unknown_code {
-        say(&red_lines(&r.output, None));
-        say(&format!("UNKNOWN: {} could not reach its target (code {:?}); nothing played", st.name, r.code));
+    if unreachable(st, &r) {
         return Ok(Some(UNKNOWN));
     }
     if r.code != Some(0) {
@@ -441,10 +452,10 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     print!("{}", r.output);
     // C28: the findings `assay between` said during the run, recalled before the verdict.
     b.findings.extend(assay_findings::lines(&r.output));
-    let mut code = match r.code {
-        Some(0) if !r.timed_out => GREEN,
-        c if c.is_some() && c == st.unknown_code => UNKNOWN,
-        _ => RED,
+    let mut code = match plan::exit_of(r.code, r.timed_out, st.unknown_code) {
+        plan::Exit::Green => GREEN,
+        plan::Exit::Unknown => UNKNOWN,
+        plan::Exit::Red => RED,
     };
     say(&format!("tests played ({ms} ms)"));
     let (outcomes, refused) = if matches!(front_kind, Front::Auto(_) | Front::Named(_)) { (plan::outcomes(&r.output), false) } else { judge_run(b, st, plan::outcomes(&r.output))? };
@@ -1304,7 +1315,7 @@ fn background(dir: &Path, step: &str) -> i32 {
             return GREEN;
         }
         let outcomes = plan::outcomes(&r.output);
-        if outcomes.is_empty() && r.code.is_some() && r.code == st.unknown_code {
+        if plan::queue_stops(outcomes.len(), plan::exit_of(r.code, r.timed_out, st.unknown_code)) {
             journal(&b, &format!("queue stopped before {t}"), &r.output);
             return GREEN;
         }
@@ -1775,6 +1786,23 @@ mod tests {
         assert!(init_on(&d).unwrap_err().contains("never overwrites"));
         assert_eq!(std::fs::read_to_string(d.join("assay.conf")).unwrap(), "mine\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// C19: a step's declared « target unreachable » code is unknown on every path that calls `unreachable` (prepare
+    /// and batch). Sabotage (2026-12-15): the batch kind read `unknown-code` nowhere, a hardware profile that could
+    /// not run (queue not empty, code 3) ended the bench RED.
+    #[test]
+    fn the_declared_unknown_code_is_unknown_on_the_batch_and_prepare_paths() {
+        let text = include_str!("../../../assay.conf");
+        let s = super::settings::read(&assay_config::parse(text).unwrap()).unwrap();
+        let mut st = s.steps[0].clone();
+        st.unknown_code = Some(3);
+        let ran = |code| assay_os::Ran { code, timed_out: false, millis: 1, output: String::new() };
+        assert!(super::unreachable(&st, &ran(Some(3))));
+        assert!(!super::unreachable(&st, &ran(Some(1))), "another code stays red");
+        assert!(!super::unreachable(&st, &ran(Some(0))));
+        st.unknown_code = None;
+        assert!(!super::unreachable(&st, &ran(Some(3))), "an undeclared code stays red");
     }
 
     /// C13: a step AT its budget holds; one millisecond over is the alarm, said once and kept for the verdict.

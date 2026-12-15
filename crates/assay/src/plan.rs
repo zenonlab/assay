@@ -155,6 +155,37 @@ pub enum FrontMarker {
     Unknown,
 }
 
+/// What a step's exit says. ONE decision for every kind of step (prepare, batch, queue, background): the
+/// batch kind once read `unknown-code` nowhere, and a profile that could not reach its virtual PC (code 3, declared
+/// unknown) ended the bench RED (2026-12-15).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Exit {
+    Green,
+    /// The step declared this code « target unreachable » (`unknown-code`): unknown, never green, never red.
+    Unknown,
+    Red,
+}
+
+pub fn exit_of(code: Option<i32>, timed_out: bool, unknown_code: Option<i32>) -> Exit {
+    if timed_out {
+        return Exit::Red;
+    }
+    if code == Some(0) {
+        return Exit::Green;
+    }
+    // `is_some`: no code (killed by a signal) never equals an undeclared unknown code.
+    if code.is_some() && code == unknown_code {
+        return Exit::Unknown;
+    }
+    Exit::Red
+}
+
+/// C11: the background queue stops (tests kept, said) when its runner reached no target for this test: no verdict
+/// printed AND the declared unknown code. A runner that printed verdicts is judged by them, whatever its code.
+pub fn queue_stops(verdicts: usize, exit: Exit) -> bool {
+    verdicts == 0 && exit == Exit::Unknown
+}
+
 pub fn front_marker(marker: bool, holder: Option<bool>) -> FrontMarker {
     if !marker {
         return FrontMarker::Absent;
@@ -292,6 +323,21 @@ pub fn mutation_base(proof: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotage (2026-12-15): the batch kind ignored `unknown-code`, a declared « unreachable » ended the bench red.
+    #[test]
+    fn a_declared_unknown_code_is_unknown_for_every_step_never_red_never_green() {
+        assert_eq!(exit_of(Some(0), false, Some(3)), Exit::Green);
+        assert_eq!(exit_of(Some(0), true, Some(3)), Exit::Red, "cut by its limit is never green");
+        assert_eq!(exit_of(Some(3), false, Some(3)), Exit::Unknown);
+        assert_eq!(exit_of(Some(3), true, Some(3)), Exit::Red, "cut by its limit is red even on the unknown code");
+        assert_eq!(exit_of(Some(3), false, None), Exit::Red, "an undeclared code is red");
+        assert_eq!(exit_of(Some(1), false, Some(3)), Exit::Red);
+        assert_eq!(exit_of(None, false, None), Exit::Red, "killed by a signal is never an undeclared unknown");
+        assert!(queue_stops(0, Exit::Unknown), "no verdict and unreachable: the queue stops, tests kept");
+        assert!(!queue_stops(1, Exit::Unknown), "verdicts printed are judged");
+        assert!(!queue_stops(0, Exit::Red), "a red runner is a red test, never a silent stop");
+    }
 
     #[test]
     fn a_front_marker_whose_lock_is_free_is_a_dead_benchs_leftover_never_a_reason_to_yield() {
