@@ -206,6 +206,23 @@ pub fn probe(text: &str) -> Option<Vec<(String, String)>> {
     (!lines.is_empty()).then(|| key_values(&lines))
 }
 
+/// C28 noise, for EVERY project: before the first test the launcher reads its probe TWICE, nothing in between (two
+/// `assay-probe` lines, one read per line). A key whose value differs is a program's chatter (a timestamp, a warning),
+/// never the state: each later test would be judged on it and go red for nothing. Paid on 2026-12-15 in a downstream
+/// project: timestamped warnings in a sound key, 5 routes red. One read = stability NOT MEASURED, refused as well.
+/// ⚠️ NEVER accept a single read here: a launcher that forgets the second read would bring the class back in silence.
+pub fn steady(text: &str) -> Result<(), String> {
+    let reads: Vec<Vec<(String, String)>> = text.lines().filter_map(|l| l.trim_end_matches('\r').strip_prefix("assay-probe ")).map(|l| key_values(&[l])).collect();
+    let [first, .., last] = reads.as_slice() else {
+        return Err("the probe is read once before the first test: read it twice (two `assay-probe` lines, nothing between) so its stability is measured".to_string());
+    };
+    let noisy: Vec<String> = changes(first, last).into_iter().map(|c| c.key).collect();
+    if noisy.is_empty() {
+        return Ok(());
+    }
+    Err(format!("probe key(s) {} changed between two reads with no test between: a program's chatter, not the state (send its stderr elsewhere)", noisy.join(", ")))
+}
+
 /// The probe as `between` keeps it (`render_probe`): one `key=value` per line.
 pub fn stored(text: &str) -> Vec<(String, String)> {
     key_values(&text.lines().map(|l| l.trim_end_matches('\r')).collect::<Vec<_>>())
@@ -473,6 +490,16 @@ mod tests {
         let p = policy(&s(&["state=off", "contagion=off", "mute=off", "stale=off"]), None, &[], &s(&["state", "54-relance", "pid", "r"])).unwrap();
         assert_eq!(p.dead_allows(&|t| t == "54-relance"), Vec::<String>::new());
         assert_eq!(p.dead_allows(&|_| false), ["state 54-relance pid"]);
+    }
+
+    /// Sabotage: one read accepted (stability never measured), or a changed key let through (noise judged as state).
+    #[test]
+    fn a_probe_key_that_changes_with_no_test_between_two_reads_is_noise_never_state() {
+        assert!(steady("assay-probe a=1 b=2\n").unwrap_err().contains("read once"));
+        assert!(steady("x\n").is_err(), "no read at all");
+        let e = steady("assay-probe a=1 b=W_02:08:42\nvert\r\nassay-probe a=1 b=W_02:08:45\n").unwrap_err();
+        assert!(e.contains("key(s) b changed"), "{e}");
+        assert_eq!(steady("assay-probe a=1 b=2\nassay-probe a=1 b=2\r\n"), Ok(()));
     }
 
     /// Sabotage: `repairs-red` read as a plain repair (the culprit stays green), or as a plain refusal (the tests

@@ -1106,7 +1106,14 @@ fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
                 return REFUSED;
             }
             if test == "-" {
-                return GREEN;
+                // C28 noise: a key that changes with no test between two reads would make every test red for nothing.
+                return match assay_findings::steady(input) {
+                    Ok(()) => GREEN,
+                    Err(e) => {
+                        say(&format!("REFUSED: {e}"));
+                        REFUSED
+                    }
+                };
             }
             assay_findings::judge_state(&s.findings, test, &assay_findings::changes(&before, &after))
         }
@@ -1737,7 +1744,9 @@ mod tests {
         std::fs::write(d.join("assay.conf"), conf).unwrap();
         let kept = || std::fs::read_to_string(d.join(".git/assay/probe")).unwrap_or_default().trim_end().to_string() + "\n";
         assert_ne!(between_on(&d, "q", "-", "noise=1\n"), super::GREEN, "no baseline without a probe line");
-        assert_eq!(between_on(&d, "q", "-", "assay-probe k=1 bad=1\n"), super::GREEN);
+        assert_eq!(between_on(&d, "q", "-", "assay-probe k=1 bad=1\n"), super::REFUSED, "one read: stability not measured");
+        assert_eq!(between_on(&d, "q", "-", "assay-probe k=1 bad=1\nassay-probe k=1 bad=9\n"), super::REFUSED, "bad changed between two reads: noise");
+        assert_eq!(between_on(&d, "q", "-", "assay-probe k=1 bad=1\nassay-probe k=1 bad=1\n"), super::GREEN);
         assert_eq!(kept(), "bad=1\nk=1\n");
         assert_eq!(between_on(&d, "q", "t1", "vert ok\nassay-probe k=2 bad=1\n"), 0, "k changed: repaired, go on");
         assert_eq!(between_on(&d, "q", "t2", "assay-probe k=2 bad=2\n"), 1, "a failed repair is red");

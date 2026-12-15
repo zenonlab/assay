@@ -174,8 +174,11 @@ C28 FINDINGS: what a test did BEYOND its verdict, one rule set for every project
     so the tests after it run on the delivered state; every repair command sees `ASSAY_KEY` and `ASSAY_BEFORE`). A mode that means nothing for its kind is refused (a mute red is never
     repaired or skipped). Typed exceptions `findings-allow kind test key 'reason'` (key `-` for a contagion): an
     allowed state change is still repaired, never a finding; an exception naming a test the step lacks is dead,
-    refused. `between` exits 0 go on, 1 the test is red (`assay-red:` line), 2 stop playing. Tests:
-    `crates/assay-findings` (`a_changed_state_follows_its_mode`, `a_contagion_names_the_test_before_it`,
+    refused. Before the first test (`between <step> -`) the probe is read TWICE, nothing between (two `assay-probe`
+    lines): one read, or a key whose value differs, is refused by name (a program's chatter, never the state).
+    `between` exits 0 go on, 1 the test is red (`assay-red:` line), 2 stop playing. Tests:
+    `crates/assay-findings` (`a_probe_key_that_changes_with_no_test_between_two_reads_is_noise_never_state`,
+    `a_changed_state_follows_its_mode`, `a_contagion_names_the_test_before_it`,
     `every_kind_is_declared_once_with_a_mode_that_means_something`, `a_residue_reds_its_test_by_name_and_is_put_back_for_the_next`).
 
 C29 `assay init`: the `assay.conf` of a Rust repository comes from ONE template (`crates/assay/template.conf`,
