@@ -81,6 +81,13 @@ fn shell(b: &Bench, line: &str, limit_ms: u64) -> Result<assay_os::Ran, String> 
     shell_with(b, line, limit_ms, vec![])
 }
 
+/// A queue step's runner: it also sees `ASSAY_LANES`, how many tests it plays at once (assay.conf `lanes`, THE one
+/// source: the plan counts wall time on it, C4). WARNING: every queue run goes through here (foreground, contagion
+/// replay, background queue), never `shell` alone: a runner told nothing would play one at a time, planned for N.
+fn shell_queue(b: &Bench, st: &StepSettings, line: &str) -> Result<assay_os::Ran, String> {
+    shell_with(b, line, st.limit_ms, vec![("ASSAY_LANES".to_string(), st.lanes.to_string())])
+}
+
 /// Every project command sees the bench's tree, state folder and steps; a selector also sees its base.
 fn shell_with(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String)>) -> Result<assay_os::Ran, String> {
     env.extend([
@@ -431,6 +438,8 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
                 exists: &exists,
                 measured: &measured,
                 ceiling_ms: &ceiling,
+                lanes: st.lanes,
+                all: st.foreground_all,
             };
             // Repair (C9): the reds alone; the rest queued by rank, like a normal run would rank it.
             let (front, back) = if matches!(front_kind, Front::Repair) { assay_queue::repair(&r) } else { assay_queue::choose(&r) };
@@ -447,7 +456,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let line = plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args);
     b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
     let start = Instant::now();
-    let r = shell(b, &line, st.limit_ms)?;
+    let r = shell_queue(b, st, &line)?;
     let ms = start.elapsed().as_millis() as u64;
     print!("{}", r.output);
     // C28: the findings `assay between` said during the run, recalled before the verdict.
@@ -1021,11 +1030,19 @@ fn judge_run(b: &mut Bench, st: &StepSettings, outcomes: Vec<Outcome>) -> Result
     let typ = |t: &str| assay_findings::typical(&mem.measured(t));
     let order: Vec<(String, u64)> = outcomes.iter().filter(|o| o.verdict != Verdict::Unknown).map(|o| (o.test.clone(), o.millis)).collect();
     let Some((culprit, slowed)) = assay_findings::contagion(&order, &typ, &p) else { return Ok((outcomes, refused)) };
+    // 🛑 An ISOLATED step (each test on its own throwaway copy, several at once): a slow run is load, never a contagion
+    // (15/12/2026: 37, 07, 09 slowed while 37 burnt 11 s of processor on its copy, « preparation » accused).
+    if let Some(why) = &st.isolated {
+        let l = assay_findings::load_line(&slowed, why);
+        say(&l);
+        b.findings.push(l);
+        return Ok((outcomes, refused));
+    }
     // The proof: the first slowed test, ALONE. One test replayed, only when a contagion is seen.
     let first = slowed[0].clone();
     let line = plan::command_line(&st.run, Some(std::slice::from_ref(&first)), &st.test_arg, &st.all_args);
-    let alone = shell(b, &line, st.limit_ms).ok().and_then(|r| plan::outcomes(&r.output).into_iter().find(|o| o.test == first && o.verdict == Verdict::Green));
-    let proof = alone.map(|o| assay_findings::proven(o.millis, typ(&first), &p));
+    let alone = shell_queue(b, st, &line).ok().and_then(|r| plan::green_millis(&plan::outcomes(&r.output), &first));
+    let proof = alone.map(|ms| assay_findings::proven(ms, typ(&first), &p));
     let (l, r) = assay_findings::contagion_line(&p, &culprit, &slowed, proof);
     say(&l);
     b.findings.push(l);
@@ -1318,7 +1335,7 @@ fn background(dir: &Path, step: &str) -> i32 {
         }
         let _ = b.state.write(assay_state::name::LAST_RUN, &date());
         let line = plan::command_line(&st.run, Some(std::slice::from_ref(&t)), &st.test_arg, &st.all_args);
-        let r = match shell(&b, &line, st.limit_ms) {
+        let r = match shell_queue(&b, &st, &line) {
             Ok(r) => r,
             Err(e) => {
                 journal(&b, &format!("queue stopped before {t}: the runner could not start ({e}); tests kept for the next bench"), "");
@@ -1817,6 +1834,33 @@ mod tests {
         assert!(!super::unreachable(&st, &ran(Some(0))));
         st.unknown_code = None;
         assert!(!super::unreachable(&st, &ran(Some(3))), "an undeclared code stays red");
+    }
+
+    /// C28 `isolated`: read on a queue step with its reason; refused without a reason or on a batch step; a slow run in
+    /// such a step is said as LOAD, never a contagion. Sabotage: the reason not required, or kept on a batch step.
+    #[test]
+    fn an_isolated_queue_step_says_load_never_contagion() {
+        // The bench's own assay.conf (every global setting present): `build` is a batch step, `test` a queue step.
+        let text = include_str!("../../../assay.conf");
+        let with = |step: &str, extra: &str| text.replace(&format!("step {step}\n"), &format!("step {step}\n{extra}"));
+        let read = |t: &str| super::settings::read(&assay_config::parse(t).unwrap());
+        let queue = |t: &str| read(t).map(|s| s.steps.into_iter().find(|x| x.name == "test").expect("queue step test"));
+        assert_eq!(queue(text).unwrap().isolated, None);
+        let q = queue(&with("test", "isolated 'each test on its own throwaway copy'\n")).unwrap();
+        assert_eq!(q.isolated.as_deref(), Some("each test on its own throwaway copy"));
+        assert!(read(&with("test", "isolated ''\n")).unwrap_err().contains("takes its reason"));
+        assert!(read(&with("build", "isolated 'copies'\n")).unwrap_err().contains("is for a queue step"));
+        let l = assay_findings::load_line(&["37".to_string(), "07".to_string()], "copies");
+        assert!(l.contains("load: 37 07") && l.contains("(copies)") && !l.contains("contagion the") && !l.contains("refused"));
+        // C4 `lanes` and `foreground all`: a queue step only; 0 lanes and another word refused.
+        let q = queue(text).unwrap();
+        assert_eq!((q.lanes, q.foreground_all), (1, false), "defaults: one at a time, a bounded foreground");
+        let q = queue(&with("test", "lanes 3\nforeground all\n")).unwrap();
+        assert_eq!((q.lanes, q.foreground_all), (3, true));
+        assert!(read(&with("test", "lanes 0\n")).unwrap_err().contains("1 at least"));
+        assert!(read(&with("test", "foreground some\n")).unwrap_err().contains("the one value is `all`"));
+        assert!(read(&with("build", "lanes 2\n")).unwrap_err().contains("`lanes` is for a queue step"));
+        assert!(read(&with("build", "foreground all\n")).unwrap_err().contains("is for a queue step"));
     }
 
     /// C13: a step AT its budget holds; one millisecond over is the alarm, said once and kept for the verdict.

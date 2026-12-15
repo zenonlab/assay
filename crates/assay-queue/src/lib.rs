@@ -10,8 +10,10 @@ use std::collections::HashSet;
 
 use assay_state::{Outcome, Verdict, key};
 
-/// Longest a red message is kept, in characters: a state line stays one short line.
-pub const MESSAGE_CHARS: usize = 300;
+/// Longest a red message is kept, in characters: the WHOLE evidence of a red, so a flaky test keeps the cause its
+/// red named. At 300, a route that names each lost step (about 1,500 characters) lost the step that failed, and
+/// its flaky record could no longer be explained. Bounded all the same: one line per red or flaky test only.
+pub const MESSAGE_CHARS: usize = 2000;
 /// Green durations remembered per test.
 pub const KEPT_DURATIONS: usize = 3;
 
@@ -35,27 +37,43 @@ pub struct Request<'a> {
     pub exists: &'a dyn Fn(&str) -> bool,
     pub measured: &'a dyn Fn(&str) -> Vec<u64>,
     pub ceiling_ms: &'a dyn Fn(&str) -> u64,
+    /// Tests the runner plays AT ONCE (assay.conf `lanes`, 1 = one after the other): the plan counts WALL time.
+    pub lanes: usize,
+    /// assay.conf `foreground all`: every candidate runs in the foreground, the queue stays empty.
+    pub all: bool,
+}
+
+/// WALL time of tests played in this order by `lanes` runners, each next test taken by the first one free (list
+/// scheduling: what a runner playing N at once does). 1 lane = the plain sum. Pure, tested.
+pub fn wall_ms(durations: impl IntoIterator<Item = u64>, lanes: usize) -> u64 {
+    let mut free = vec![0u64; lanes.max(1)];
+    for ms in durations {
+        let first = free.iter_mut().min().expect("one lane at least");
+        *first += ms;
+    }
+    free.into_iter().max().unwrap_or(0)
 }
 
 /// (foreground, new background queue). Rank 0 = priority or never measured, 1 = background red,
 /// 2 = this change, 3 = queue; a test keeps its strongest rank; equal rank: shortest first.
 /// Rank 0 runs up to `first_rank_budgets` budgets; the others while the budget holds; the first
 /// always runs. A test that does not fit does not stop the scan: a shorter one may still fit.
+/// Budgets are WALL time over `lanes` runners (`wall_ms`); `all` = every candidate in the foreground.
 pub fn choose(r: &Request) -> (Vec<String>, Vec<String>) {
     let (mut front, mut back) = (Vec::new(), Vec::new());
-    let (mut sum, mut sum0, mut n, mut n0) = (0u64, 0u64, 0usize, 0usize);
+    let (mut taken, mut taken0): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    let with = |v: &[u64], ms: u64| wall_ms(v.iter().copied().chain([ms]), r.lanes);
     for (rank, ms, t) in ranked(r) {
-        let fits = if rank == 0 {
-            sum0 + ms <= r.first_rank_budgets * r.budget_ms || n0 == 0
-        } else {
-            sum + ms <= r.budget_ms || n == 0
-        };
+        let fits = r.all
+            || if rank == 0 {
+                with(&taken0, ms) <= r.first_rank_budgets * r.budget_ms || taken0.is_empty()
+            } else {
+                with(&taken, ms) <= r.budget_ms || taken.is_empty()
+            };
         if fits {
-            sum += ms;
-            n += 1;
+            taken.push(ms);
             if rank == 0 {
-                sum0 += ms;
-                n0 += 1;
+                taken0.push(ms);
             }
             front.push(t);
         } else {
@@ -71,7 +89,7 @@ pub fn choose(r: &Request) -> (Vec<String>, Vec<String>) {
 /// WARNING: paid 2026-12-10: rank 0 planned 59.7 s (within 4 budgets of 20 s), judged against 30 s ⇒ every
 /// bench with new or changed tests ended RED by construction, the alarm said nothing true.
 pub fn allowance_ms(r: &Request, front: &[String], budget_ms: u64, reserve_ms: u64) -> u64 {
-    let planned: u64 = front.iter().map(|t| estimate(&(r.measured)(t), (r.ceiling_ms)(t))).sum();
+    let planned = wall_ms(front.iter().map(|t| estimate(&(r.measured)(t), (r.ceiling_ms)(t))), r.lanes);
     budget_ms.max(planned.saturating_add(reserve_ms))
 }
 
@@ -206,6 +224,8 @@ mod tests {
             exists: &|t| t != "gone",
             measured: &measured,
             ceiling_ms: &|_| 60_000,
+            lanes: 1,
+            all: false,
         })
     }
 
@@ -248,10 +268,47 @@ mod tests {
             exists: &|_| true,
             measured: &measured,
             ceiling_ms: &|_| 60_000,
+            lanes: 1,
+            all: false,
         };
         assert_eq!(allowance_ms(&r, &v(&["n1", "n2", "n3"]), 30_000, 10_000), 55_000, "rank 0 planned 45 s: allowed 45 + reserve");
         assert_eq!(allowance_ms(&r, &v(&["old"]), 30_000, 10_000), 30_000, "a small plan keeps the plain budget");
         assert_eq!(allowance_ms(&r, &v(&["never"]), 30_000, 10_000), 70_000, "never measured: its ceiling");
+    }
+
+    /// `lanes`: a runner playing N tests at once fills its budget in WALL time; `foreground all` leaves no queue;
+    /// the allowance is the planned wall time (15/12/2026: 3 VM copies at once, the plan counted their sum, the
+    /// background queue kept verdicts the pass needed).
+    #[test]
+    fn lanes_plan_wall_time_and_all_leaves_no_queue() {
+        assert_eq!(wall_ms([3000, 1000, 1000, 1000], 1), 6000, "one lane = the sum");
+        assert_eq!(wall_ms([3000, 1000, 1000, 1000], 3), 3000, "three lanes: the free one takes the next");
+        assert_eq!(wall_ms([1000, 1000, 1000, 1000], 3), 2000, "the fourth waits for the first free");
+        assert_eq!(wall_ms([], 3), 0);
+        assert_eq!(wall_ms([5], 0), 5, "no lane counts as one");
+        let m = memory(&["a 4000", "b 4000", "c 4000", "d 4000"]);
+        let measured = |t: &str| m.measured(t);
+        let (sel, none) = (v(&["a", "b", "c", "d"]), v(&[]));
+        let req = |lanes: usize, all: bool| Request {
+            budget_ms: 8000,
+            first_rank_budgets: 4,
+            priority: &none,
+            selection: &sel,
+            queued: &none,
+            queued_red: &none,
+            exists: &|_| true,
+            measured: &measured,
+            ceiling_ms: &|_| 60_000,
+            lanes,
+            all,
+        };
+        assert_eq!(choose(&req(1, false)), (v(&["a", "b"]), v(&["c", "d"])), "one lane: 8 s of sum");
+        assert_eq!(choose(&req(2, false)).0.len(), 4, "two lanes: 8 s of wall time holds all four");
+        assert_eq!(choose(&req(3, false)), (v(&["a", "b", "c", "d"]), v(&[])), "a fourth on a free lane at 4 s ends at 8 s");
+        let small = Request { budget_ms: 1000, ..req(1, true) };
+        assert_eq!(choose(&small), (v(&["a", "b", "c", "d"]), v(&[])), "all: nothing queued, whatever the budget");
+        assert_eq!(allowance_ms(&small, &v(&["a", "b", "c", "d"]), 1000, 500), 16_500, "allowed: the planned wall + reserve");
+        assert_eq!(allowance_ms(&req(3, true), &v(&["a", "b", "c", "d"]), 1000, 500), 8500, "three lanes: 8 s of wall + reserve");
     }
 
     #[test]
@@ -275,6 +332,8 @@ mod tests {
             exists: &|t| t != "gone",
             measured: &measured,
             ceiling_ms: &|_| 60_000,
+            lanes: 1,
+            all: false,
         });
         assert_eq!(front, v(&["r"]), "the reds alone, a vanished one forgotten");
         assert_eq!(back, v(&["new", "z", "a", "b"]), "never measured first (rank 0), then shortest; nothing lost");
@@ -316,6 +375,18 @@ mod tests {
         m.record(&[out("b", Verdict::Red, 10, "x")], "k1", "d1");
         m.record(&[out("b", Verdict::Green, 10, "")], "k2", "d2");
         assert!(m.flaky.is_empty(), "code changed between red and green: a real fix");
+    }
+
+    #[test]
+    fn a_flaky_test_keeps_its_whole_red_evidence_and_no_more() {
+        let long = format!("{}CAUSE", "step; ".repeat(250));
+        let mut m = Memory::default();
+        m.record(&[out("a", Verdict::Red, 10, &long)], "k1", "d1");
+        m.record(&[out("a", Verdict::Green, 10, "")], "k1", "d2");
+        assert!(m.flaky[0].ends_with("CAUSE"), "the cause at the end of a long red is kept");
+        m.record(&[out("b", Verdict::Red, 10, &"x".repeat(MESSAGE_CHARS + 50))], "k1", "d1");
+        let kept = m.red_keys.iter().find(|l| key(l) == "b").map(|l| l.len()).unwrap_or(0);
+        assert_eq!(kept, "b k1 ".len() + MESSAGE_CHARS, "bounded all the same");
     }
 
     #[test]

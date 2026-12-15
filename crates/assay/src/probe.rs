@@ -66,6 +66,8 @@ fn choose_on(st: &State, budget_ms: u64, first_rank_budgets: u64) -> Result<Vec<
         exists: &exists,
         measured: &measured,
         ceiling_ms: &ceiling,
+        lanes: 1,
+        all: false,
     });
     mem.queued = back;
     save(st, &mem)?;
@@ -162,6 +164,19 @@ mod tests {
         st.write(assay_state::name::TESTS, "t1 5000\n").unwrap();
         st.write(assay_state::name::SELECTION, "t1 ghost\n").unwrap();
         assert_eq!(choose_on(&st, 10_000, 1).unwrap(), ["t1"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The probe replays the OLD bench's plan: one lane, a queue for what does not fit (never `foreground all`).
+    #[test]
+    fn the_probe_plans_one_lane_and_leaves_a_queue() {
+        let d = std::env::temp_dir().join(format!("assay-probe-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let st = State::new(&d).unwrap();
+        st.write(assay_state::name::TESTS, "t1 8000\nt2 8000\nt3 8000\n").unwrap();
+        st.write(assay_state::name::SELECTION, "t1 t2 t3\n").unwrap();
+        let front = choose_on(&st, 10_000, 1).unwrap();
+        assert!(front.len() < 3, "everything in the foreground: {front:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

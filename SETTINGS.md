@@ -38,6 +38,9 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `slow-factor`, `slow-run` | Contagion judged only: a test is slow above this percent of its typical time (median of its last greens); this many slow in a row make a contagion. |
 | `repairs` | Pairs `key 'command'`: the command `assay between` runs when a test changed this probe key (`state=repair`). |
 | `repairs-red` | Pairs `key 'command'`: the test that changed this key is RED by name AND the command puts it back, so the next tests never inherit the residue (`state=refuse` or `state=repair`; a key is in `repairs` or `repairs-red`, never both). Optional. Both repair commands see `ASSAY_KEY` and `ASSAY_BEFORE` (the value before the test): they put back that value. |
+| `isolated` | Queue step only, `isolated 'reason'`: each test plays on its own throwaway copy of the system, several at once; a slow run is said as load, never a contagion (C28). Reason required. |
+| `lanes` | Queue step only, `lanes N` (default 1): tests its runner plays at once, given to it as `ASSAY_LANES`; the foreground is planned and judged in wall time (C4, C13). |
+| `foreground` | Queue step only, `foreground all`: every selected test runs in the foreground, nothing queued; allowed time = the planned wall time + `reserve` (C4). |
 | `findings-allow` | Groups `kind test key 'reason'` (key `-` for a contagion): a typed exception; a test the step lacks = dead, refused. |
 | `stale-check` | Stale judged only: command printing one line per artifact older than its sources (`<artifact> <why>`), nothing when fresh. |
 | `stale-repair` | `stale=repair` only: command that rebuilds what `stale-check` named; checked again after. |

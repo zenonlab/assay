@@ -414,6 +414,13 @@ pub fn contagion_line(p: &Policy, culprit: &str, slowed: &[String], proof: Optio
     (format!("{PREFIX}contagion {who}: {} slower than their usual time right after it, {proof_word}; {what}", slowed.join(" ")), refused)
 }
 
+/// The line of a slow run in an ISOLATED step (each test on its own throwaway copy, several at once): nothing crosses
+/// from one test to the next, so the run is LOAD (tests sharing the machine at the same moment), never a contagion:
+/// said, never refused, never skipped, never replayed; the step's budget (C13) judges the time. Pure, tested.
+pub fn load_line(slowed: &[String], why: &str) -> String {
+    format!("{PREFIX}load: {} slower than their usual time while other copies played ({why}): no contagion possible, the step budget judges the time", slowed.join(" "))
+}
+
 /// A red that says nothing: the reader cannot tell what broke. Its line and whether it refuses.
 pub fn mute_line(p: &Policy, test: &str) -> Option<(String, bool)> {
     match p.mode(Kind::Mute) {

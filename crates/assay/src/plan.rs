@@ -44,6 +44,12 @@ pub fn step_end(c: i32, mutating: bool) -> (bool, bool) {
 
 /// Runner protocol: `assay: <test> green|red|unknown <millis>` per test played, and
 /// `assay-red: <test> <message>` for the first red line of a test (C16).
+/// The time of `test` when it ran GREEN in this output (pure): the contagion proof replays one test alone and reads
+/// only its own green verdict, never another test's, never a red one.
+pub fn green_millis(outs: &[Outcome], test: &str) -> Option<u64> {
+    outs.iter().find(|o| o.test == test && o.verdict == Verdict::Green).map(|o| o.millis)
+}
+
 pub fn outcomes(output: &str) -> Vec<Outcome> {
     let mut out: Vec<Outcome> = Vec::new();
     for l in output.lines().map(|l| l.trim_end_matches('\r')) {
@@ -322,6 +328,15 @@ pub fn mutation_base(proof: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_proof_reads_only_its_own_green_time() {
+        let o = |t: &str, v: Verdict, ms: u64| Outcome { test: t.into(), verdict: v, millis: ms, message: String::new() };
+        let outs = [o("other", Verdict::Green, 1), o("t", Verdict::Red, 2), o("t", Verdict::Green, 3)];
+        assert_eq!(super::green_millis(&outs, "t"), Some(3));
+        assert_eq!(super::green_millis(&outs[..2], "t"), None, "a red alone proves nothing");
+        assert_eq!(super::green_millis(&outs[..1], "t"), None, "another test's time is never taken");
+    }
+
     use super::*;
 
     /// Sabotage (2026-12-15): the batch kind ignored `unknown-code`, a declared « unreachable » ended the bench red.

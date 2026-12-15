@@ -64,6 +64,14 @@ pub struct StepSettings {
     pub red_word: Option<String>,
     /// Queue step: foreground time kept for the step's own preparation, out of its budget.
     pub reserve_ms: u64,
+    /// Queue step whose tests each play on their OWN throwaway copy of the system, several at once (`isolated
+    /// 'reason'`): no test can leave anything to the next, so a run of slow tests is LOAD, never a contagion (C28).
+    pub isolated: Option<String>,
+    /// Queue step: tests its runner plays AT ONCE (`lanes N`, default 1; given to the runner as `ASSAY_LANES`, the one
+    /// source): the foreground is planned and judged in WALL time (C4, C13).
+    pub lanes: usize,
+    /// Queue step `foreground all`: every selected test runs in the foreground, the pass gives every verdict (C4).
+    pub foreground_all: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +171,29 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         judges_mutation: s.text("mutation") == Ok("judge"),
         red_word: opt(s, "red-word"),
         reserve_ms: if kind == Kind::Queue { s.number("reserve")? } else { 0 },
+        isolated: match (s.has("isolated"), &kind) {
+            (false, _) => None,
+            // Its words, quotes taken off (`'a reason'` reads `a reason`), never the raw text.
+            (true, Kind::Queue) => match s.words("isolated").join(" ") {
+                r if !r.trim().is_empty() => Some(r),
+                _ => return Err(format!("REFUSED: step {}: `isolated` takes its reason (how each test gets its own system)", s.name)),
+            },
+            (true, _) => return Err(format!("REFUSED: step {}: `isolated` is for a queue step (tests that play one after another)", s.name)),
+        },
+        lanes: match (s.has("lanes"), &kind) {
+            (false, _) => 1,
+            (true, Kind::Queue) => match s.number("lanes")? {
+                0 => return Err(format!("REFUSED: step {}: `lanes` is 1 at least (tests played at once)", s.name)),
+                n => n as usize,
+            },
+            (true, _) => return Err(format!("REFUSED: step {}: `lanes` is for a queue step", s.name)),
+        },
+        foreground_all: match (opt(s, "foreground").as_deref(), &kind) {
+            (None, _) => false,
+            (Some("all"), Kind::Queue) => true,
+            (Some("all"), _) => return Err(format!("REFUSED: step {}: `foreground all` is for a queue step", s.name)),
+            (Some(o), _) => return Err(format!("REFUSED: step {}: `foreground {o}`: the one value is `all`", s.name)),
+        },
         kind,
     })
 }

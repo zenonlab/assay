@@ -25,6 +25,10 @@ C4  BOUNDED foreground: the step's budget; rank 0 (new, changed, never measured)
     `first-rank-budgets` budgets, rank 1 background reds, rank 2 this change, rank 3 the queue; equal rank:
     shortest first, then by name; the first always runs; everything else goes to the background queue, nothing is lost.
     A queue's test is a test file, or a crate (`select crates`: no header, ceiling = the step's).
+    A runner that plays N tests at once (`lanes N`, given to it as `ASSAY_LANES`, the one source) is planned and
+    judged in WALL time: each next test taken by the first free lane (`assay_queue::wall_ms`). `foreground all`:
+    every candidate runs in the foreground, the queue stays empty, the pass gives every verdict (a background queue
+    stops at any file change, C11). Test: `assay_queue::tests::lanes_plan_wall_time_and_all_leaves_no_queue`.
 C5  Estimated duration = the LONGEST of the last 3 greens; never measured = the test's declared ceiling.
 C6  Stop at the first red in the foreground.
 C7  Test-time quota: a reservoir refilled by one second every `ratio` seconds, capped at `full`; only
@@ -37,7 +41,8 @@ C9  Repair: empty reservoir BUT background reds AND code key changed since the l
     before => the reds ALONE replay, ONCE; otherwise refused, the reason named. The order after a red
     says: measure, fix, replay once, and names the next task to do meanwhile. Every other test waits in
     the background queue in C4 rank order (a new test first), never in arrival order.
-C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key, date, red message),
+C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key, date, red message kept whole up to
+    2,000 characters, so the cause it named survives),
     cleared only by a command that writes the cause.
 C11 Background queue: one test at a time, one background run (kernel lock), yields as soon as a bench
     takes over (at its first preparation ahead of the queue step, never only at the queue: a deployment
@@ -181,7 +186,11 @@ C28 FINDINGS: what a test did BEYOND its verdict, one rule set for every project
     allowed state change is still repaired, never a finding; an exception naming a test the step lacks is dead,
     refused. Before the first test (`between <step> -`) the probe is read TWICE, nothing between (two `assay-probe`
     lines): one read, or a key whose value differs, is refused by name (a program's chatter, never the state).
-    `between` exits 0 go on, 1 the test is red (`assay-red:` line), 2 stop playing. Tests:
+    `between` exits 0 go on, 1 the test is red (`assay-red:` line), 2 stop playing. A queue step declared
+    `isolated 'reason'` plays each test on its OWN throwaway copy of the system, several at once: nothing crosses
+    from one test to the next, so a slow run there is LOAD (said `load:`, never refused, skipped nor replayed; the
+    step budget, C13, judges the time), never a contagion; `isolated` without a reason, or on another kind, is
+    refused (`an_isolated_queue_step_says_load_never_contagion`). Tests:
     `crates/assay-findings` (`a_probe_key_that_changes_with_no_test_between_two_reads_is_noise_never_state`,
     `a_changed_state_follows_its_mode`, `a_contagion_names_the_test_before_it`,
     `every_kind_is_declared_once_with_a_mode_that_means_something`, `a_residue_reds_its_test_by_name_and_is_put_back_for_the_next`).
