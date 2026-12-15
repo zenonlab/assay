@@ -1124,6 +1124,7 @@ fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
     };
     let before = state.read(assay_state::name::PROBE).map(|t| assay_findings::stored(&t)).unwrap_or_default();
     // ⚠️ No probe line = NOT MEASURED: the kept state stays the last one measured, never overwritten by « nothing ».
+    let mut measured: Option<Vec<(String, String)>> = None;
     let acts = match assay_findings::probe(input) {
         None if test == "-" => {
             say("REFUSED: no `assay-probe key=value` line on the input: the state before the first test is not measured");
@@ -1145,9 +1146,12 @@ fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
                     }
                 };
             }
-            assay_findings::judge_state(&s.findings, test, &assay_findings::changes(&before, &after))
+            let acts = assay_findings::judge_state(&s.findings, test, &assay_findings::changes(&before, &after));
+            measured = Some(after);
+            acts
         }
     };
+    let mut repaired: Vec<(String, String)> = Vec::new();
     let mut b = Bench::new(root, state, s);
     b.steps = step.to_string();
     let mut failed: Option<String> = None;
@@ -1162,11 +1166,21 @@ fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
                     Ok(r) => Some(plan::red_lines(&r.output, None).lines().next().unwrap_or("no output").trim().to_string()),
                     Err(e) => Some(e.clone()),
                 };
-                if let Some(w) = why {
-                    say(&format!("{}state {test} {key}: repair FAILED ({command}): {w}", assay_findings::PREFIX));
-                    failed.get_or_insert(format!("the state it left ({key}) could not be put back: {w}"));
+                match why {
+                    Some(w) => {
+                        say(&format!("{}state {test} {key}: repair FAILED ({command}): {w}", assay_findings::PREFIX));
+                        failed.get_or_insert(format!("the state it left ({key}) could not be put back: {w}"));
+                    }
+                    None => repaired.push((key.clone(), before.clone())),
                 }
             }
+        }
+    }
+    // C28: a key put back is kept at its value before the test, never the leftover (else the next test is accused).
+    if let Some(after) = measured.filter(|_| !repaired.is_empty()) {
+        if let Err(e) = b.state.write(assay_state::name::PROBE, &assay_findings::render_probe(&assay_findings::kept_after_repairs(&after, &repaired))) {
+            say(&format!("REFUSED: probe not kept after its repair ({e})"));
+            return REFUSED;
         }
     }
     let code = assay_findings::exit_code(&acts, failed.is_some());
@@ -1839,9 +1853,12 @@ mod tests {
         assert_eq!(between_on(&d, "q", "-", "assay-probe k=1 bad=1\nassay-probe k=1 bad=1\n"), super::GREEN);
         assert_eq!(kept(), "bad=1\nk=1\n");
         assert_eq!(between_on(&d, "q", "t1", "vert ok\nassay-probe k=2 bad=1\n"), 0, "k changed: repaired, go on");
-        assert_eq!(between_on(&d, "q", "t2", "assay-probe k=2 bad=2\n"), 1, "a failed repair is red");
+        // Sabotage (2026-12-15, arch-config 38 then 31): the leftover kept as the state, the next test was accused
+        // of « changing » the key back to its delivered value.
+        assert_eq!(kept(), "bad=1\nk=1\n", "a repaired key is kept at the value put back, never at the leftover");
+        assert_eq!(between_on(&d, "q", "t2", "assay-probe k=1 bad=2\n"), 1, "a failed repair is red");
         assert_eq!(between_on(&d, "q", "t3", "vert ok\n"), 1, "no probe: not measured, red under repair");
-        assert_eq!(kept(), "bad=2\nk=2\n", "the kept state stays the last one measured");
+        assert_eq!(kept(), "bad=2\nk=1\n", "the kept state stays the last one measured, a failed repair keeps the leftover");
         assert_eq!(between_on(&d, "q", "54", "assay-probe k=3 bad=2\n"), 0, "the exception: repaired, never red");
         let _ = std::fs::remove_dir_all(&d);
     }

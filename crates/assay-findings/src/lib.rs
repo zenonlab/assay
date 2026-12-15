@@ -243,6 +243,16 @@ fn key_values(lines: &[&str]) -> Vec<(String, String)> {
     out
 }
 
+/// C28: the state kept after a test = what it left, except each key a repair PUT BACK, kept at the value it was put
+/// back to (`repaired`: key, value before the test). Keeping the leftover accused the next test of « changing » the
+/// key back (2026-12-15: arch-config 38 left a window, repaired, then 31 red for its absence). Empty value = no key.
+pub fn kept_after_repairs(after: &[(String, String)], repaired: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = after.iter().filter(|(k, _)| !repaired.iter().any(|(r, _)| r == k)).cloned().collect();
+    out.extend(repaired.iter().filter(|(_, v)| !v.is_empty()).cloned());
+    out.sort();
+    out
+}
+
 pub fn render_probe(p: &[(String, String)]) -> String {
     p.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
 }
@@ -433,6 +443,18 @@ mod tests {
     fn pol(f: &[&str]) -> Policy {
         let slow = (!f.contains(&"contagion=off")).then_some((150, 3));
         policy(&s(f), slow, &s(&["pid", "sh fix.sh"]), &s(&["state", "54-relance", "pid", "it restarts the session"])).unwrap()
+    }
+
+    /// Sabotage (2026-12-15): the leftover kept, the next test accused of putting the key back.
+    #[test]
+    fn a_key_put_back_is_kept_at_its_value_before_never_the_leftover() {
+        let p = |v: &[(&str, &str)]| v.iter().map(|(k, x)| (k.to_string(), x.to_string())).collect::<Vec<_>>();
+        let after = p(&[("windows", "coquille-reglages,"), ("sound", "50")]);
+        let kept = kept_after_repairs(&after, &p(&[("windows", "(none)")]));
+        assert_eq!(kept, p(&[("sound", "50"), ("windows", "(none)")]));
+        assert!(changes(&kept, &p(&[("sound", "50"), ("windows", "(none)")])).is_empty(), "the next test changes nothing");
+        assert_eq!(kept_after_repairs(&after, &p(&[("windows", "")])), p(&[("sound", "50")]), "a key absent before stays absent");
+        assert_eq!(kept_after_repairs(&after, &[]), p(&[("sound", "50"), ("windows", "coquille-reglages,")]));
     }
 
     #[test]

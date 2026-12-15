@@ -166,7 +166,8 @@ C28 FINDINGS: what a test did BEYOND its verdict, one rule set for every project
     its sources, judged before any step); effects declared (`state`: a probe the runner reads after each test and
     hands to `assay between <step> <test|->` on stdin as `assay-probe key=value` lines, `-` = the baseline before
     the first test; NO probe line = the state is NOT MEASURED, never « every key gone »: the kept state stays the
-    last measured one, refused under `refuse`/`repair`, never repaired; `contagion`:
+    last measured one, refused under `refuse`/`repair`, never repaired; a key a repair PUT BACK is kept at its
+    value before the test, never the leftover (else the next test is accused of putting it back); `contagion`:
     `slow-run` tests in a row each above `slow-factor` % of their typical time = the MEDIAN of their last greens,
     the culprit = the test right before them, `-` = the preparation, PROVEN by replaying the first slowed test
     ALONE, once); failure explained (`mute`: a red test that printed no cause). Every kind declared with its mode
