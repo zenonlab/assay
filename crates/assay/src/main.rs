@@ -53,12 +53,14 @@ struct Bench {
     fate: Option<Fate>,
     /// C14: the tests that played the mutant under play (`{tests}` of `blind-note`).
     mutant_tests: String,
+    /// C11: the kernel lock held while `front` exists (released on exit or death): what the queue reads.
+    front_lock: Option<assay_os::Lock>,
 }
 
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new() }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None }
     }
 }
 
@@ -389,6 +391,9 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
         .iter()
         .filter_map(|p| tests.iter().find(|(c, _)| &c.file == p).map(|(c, _)| c.name.clone()))
         .collect();
+    if b.front_lock.is_none() {
+        b.front_lock = assay_os::lock(&b.state.path(assay_state::name::FRONT_LOCK)).ok();
+    }
     b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
     b.queue_step = Some(st.name.clone());
     if let Some(before) = &st.before {
@@ -576,6 +581,7 @@ pub(crate) fn full_due(st: &assay_state::State, commit: &str, now: u64, ratio: u
 /// Every exit path of `run` (C14, C7, C12, C11).
 fn finish(b: &mut Bench, code: i32) -> i32 {
     let _ = b.state.remove(assay_state::name::FRONT);
+    b.front_lock = None;
     if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
         say(&m);
     }
@@ -657,6 +663,16 @@ fn end_idle(state: &assay_state::State) {
         // Waits for its death: the kernel releases the lock then.
         Ok(()) => drop(assay_os::lock(&p)),
         Err(e) => say(&format!("idle background run not ended: {e}")),
+    }
+}
+
+/// C11: is a live foreground bench holding the front? Some(true) its kernel lock is held, Some(false) free (the
+/// holder is dead or gone), None unreadable. Asked of the kernel, never inferred from the `front` file.
+fn front_holder(state: &assay_state::State) -> Option<bool> {
+    match assay_os::try_lock(&state.path(assay_state::name::FRONT_LOCK)) {
+        Ok(None) => Some(true),
+        Ok(Some(_)) => Some(false),
+        Err(_) => None,
     }
 }
 
@@ -877,6 +893,9 @@ fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Result<i32, S
         }
         // C11: the background yields BEFORE the first deployment, not only at the queue (it holds the hardware).
         if takeover == Some(i) {
+            if b.front_lock.is_none() {
+                b.front_lock = assay_os::lock(&b.state.path(assay_state::name::FRONT_LOCK)).ok();
+            }
             b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
         }
         say(&format!("\n== {}", st.name));
@@ -1230,6 +1249,28 @@ fn background(dir: &Path, step: &str) -> i32 {
         let cut = (cut..t.len()).find(|&i| t.is_char_boundary(i)).unwrap_or(t.len());
         let _ = assay_state::write_atomic(&p, &t[cut..]);
     };
+    // C11: yield to a LIVE foreground bench only, and say every stop. A `front` left by a dead bench (its kernel
+    // lock free) is removed and the queue goes on (2026-12-15: 92 tests left, the queue gone, no reason anywhere).
+    let yields = |b: &Bench| -> bool {
+        let marker = b.state.exists(assay_state::name::FRONT);
+        let holder = if marker { front_holder(&b.state) } else { None };
+        match plan::front_marker(marker, holder) {
+            plan::FrontMarker::Absent => false,
+            plan::FrontMarker::Yield => {
+                journal(b, "queue yielded: a live foreground bench holds the front (tests kept for it)", "");
+                true
+            }
+            plan::FrontMarker::Stale => {
+                let _ = b.state.remove(assay_state::name::FRONT);
+                journal(b, "stale front removed: no live bench holds its lock (a bench died before its end); the queue goes on", "");
+                false
+            }
+            plan::FrontMarker::Unknown => {
+                journal(b, "queue yielded: the front lock cannot be read (never guessed free)", "");
+                true
+            }
+        }
+    };
     // The tree a running full suite certifies: any other tree seen at the start or after a test makes the
     // suite MIXED (C12). Residual, declared: an edit made AND undone within one test is not seen.
     let full_tree = |b: &Bench| b.state.read(assay_state::name::FULL_RUNNING).and_then(|r| r.split_whitespace().next().map(str::to_string));
@@ -1247,13 +1288,19 @@ fn background(dir: &Path, step: &str) -> i32 {
     loop {
         let mem = memory(&b.state);
         let Some(t) = mem.queued.first().cloned() else { break };
-        if b.state.exists(assay_state::name::FRONT) {
+        if yields(&b) {
             return GREEN;
         }
         let _ = b.state.write(assay_state::name::LAST_RUN, &date());
         let line = plan::command_line(&st.run, Some(std::slice::from_ref(&t)), &st.test_arg, &st.all_args);
-        let Ok(r) = shell(&b, &line, st.limit_ms) else { break };
-        if b.state.exists(assay_state::name::FRONT) {
+        let r = match shell(&b, &line, st.limit_ms) {
+            Ok(r) => r,
+            Err(e) => {
+                journal(&b, &format!("queue stopped before {t}: the runner could not start ({e}); tests kept for the next bench"), "");
+                break;
+            }
+        };
+        if yields(&b) {
             return GREEN;
         }
         let outcomes = plan::outcomes(&r.output);
@@ -1288,6 +1335,7 @@ fn background(dir: &Path, step: &str) -> i32 {
             break;
         }
         if played.iter().all(|o| o.verdict == Verdict::Unknown) {
+            journal(&b, &format!("queue stopped after {t}: the runner gave no verdict (unknown); tests kept for the next bench"), "");
             break;
         }
     }
@@ -1693,7 +1741,21 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bench, background, init_on, between_on, copies_files, glob_component, hold, selector_refusal};
+    use super::{Bench, background, front_holder, init_on, between_on, copies_files, glob_component, hold, selector_refusal};
+
+    /// C11 played for real: the front lock held by a live bench says « held », released (the bench ended or died:
+    /// the kernel frees it) says « free ». Sabotage: reading `front` alone kept the queue yielding to a dead bench.
+    #[test]
+    fn the_front_is_held_only_while_a_live_bench_holds_its_kernel_lock() {
+        let d = std::env::temp_dir().join(format!("assay-front-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let st = assay_state::State::new(&d).unwrap();
+        let held = assay_os::lock(&st.path(assay_state::name::FRONT_LOCK)).unwrap();
+        assert_eq!(front_holder(&st), Some(true), "a live bench holds the front");
+        drop(held);
+        assert_eq!(front_holder(&st), Some(false), "a dead bench's front is free");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// C29 played for real: the conf written from the workspace found by forge.conf, its work list beside it,
     /// and a second init refused, the project's file untouched. Sabotage (seen red 2026-12-11): init overwrote.

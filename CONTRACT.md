@@ -46,6 +46,9 @@ C11 Background queue: one test at a time, one background run (kernel lock), yiel
     the next bench, a running full suite ended mixed (C12); "queue empty" is never said while tests wait; timestamped,
     capped journal. A run that only waits to switch the hardware off (idle) holds a kernel lock and is
     ended by the next bench (never left holding the detached slot); a background that cannot start says so.
+    It yields only to a LIVE bench: the foreground holds a kernel lock while its `front` marker exists, a
+    marker whose lock is free is a dead bench's leftover, removed and journaled, the queue goes on. Every
+    stop (yield, runner not started, no verdict, tree moved) is a journal line with its reason, never silent.
 C12 Full suite: no manual command; queued in the background on exit when none is running, one per
     TREE (never a commit: the tests play the folder; the tree is re-measured after each test, any change =
     a MIXED suite that certifies nothing), pause `ratio` x its duration; report = background reds + last

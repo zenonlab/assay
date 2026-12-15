@@ -67,6 +67,9 @@ pub mod name {
     pub const FLAKY: Name = Name(Cow::Borrowed("flaky"));
     pub const FLAKY_JOURNAL: Name = Name(Cow::Borrowed("flaky.journal"));
     pub const FRONT: Name = Name(Cow::Borrowed("front"));
+    /// C11: held by the foreground run while `front` is written: the kernel releases it if that run dies, so a
+    /// `front` with this lock FREE is a dead bench's leftover, never a reason for the queue to yield.
+    pub const FRONT_LOCK: Name = Name(Cow::Borrowed("front.lock"));
     pub const FULL: Name = Name(Cow::Borrowed("full"));
     pub const FULL_GREEN: Name = Name(Cow::Borrowed("full-green"));
     pub const FULL_MIXED: Name = Name(Cow::Borrowed("full-mixed"));
@@ -94,7 +97,7 @@ pub mod name {
     pub const RED_KEY: Name = Name(Cow::Borrowed("red-key"));
     pub const RED_KEYS: Name = Name(Cow::Borrowed("red-keys"));
     pub const REPAIRED: Name = Name(Cow::Borrowed("repaired"));
-    pub const ALL: &[Name] = &[BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOG, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, PROBE, PRIORITY, SELECTION, TESTS, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOG, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, PROBE, PRIORITY, SELECTION, TESTS, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.

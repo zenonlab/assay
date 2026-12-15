@@ -139,6 +139,34 @@ pub fn full_suite_due(running: bool, last: Option<(&str, u64, u64)>, commit: &st
 /// Name of a full suite that saw more than one tree: it certifies none (never equal to a tree id).
 pub const MIXED: &str = "mixed";
 
+/// C11: what the background queue makes of the `front` marker. The marker alone proves nothing: a foreground run
+/// killed before its end leaves it, and the queue then yielded forever in silence (2026-12-15: 92 tests left, the
+/// queue unit inactive, no reason anywhere). Only the kernel lock the foreground holds while the marker exists says
+/// it is alive: `holder` = Some(true) held, Some(false) free, None unreadable.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FrontMarker {
+    /// No foreground bench: the queue plays.
+    Absent,
+    /// A live foreground bench: the queue yields (and says so).
+    Yield,
+    /// A dead bench's leftover: removed, said, the queue plays.
+    Stale,
+    /// The lock cannot be read: the queue yields, never guesses the hardware is free (said).
+    Unknown,
+}
+
+pub fn front_marker(marker: bool, holder: Option<bool>) -> FrontMarker {
+    if !marker {
+        return FrontMarker::Absent;
+    }
+    // Written with `==` so that every mutant of it builds and is judged (literal patterns made it unbuildable).
+    match holder {
+        None => FrontMarker::Unknown,
+        Some(held) if held == true => FrontMarker::Yield,
+        Some(_) => FrontMarker::Stale,
+    }
+}
+
 /// The tree a run OWNS is no longer the folder's: a full suite owns the tree it was queued for (C12,
 /// moved = mixed), a background run the tree it started on (C11, moved = it stops). Any other tree
 /// seen, unreadable included (empty), has moved.
@@ -264,6 +292,15 @@ pub fn mutation_base(proof: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_front_marker_whose_lock_is_free_is_a_dead_benchs_leftover_never_a_reason_to_yield() {
+        assert_eq!(front_marker(false, Some(true)), FrontMarker::Absent);
+        assert_eq!(front_marker(false, None), FrontMarker::Absent);
+        assert_eq!(front_marker(true, Some(true)), FrontMarker::Yield);
+        assert_eq!(front_marker(true, Some(false)), FrontMarker::Stale);
+        assert_eq!(front_marker(true, None), FrontMarker::Unknown);
+    }
 
     /// Sabotage (seen red 2026-12-08): taking the tree of a `none` proof, or no proof meaning « no base », hides
     /// the lines a commit adds.
