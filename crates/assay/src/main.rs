@@ -1117,9 +1117,9 @@ fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
     for a in &acts {
         match a {
             assay_findings::Act::Say(l) | assay_findings::Act::Refuse(l) | assay_findings::Act::Skip(l) => say(l),
-            assay_findings::Act::Repair { key, command, line } => {
+            assay_findings::Act::Repair { key, command, line, before, .. } => {
                 say(line);
-                let r = shell(&b, command, st.limit_ms);
+                let r = shell_with(&b, command, st.limit_ms, vec![("ASSAY_KEY".into(), key.clone()), ("ASSAY_BEFORE".into(), before.clone())]);
                 let why = match &r {
                     Ok(r) if r.ok() => None,
                     Ok(r) => Some(plan::red_lines(&r.output, None).lines().next().unwrap_or("no output").trim().to_string()),

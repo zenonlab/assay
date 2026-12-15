@@ -97,6 +97,9 @@ pub struct Policy {
     pub slow_run: usize,
     /// `key command`: the command that puts this probe key back.
     pub repairs: Vec<(String, String)>,
+    /// `repairs-red key 'command'`: the test that changed this key is RED by name AND the key is put back, so the
+    /// tests after it run on the delivered state (a residue is the culprit's fault, never the next test's).
+    pub repairs_red: Vec<(String, String)>,
     pub allows: Vec<Allow>,
 }
 
@@ -111,6 +114,31 @@ impl Policy {
 
     pub fn repair(&self, key: &str) -> Option<&str> {
         self.repairs.iter().find(|(k, _)| k == key).map(|(_, c)| c.as_str())
+    }
+
+    pub fn repair_red(&self, key: &str) -> Option<&str> {
+        self.repairs_red.iter().find(|(k, _)| k == key).map(|(_, c)| c.as_str())
+    }
+
+    /// Reads `repairs-red key 'command'...` (pairs). Refused: a key that also has a plain `repairs` (two answers
+    /// to one change), or a state mode that never repairs nor refuses (the setting would change nothing).
+    pub fn with_repairs_red(mut self, words: &[String]) -> Result<Policy, String> {
+        if words.is_empty() {
+            return Ok(self);
+        }
+        if words.len() % 2 != 0 {
+            return Err("REFUSED: repairs-red takes pairs (key 'command')".into());
+        }
+        if !matches!(self.mode(Kind::State), Mode::Refuse | Mode::Repair) {
+            return Err("REFUSED: repairs-red needs findings state=refuse or state=repair: it would change nothing".into());
+        }
+        for p in words.chunks(2) {
+            if self.repair(&p[0]).is_some() {
+                return Err(format!("REFUSED: key {} has both repairs and repairs-red", p[0]));
+            }
+            self.repairs_red.push((p[0].clone(), p[1].clone()));
+        }
+        Ok(self)
     }
 
     /// Exceptions naming a test the project does not have: DEAD, refused by name (an exception left behind
@@ -166,7 +194,7 @@ pub fn policy(findings: &[String], slow: Option<(u64, u64)>, repairs: &[String],
             Ok(Allow { kind, test: a[1].clone(), key: a[2].clone(), reason: a[3].clone() })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(Policy { modes, slow_percent, slow_run, repairs, allows })
+    Ok(Policy { modes, slow_percent, slow_run, repairs, repairs_red: Vec::new(), allows })
 }
 
 /// A probe's answer: the `assay-probe key=value…` lines of a test's output, nothing else (a test's own output may
@@ -225,7 +253,9 @@ pub fn changes(before: &[(String, String)], after: &[(String, String)]) -> Vec<C
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
     Say(String),
-    Repair { key: String, command: String, line: String },
+    /// `red`: the test is also RED (`repairs-red`), the state put back all the same. `before`: the value the key had
+    /// before the test, handed to the command (`ASSAY_KEY`, `ASSAY_BEFORE`): it puts back THAT value, never a guess.
+    Repair { key: String, command: String, line: String, red: bool, before: String },
     Refuse(String),
     Skip(String),
 }
@@ -248,19 +278,25 @@ pub fn judge_state(p: &Policy, test: &str, changed: &[Change]) -> Vec<Act> {
             continue;
         }
         let repair = p.repair(&c.key);
+        let repair_red = p.repair_red(&c.key);
         if let Some(a) = p.allowed(Kind::State, test, &c.key) {
             let line = state_line(test, c, &format!("allowed ({})", a.reason));
-            acts.push(match repair {
-                Some(cmd) => Act::Repair { key: c.key.clone(), command: cmd.to_string(), line },
+            acts.push(match repair.or(repair_red) {
+                Some(cmd) => Act::Repair { key: c.key.clone(), command: cmd.to_string(), line, red: false, before: c.before.clone() },
                 None => Act::Say(line),
             });
+            continue;
+        }
+        if let (Mode::Refuse | Mode::Repair, Some(cmd)) = (mode, repair_red) {
+            let line = state_line(test, c, "refused and put back: the test leaves it changed (put it back in the test); the tests after it run on the delivered state");
+            acts.push(Act::Repair { key: c.key.clone(), command: cmd.to_string(), line, red: true, before: c.before.clone() });
             continue;
         }
         acts.push(match (mode, repair) {
             (Mode::Warn, _) => Act::Say(state_line(test, c, "warn: the test leaves it changed")),
             (Mode::Refuse, _) => Act::Refuse(state_line(test, c, "refused: the test leaves it changed (put it back in the test, or declare an exception)")),
             (Mode::Skip, _) => Act::Skip(state_line(test, c, "skipped: the tests after it would run on another state")),
-            (_, Some(cmd)) => Act::Repair { key: c.key.clone(), command: cmd.to_string(), line: state_line(test, c, "repaired: put it back in the test, or declare an exception") },
+            (_, Some(cmd)) => Act::Repair { key: c.key.clone(), command: cmd.to_string(), line: state_line(test, c, "repaired: put it back in the test, or declare an exception"), red: false, before: c.before.clone() },
             (_, None) => Act::Refuse(state_line(test, c, "refused: no repair declared for this key")),
         });
     }
@@ -282,7 +318,7 @@ pub fn judge_unmeasured(p: &Policy, test: &str) -> Vec<Act> {
 
 /// `between`'s exit code: 1 a refusal (the test is red), 2 a skip (stop playing, the rest stays queued), 0 go on.
 pub fn exit_code(acts: &[Act], repair_failed: bool) -> i32 {
-    if repair_failed || acts.iter().any(|a| matches!(a, Act::Refuse(_))) {
+    if repair_failed || acts.iter().any(|a| matches!(a, Act::Refuse(_) | Act::Repair { red: true, .. })) {
         1
     } else if acts.iter().any(|a| matches!(a, Act::Skip(_))) {
         2
@@ -425,7 +461,7 @@ mod tests {
         assert!(matches!(&act("warn", "a", &c)[0], Act::Say(l) if l.contains("state a pid 1 -> 2: warn")));
         assert!(matches!(&act("refuse", "a", &c)[0], Act::Refuse(_)));
         assert!(matches!(&act("skip", "a", &c)[0], Act::Skip(_)));
-        assert!(matches!(&act("repair", "a", &c)[0], Act::Repair { command, .. } if command == "sh fix.sh"));
+        assert!(matches!(&act("repair", "a", &c)[0], Act::Repair { command, before, .. } if command == "sh fix.sh" && before == "1"));
         assert!(matches!(&act("repair", "a", &other)[0], Act::Refuse(l) if l.contains("no repair declared")), "no repair for the key: refused");
         // The exception: repaired (the next tests need it back) but said allowed, never refused.
         assert!(matches!(&act("refuse", "54-relance", &c)[0], Act::Repair { line, .. } if line.contains("allowed (it restarts the session)")));
@@ -436,6 +472,37 @@ mod tests {
         assert_eq!(exit_code(&act("repair", "a", &c), true), 1, "a failed repair is a refusal");
         let p = policy(&s(&["state=off", "contagion=off", "mute=off", "stale=off"]), None, &[], &s(&["state", "54-relance", "pid", "r"])).unwrap();
         assert_eq!(p.dead_allows(&|t| t == "54-relance"), Vec::<String>::new());
+        assert_eq!(p.dead_allows(&|_| false), ["state 54-relance pid"]);
+    }
+
+    /// Sabotage: `repairs-red` read as a plain repair (the culprit stays green), or as a plain refusal (the tests
+    /// after it inherit the residue).
+    #[test]
+    fn a_residue_reds_its_test_by_name_and_is_put_back_for_the_next() {
+        let win = vec![Change { key: "windows".into(), before: "".into(), after: "Thunar,".into() }];
+        let with = |m: &str| pol(&[&format!("state={m}"), "contagion=off", "mute=off", "stale=off"]).with_repairs_red(&s(&["windows", "sh close.sh"])).unwrap();
+        for m in ["repair", "refuse"] {
+            let a = judge_state(&with(m), "23", &win);
+            assert!(matches!(&a[0], Act::Repair { command, red: true, line, before, .. } if command == "sh close.sh" && line.contains("refused and put back") && before.is_empty()), "{m}");
+            assert_eq!(exit_code(&a, false), 1, "{m}: the culprit is red");
+        }
+        // The plain keys keep their meaning: zero change for a project without repairs-red.
+        let c = vec![Change { key: "pid".into(), before: "1".into(), after: "2".into() }];
+        assert_eq!(exit_code(&judge_state(&with("repair"), "a", &c), false), 0);
+        // An allowed change is put back, never red.
+        let allowed = policy(&s(&["state=repair", "contagion=off", "mute=off", "stale=off"]), None, &[], &s(&["state", "54-relance", "windows", "r"]))
+            .unwrap()
+            .with_repairs_red(&s(&["windows", "sh close.sh"]))
+            .unwrap();
+        let a = judge_state(&allowed, "54-relance", &win);
+        assert!(matches!(&a[..], [Act::Repair { red: false, .. }]), "{a:?}");
+        assert_eq!(exit_code(&a, false), 0);
+        let both = pol(&["state=repair", "contagion=off", "mute=off", "stale=off"]);
+        assert!(both.clone().with_repairs_red(&s(&["pid", "x"])).unwrap_err().contains("both"));
+        assert!(both.clone().with_repairs_red(&s(&["windows"])).unwrap_err().contains("pairs"));
+        let off = pol(&["state=warn", "contagion=off", "mute=off", "stale=off"]);
+        assert!(off.with_repairs_red(&s(&["windows", "x"])).unwrap_err().contains("change nothing"));
+        let p = policy(&s(&["state=off", "contagion=off", "mute=off", "stale=off"]), None, &[], &s(&["state", "54-relance", "pid", "r"])).unwrap();
         assert_eq!(p.dead_allows(&|_| false), ["state 54-relance pid"]);
     }
 

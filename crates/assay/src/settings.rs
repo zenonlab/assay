@@ -204,7 +204,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         (false, false) => None,
         _ => Some((c.number("slow-factor")?, c.number("slow-run")?)),
     };
-    let findings = assay_findings::policy(&c.words("findings"), slow, &c.words("repairs"), &c.words("findings-allow"))?;
+    let findings = assay_findings::policy(&c.words("findings"), slow, &c.words("repairs"), &c.words("findings-allow"))?.with_repairs_red(&c.words("repairs-red"))?;
     let stale_mode = findings.mode(assay_findings::Kind::Stale);
     let stale_check = c.text("stale-check").ok().map(str::to_string);
     let stale_repair = c.text("stale-repair").ok().map(str::to_string);

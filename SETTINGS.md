@@ -37,6 +37,7 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `findings` | Every kind once, `kind=mode`: `state`, `contagion`, `mute`, `stale`; modes `off`, `warn`, `refuse`, `skip`, `repair` (`contagion` never repairs, `mute` only off/warn/refuse). Required. |
 | `slow-factor`, `slow-run` | Contagion judged only: a test is slow above this percent of its typical time (median of its last greens); this many slow in a row make a contagion. |
 | `repairs` | Pairs `key 'command'`: the command `assay between` runs when a test changed this probe key (`state=repair`). |
+| `repairs-red` | Pairs `key 'command'`: the test that changed this key is RED by name AND the command puts it back, so the next tests never inherit the residue (`state=refuse` or `state=repair`; a key is in `repairs` or `repairs-red`, never both). Optional. Both repair commands see `ASSAY_KEY` and `ASSAY_BEFORE` (the value before the test): they put back that value. |
 | `findings-allow` | Groups `kind test key 'reason'` (key `-` for a contagion): a typed exception; a test the step lacks = dead, refused. |
 | `stale-check` | Stale judged only: command printing one line per artifact older than its sources (`<artifact> <why>`), nothing when fresh. |
 | `stale-repair` | `stale=repair` only: command that rebuilds what `stale-check` named; checked again after. |
