@@ -138,6 +138,22 @@ pub struct Memory {
     pub flaky: Vec<String>,
 }
 
+/// C13: a foreground over its budget NAMES the tests that took longer than their estimate, the biggest gap first,
+/// at most `n` (« t 9100 ms for 5500 »); a test never measured has no estimate and is never accused.
+/// Read BEFORE the run is recorded (its estimate is the past, never itself). Empty = no test over its estimate.
+pub fn over_estimate(mem: &Memory, outcomes: &[Outcome], n: usize) -> String {
+    let mut over: Vec<(u64, String)> = outcomes
+        .iter()
+        .filter_map(|o| {
+            let last = mem.measured(&o.test);
+            let e = last.iter().copied().max()?;
+            (o.millis > e).then(|| (o.millis - e, format!("{} {} ms for {e}", o.test, o.millis)))
+        })
+        .collect();
+    over.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    over.into_iter().take(n).map(|(_, l)| l).collect::<Vec<_>>().join(", ")
+}
+
 impl Memory {
     /// Last green durations of a test.
     pub fn measured(&self, test: &str) -> Vec<u64> {
@@ -209,6 +225,15 @@ mod tests {
 
     fn out(t: &str, verdict: Verdict, ms: u64, message: &str) -> Outcome {
         Outcome { test: t.into(), verdict, millis: ms, message: message.into() }
+    }
+
+    #[test]
+    fn a_slow_foreground_names_the_tests_over_their_estimate_biggest_first() {
+        let m = Memory { durations: vec!["a 1000 2000".into(), "b 5000".into(), "c 3000".into()], ..Memory::default() };
+        let outs = [out("a", Verdict::Green, 2500, ""), out("b", Verdict::Green, 9000, ""), out("c", Verdict::Green, 3000, ""), out("new", Verdict::Green, 99000, "")];
+        assert_eq!(over_estimate(&m, &outs, 3), "b 9000 ms for 5000, a 2500 ms for 2000");
+        assert_eq!(over_estimate(&m, &outs, 1), "b 9000 ms for 5000");
+        assert_eq!(over_estimate(&m, &[out("c", Verdict::Green, 3000, "")], 3), "");
     }
 
     fn pick(budget: u64, sel: &[&str], queued: &[&str], reds: &[&str], m: &Memory) -> (Vec<String>, Vec<String>) {

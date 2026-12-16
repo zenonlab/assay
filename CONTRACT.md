@@ -61,6 +61,8 @@ C12 Full suite: no manual command; queued in the background on exit when none is
 C13 Time budget per step (single source), overrun = ALARM: the bench goes on then ends RED with the order
     to shorten; never raise the budget; a slow step does not set its mark. A queue step is judged against what
     its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
+    A slow foreground NAMES the tests over their past estimate, biggest gap first (`assay_queue::over_estimate`,
+    test `a_slow_foreground_names_the_tests_over_their_estimate_biggest_first`).
     Test: `assay_queue::tests::the_foreground_is_allowed_what_its_own_plan_let_through`. A slow prepare step shows its
     own last words (directives left out), so the bench log names the part that grew. Time a command spent waiting
     at a memory door is not its own: every command gets a fresh `ADMIT_WAIT_REPORT` file (passed across WSL by

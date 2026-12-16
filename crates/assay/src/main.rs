@@ -507,12 +507,15 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
         _ => {}
     }
     let mut mem = memory(&b.state);
+    // C13: read against the PAST estimates, before this run joins them.
+    let over = assay_queue::over_estimate(&mem, &outcomes, 3);
     mem.record(&outcomes, &b.key, &date());
     save(&b.state, &mem)?;
     if !mem.queued_red.is_empty() {
         mark_red(&b.state, &b.root, &b.key).map_err(|e| e.to_string())?;
     }
     if code == GREEN && !hold(b, &st.name, "foreground", ms, allowed_ms) {
+        say(&format!("SLOW: {} foreground, over their estimate: {}", st.name, if over.is_empty() { "none (the plan itself took longer)" } else { &over }));
         b.remeasure.push(st.name.clone());
     }
     if code != UNKNOWN {
