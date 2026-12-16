@@ -1188,7 +1188,14 @@ fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
                         say(&format!("{}state {test} {key}: repair FAILED ({command}): {w}", assay_findings::PREFIX));
                         failed.get_or_insert(format!("the state it left ({key}) could not be put back: {w}"));
                     }
-                    None => repaired.push((key.clone(), before.clone())),
+                    None => {
+                        // C28: what a repair that WORKED said is shown, never dropped: it is the only witness of why
+                        // the state was left changed (read before the repair hides it).
+                        if let Some(t) = r.as_ref().ok().and_then(|o| plan::repair_said(&o.output)) {
+                            say(&format!("{}state {test} {key}: repaired, it said: {t}", assay_findings::PREFIX));
+                        }
+                        repaired.push((key.clone(), before.clone()))
+                    }
                 }
             }
         }

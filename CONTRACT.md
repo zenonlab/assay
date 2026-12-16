@@ -181,7 +181,8 @@ C28 FINDINGS: what a test did BEYOND its verdict, one rule set for every project
     state are not played, the slowed tests are not recorded, stale inputs end the bench), `repair` (state: the
     key's `repairs` command runs IN `between`, never in the runner; stale: `stale-repair` then a second check;
     a failed repair is a refusal; a key under `repairs-red` is BOTH: the test is red by name and the key is put back,
-    so the tests after it run on the delivered state; every repair command sees `ASSAY_KEY` and `ASSAY_BEFORE`). A mode that means nothing for its kind is refused (a mute red is never
+    so the tests after it run on the delivered state; every repair command sees `ASSAY_KEY` and `ASSAY_BEFORE`; the last line a repair that worked printed is shown
+    with the finding, `repaired, it said: …`, the only witness of why the state was left changed). A mode that means nothing for its kind is refused (a mute red is never
     repaired or skipped). Typed exceptions `findings-allow kind test key 'reason'` (key `-` for a contagion): an
     allowed state change is still repaired, never a finding; an exception naming a test the step lacks is dead,
     refused. Before the first test (`between <step> -`) the probe is read TWICE, nothing between (two `assay-probe`

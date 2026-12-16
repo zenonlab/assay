@@ -258,6 +258,12 @@ pub fn each_report(name: &str, green: bool, ms: u64, output: &str) -> Vec<String
     vec![format!("assay: {name} red {ms}"), format!("assay-red: {name} {first}")]
 }
 
+/// C28: the last non-empty line a repair that worked printed, at most 400 characters; `None` when it said nothing.
+/// It is shown with the finding: the repair is the last one to see the state before putting it back.
+pub fn repair_said(output: &str) -> Option<String> {
+    output.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(|l| l.chars().take(400).collect())
+}
+
 pub fn red_lines(output: &str, word: Option<&str>) -> String {
     let marked: Vec<&str> = output
         .lines()
@@ -328,6 +334,12 @@ pub fn mutation_base(proof: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_repair_that_worked_shows_its_last_line_and_says_nothing_when_silent() {
+        assert_eq!(repair_said("first\n  cause: wpctl failed  \n\n"), Some("cause: wpctl failed".to_string()));
+        assert_eq!(repair_said("\n  \n"), None);
+        assert_eq!(repair_said(&"x".repeat(500)).map(|t| t.len()), Some(400));
+    }
     #[test]
     fn the_proof_reads_only_its_own_green_time() {
         let o = |t: &str, v: Verdict, ms: u64| Outcome { test: t.into(), verdict: v, millis: ms, message: String::new() };
