@@ -75,6 +75,9 @@ pub struct StepSettings {
     /// C1 level of the last-green mark (`marks test|step`, queue step): `test` (DEFAULT) = each test diffs from its OWN
     /// last green, one red never makes every other test replay; `step` = one mark for the whole step (the old level).
     pub per_test_marks: bool,
+    /// C1 `marks-bases N` (queue step, default `assay_select::MAX_BASES`, 0 refused): at most N selector calls per
+    /// pass; past them the smaller groups replay whole. Lower = cheaper selection, more replays.
+    pub marks_bases: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +205,15 @@ fn step(s: &Step) -> Result<StepSettings, String> {
             (None, _) | (Some("step"), _) => false,
             (Some("test"), _) => return Err(format!("REFUSED: step {}: `marks test` is for a queue step (one test = one mark)", s.name)),
             (Some(o), _) => return Err(format!("REFUSED: step {}: `marks {o}`: the values are `test` (default) or `step`", s.name)),
+        },
+        // C1: at most this many selector calls per pass at the `marks test` level (default MAX_BASES).
+        marks_bases: match (s.has("marks-bases"), &kind) {
+            (false, _) => assay_select::MAX_BASES,
+            (true, Kind::Queue) => match s.number("marks-bases")? {
+                0 => return Err(format!("REFUSED: step {}: `marks-bases` is 1 at least (selector calls per pass)", s.name)),
+                n => n as usize,
+            },
+            (true, _) => return Err(format!("REFUSED: step {}: `marks-bases` is for a queue step (per-test marks)", s.name)),
         },
         kind,
     })

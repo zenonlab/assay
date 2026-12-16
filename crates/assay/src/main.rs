@@ -249,7 +249,7 @@ fn names_of(tests: &[(Covered, Option<u64>)]) -> Vec<String> {
 fn per_test_selection(b: &Bench, st: &StepSettings, tests: &[String], step_mark: Option<&str>) -> Result<Vec<String>, String> {
     let marks = assay_select::marks_of(&b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default(), &st.name);
     let groups = assay_select::groups_by_base(tests, &marks, step_mark);
-    let (mut out, open) = assay_select::bounded_groups(groups, &b.tree, assay_select::MAX_BASES);
+    let (mut out, open) = assay_select::bounded_groups(groups, &b.tree, st.marks_bases);
     let calls = open.len();
     for (base, members) in open {
         let choice = select(b, st, Some(&base))?;
@@ -1928,6 +1928,20 @@ mod tests {
         assert!(!step(text, "build").unwrap().per_test_marks, "a batch step: the step level only");
         assert!(read(&with("build", "marks test\n")).unwrap_err().contains("is for a queue step"));
         assert!(read(&with("test", "marks some\n")).unwrap_err().contains("`test` (default) or `step`"));
+    }
+
+    /// C1 `marks-bases`: default, a value read, 0 refused, refused on a batch step.
+    /// Sabotage seen red by assay's mutation (2026-12-16): the batch-step refusal turned into acceptance.
+    #[test]
+    fn marks_bases_read_per_step() {
+        let text = include_str!("../../../assay.conf");
+        let with = |step: &str, extra: &str| text.replace(&format!("step {step}\n"), &format!("step {step}\n{extra}"));
+        let read = |t: &str| super::settings::read(&assay_config::parse(t).unwrap());
+        let step = |t: &str, n: &str| read(t).map(|s| s.steps.into_iter().find(|x| x.name == n).expect("step"));
+        assert_eq!(step(text, "test").unwrap().marks_bases, assay_select::MAX_BASES);
+        assert_eq!(step(&with("test", "marks-bases 3\n"), "test").unwrap().marks_bases, 3);
+        assert!(read(&with("test", "marks-bases 0\n")).unwrap_err().contains("1 at least"));
+        assert!(read(&with("build", "marks-bases 3\n")).unwrap_err().contains("is for a queue step"));
     }
 
     /// C13: a step AT its budget holds; one millisecond over is the alarm, said once and kept for the verdict.
