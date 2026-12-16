@@ -248,15 +248,14 @@ fn names_of(tests: &[(Covered, Option<u64>)]) -> Vec<String> {
 /// `chosen_in_group` (pure, tested); here only the selector calls.
 fn per_test_selection(b: &Bench, st: &StepSettings, tests: &[String], step_mark: Option<&str>) -> Result<Vec<String>, String> {
     let marks = assay_select::marks_of(&b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default(), &st.name);
-    let mut out = Vec::new();
-    for (base, members) in assay_select::groups_by_base(tests, &marks, step_mark) {
-        let choice = match assay_select::settled_choice(base.as_deref(), &b.tree) {
-            Some(c) => c,
-            None => select(b, st, base.as_deref())?,
-        };
+    let groups = assay_select::groups_by_base(tests, &marks, step_mark);
+    let (mut out, open) = assay_select::bounded_groups(groups, &b.tree, assay_select::MAX_BASES);
+    let calls = open.len();
+    for (base, members) in open {
+        let choice = select(b, st, Some(&base))?;
         out.extend(assay_select::chosen_in_group(&members, &choice));
     }
-    say(&format!("selection (marks test): {} of {} tests", out.len(), tests.len()));
+    say(&format!("selection (marks test): {} of {} tests, {calls} selector call(s)", out.len(), tests.len()));
     Ok(out)
 }
 

@@ -194,11 +194,41 @@ pub fn settled_choice(base: Option<&str>, tree: &str) -> Option<Choice> {
 }
 
 /// The tests a group replays: those of the group its selection names (`All` = the whole group), in group order.
+/// ⚠️ The names go through a set: a `Vec::contains` here was O(members × chosen), 10^8 steps at 10,000 tests.
 pub fn chosen_in_group(members: &[String], choice: &Choice) -> Vec<String> {
     match choice {
         Choice::All => members.to_vec(),
-        Choice::These(n) => members.iter().filter(|m| n.contains(m)).cloned().collect(),
+        Choice::These(n) => {
+            let n: BTreeSet<&String> = n.iter().collect();
+            members.iter().filter(|m| n.contains(m)).cloned().collect()
+        }
     }
+}
+
+/// At most this many selector calls per step and pass (C1 `marks test`), whatever the number of tests.
+pub const MAX_BASES: usize = 16;
+
+/// The groups of a step cut to a BOUNDED cost (C1, 2026-12-16): groups settled without the selector (never green,
+/// green on this tree) cost nothing; of the others, the `max` largest go to the selector (one call each); every
+/// smaller group past them is replayed whole. Over-replaying is always correct (never a test skipped), and the
+/// selector cost stays O(max), never O(tests). In practice a pass advances every untouched test to the tree, so
+/// distinct bases stay few; this bound holds for the worst case (10,000 tests, 10,000 bases).
+/// Returns (tests chosen without the selector, groups left to the selector).
+pub fn bounded_groups(groups: BTreeMap<Option<String>, Vec<String>>, tree: &str, max: usize) -> (Vec<String>, Vec<(String, Vec<String>)>) {
+    let mut chosen = Vec::new();
+    let mut open: Vec<(String, Vec<String>)> = Vec::new();
+    for (base, members) in groups {
+        match (settled_choice(base.as_deref(), tree), base) {
+            (Some(c), _) => chosen.extend(chosen_in_group(&members, &c)),
+            (None, Some(b)) => open.push((b, members)),
+            (None, None) => chosen.extend(members),
+        }
+    }
+    open.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    for (_, members) in open.split_off(max.min(open.len())) {
+        chosen.extend(members);
+    }
+    (chosen, open)
 }
 
 /// The marks of `step` read from the `test-marks` text (other steps' lines ignored, malformed lines skipped).
@@ -226,6 +256,9 @@ pub fn marks_after(text: &str, step: &str, tests: &[String], now_green: &[String
         .map(str::to_string)
         .collect();
     let old = marks_of(text, step);
+    // ⚠️ Sets, never `Vec::contains` in this loop: O(tests × played) was 10^8 steps at 10,000 tests.
+    let now_red: BTreeSet<&String> = now_red.iter().collect();
+    let now_green: BTreeSet<&String> = now_green.iter().collect();
     for t in tests {
         let m = if now_red.contains(t) {
             None
@@ -262,6 +295,31 @@ mod tests {
         assert_eq!(settled_choice(None, "T5"), Some(Choice::All), "never green: everything of the group");
         assert_eq!(settled_choice(Some("T5"), "T5"), Some(Choice::These(vec![])), "green on this tree: nothing");
         assert_eq!(settled_choice(Some("T4"), "T5"), None, "an older green: the selector decides");
+    }
+
+    /// Worst case at scale (2026-12-16): 10,000 tests, each with its own base. Sabotages: no cut (`split_off`
+    /// skipped) = 9,998 selector calls; a cut group dropped instead of replayed = tests skipped; `Vec::contains`
+    /// back in `chosen_in_group` / `marks_after` = 10^8 steps (seen in the time this test takes).
+    #[test]
+    fn selection_cost_is_bounded_at_ten_thousand_tests() {
+        let tests: Vec<String> = (0..10_000).map(|i| format!("t{i:05}")).collect();
+        let mut marks: BTreeMap<String, String> = tests.iter().map(|t| (t.clone(), format!("B{t}"))).collect();
+        marks.insert("t00000".into(), "TREE".into());
+        marks.remove("t00001");
+        let (chosen, open) = bounded_groups(groups_by_base(&tests, &marks, None), "TREE", MAX_BASES);
+        assert_eq!(open.len(), MAX_BASES, "at most MAX_BASES selector calls");
+        assert!(!chosen.contains(&"t00000".to_string()), "green on this tree: not replayed");
+        assert!(chosen.contains(&"t00001".to_string()), "never green: replayed");
+        let in_open: usize = open.iter().map(|g| g.1.len()).sum();
+        assert_eq!(chosen.len() + in_open, 9_999, "every other test either replayed or judged by the selector");
+        let few: BTreeMap<Option<String>, Vec<String>> = [(Some("B1".to_string()), v(&["a", "b"])), (Some("B2".to_string()), v(&["c"]))].into();
+        let (c, o) = bounded_groups(few, "TREE", 1);
+        assert_eq!((c, o), (v(&["c"]), vec![("B1".to_string(), v(&["a", "b"]))]), "the largest group keeps its selector call, the smaller is replayed");
+        let t = std::time::Instant::now();
+        let all = chosen_in_group(&tests, &Choice::These(tests.clone()));
+        let text = marks_after("", "vm", &tests, &tests, &tests[..5_000], "T");
+        assert_eq!((all.len(), text.lines().count()), (10_000, 5_000));
+        assert!(t.elapsed().as_millis() < 2_000, "sets, never a list searched in a loop: {} ms", t.elapsed().as_millis());
     }
 
     #[test]

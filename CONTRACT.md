@@ -22,8 +22,11 @@ C1  "Last green" mark PER STEP = git tree of the folder's state, uncommitted wor
     it has no mark (never green, or red: a red LOSES its mark and replays until green, a failure is never cached).
     A test the selection leaves out, and that waits in no queue, saw nothing it can see change: its mark moves to
     the tree. One red therefore replays itself and what changed, never every other test. A test with no own mark
-    starts from the step's mark. One selector call per DISTINCT base, never per test. Tests
-    `each_test_replays_from_its_own_last_green`, `marks_file_bounded_and_per_step`, `marks_level_read_per_step`.
+    starts from the step's mark. One selector call per DISTINCT base, never per test, and at most `MAX_BASES` (16)
+    per pass: past them the smaller groups are replayed whole (over-replay, never a skip), so the cost stays bounded
+    at any number of tests; the pass line says `N of M tests, K selector call(s)`. Tests
+    `each_test_replays_from_its_own_last_green`, `marks_file_bounded_and_per_step`, `marks_level_read_per_step`,
+    `selection_cost_is_bounded_at_ten_thousand_tests`.
 C2  Code key = the tree WITHOUT the paths declared neutral (bench lists, docs): editing a list or a doc is
     never a "fix" (neither for flaky detection nor for repair).
 C3  PURE selection per step from the changed paths: by covered paths in test headers (path, directory,
