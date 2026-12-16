@@ -168,9 +168,112 @@ pub fn by_crates(changed: &[String], crates: &[Crate], no_effect: &[String]) -> 
     Choice::These(crates.iter().filter(|c| touched.contains(&c.dir)).map(|c| c.name.clone()).collect())
 }
 
+/// C1 `marks test` (2026-12-16): EACH test of a queue step has its own last green (state `test-marks`, lines
+/// `<step> <test> <tree>`), like a build system's per-target test cache: one red no longer freezes the base of every
+/// other test. A test replays when something it can see changed since ITS last green, or when it never was green.
+/// This groups the tests by the base to diff from: its own mark, else the step's mark (a project switching level
+/// starts from the old common base), else `None` = no green known = replayed. Groups = distinct trees (at most one
+/// per test), so one selector call per group, never per test.
+pub fn groups_by_base(tests: &[String], marks: &BTreeMap<String, String>, step_mark: Option<&str>) -> BTreeMap<Option<String>, Vec<String>> {
+    let mut g: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+    for t in tests {
+        let base = marks.get(t).cloned().or_else(|| step_mark.map(str::to_string));
+        g.entry(base).or_default().push(t.clone());
+    }
+    g
+}
+
+/// The choice of a group known without running the selector: no base (never green) = `All`; a base equal to the
+/// current tree (green on this very tree) = nothing; any other base = `None`, the selector decides.
+pub fn settled_choice(base: Option<&str>, tree: &str) -> Option<Choice> {
+    match base {
+        None => Some(Choice::All),
+        Some(t) if t == tree => Some(Choice::These(vec![])),
+        Some(_) => None,
+    }
+}
+
+/// The tests a group replays: those of the group its selection names (`All` = the whole group), in group order.
+pub fn chosen_in_group(members: &[String], choice: &Choice) -> Vec<String> {
+    match choice {
+        Choice::All => members.to_vec(),
+        Choice::These(n) => members.iter().filter(|m| n.contains(m)).cloned().collect(),
+    }
+}
+
+/// The marks of `step` read from the `test-marks` text (other steps' lines ignored, malformed lines skipped).
+pub fn marks_of(text: &str, step: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            match (w.next(), w.next(), w.next(), w.next()) {
+                (Some(s), Some(t), Some(tree), None) if s == step => Some((t.to_string(), tree.to_string())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The `test-marks` text after a run of `step` at `tree`: every test in `now_green` (played green, or proven
+/// untouched since its own green by the selection) gets `tree`; a test in `now_red` LOSES its mark (never a failure
+/// cached: it replays until green, whatever changed); the others keep theirs; a test the step no longer has is
+/// dropped (one line per existing test: the file is bounded by the number of tests, forever). `now_red` wins over
+/// `now_green`. Other steps' lines are kept as they are. Lines sorted: the same state is always the same text.
+pub fn marks_after(text: &str, step: &str, tests: &[String], now_green: &[String], now_red: &[String], tree: &str) -> String {
+    let mut out: Vec<String> = text
+        .lines()
+        .filter(|l| l.split_whitespace().next().is_some_and(|s| s != step))
+        .map(str::to_string)
+        .collect();
+    let old = marks_of(text, step);
+    for t in tests {
+        let m = if now_red.contains(t) {
+            None
+        } else if now_green.contains(t) {
+            Some(tree.to_string())
+        } else {
+            old.get(t).cloned()
+        };
+        if let Some(m) = m {
+            out.push(format!("{step} {t} {m}"));
+        }
+    }
+    out.sort();
+    out.iter().map(|l| format!("{l}\n")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotages seen red: the own mark ignored (`marks.get` dropped), the step mark used for a test that has its
+    /// own, `All` taken as nothing, a red test advanced, a removed test kept, another step's line dropped.
+    #[test]
+    fn each_test_replays_from_its_own_last_green() {
+        let marks: BTreeMap<String, String> = [("a".to_string(), "T2".to_string()), ("b".to_string(), "T1".to_string())].into();
+        let g = groups_by_base(&v(&["a", "b", "c"]), &marks, Some("T0"));
+        assert_eq!(g.get(&Some("T2".into())), Some(&v(&["a"])), "a diffs from its own green");
+        assert_eq!(g.get(&Some("T1".into())), Some(&v(&["b"])));
+        assert_eq!(g.get(&Some("T0".into())), Some(&v(&["c"])), "no own mark: the step's mark");
+        assert_eq!(groups_by_base(&v(&["c"]), &BTreeMap::new(), None).get(&None), Some(&v(&["c"])), "never green: replayed");
+        assert_eq!(chosen_in_group(&v(&["a", "b"]), &Choice::All), v(&["a", "b"]));
+        assert_eq!(chosen_in_group(&v(&["a", "b"]), &Choice::These(v(&["b", "z"]))), v(&["b"]), "only the group's own tests");
+        assert_eq!(chosen_in_group(&v(&["a"]), &Choice::These(vec![])), Vec::<String>::new());
+        assert_eq!(settled_choice(None, "T5"), Some(Choice::All), "never green: everything of the group");
+        assert_eq!(settled_choice(Some("T5"), "T5"), Some(Choice::These(vec![])), "green on this tree: nothing");
+        assert_eq!(settled_choice(Some("T4"), "T5"), None, "an older green: the selector decides");
+    }
+
+    #[test]
+    fn marks_file_bounded_and_per_step() {
+        let text = "vm a T1\nvm b T1\nvm gone T1\nrust x T9\nbad line\n";
+        assert_eq!(marks_of(text, "vm").get("a").map(String::as_str), Some("T1"));
+        assert!(!marks_of(text, "vm").contains_key("x"), "another step's mark");
+        let after = marks_after(text, "vm", &v(&["a", "b", "c"]), &v(&["a", "c"]), &[], "T5");
+        assert_eq!(after, "bad line\nrust x T9\nvm a T5\nvm b T1\nvm c T5\n", "a, c advanced; b (not played) kept; gone dropped; rust kept");
+        let red = marks_after(text, "vm", &v(&["a", "b"]), &v(&["a", "b"]), &v(&["b"]), "T5");
+        assert_eq!(red, "bad line\nrust x T9\nvm a T5\n", "a red loses its mark even if also listed green: it replays until green");
+    }
 
     /// Sabotage (seen blind by assay's own mutation, 2026-12-11): `==` swapped to `!=` on the word test.
     #[test]

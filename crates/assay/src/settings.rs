@@ -72,6 +72,9 @@ pub struct StepSettings {
     pub lanes: usize,
     /// Queue step `foreground all`: every selected test runs in the foreground, the pass gives every verdict (C4).
     pub foreground_all: bool,
+    /// C1 level of the last-green mark (`marks test|step`, queue step): `test` (DEFAULT) = each test diffs from its OWN
+    /// last green, one red never makes every other test replay; `step` = one mark for the whole step (the old level).
+    pub per_test_marks: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -193,6 +196,12 @@ fn step(s: &Step) -> Result<StepSettings, String> {
             (Some("all"), Kind::Queue) => true,
             (Some("all"), _) => return Err(format!("REFUSED: step {}: `foreground all` is for a queue step", s.name)),
             (Some(o), _) => return Err(format!("REFUSED: step {}: `foreground {o}`: the one value is `all`", s.name)),
+        },
+        per_test_marks: match (opt(s, "marks").as_deref(), &kind) {
+            (None, Kind::Queue) | (Some("test"), Kind::Queue) => true,
+            (None, _) | (Some("step"), _) => false,
+            (Some("test"), _) => return Err(format!("REFUSED: step {}: `marks test` is for a queue step (one test = one mark)", s.name)),
+            (Some(o), _) => return Err(format!("REFUSED: step {}: `marks {o}`: the values are `test` (default) or `step`", s.name)),
         },
         kind,
     })

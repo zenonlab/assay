@@ -41,6 +41,7 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `isolated` | Queue step only, `isolated 'reason'`: each test plays on its own throwaway copy of the system, several at once; a slow run is said as load, never a contagion (C28). Reason required. |
 | `lanes` | Queue step only, `lanes N` (default 1): tests its runner plays at once, given to it as `ASSAY_LANES`; the foreground is planned and judged in wall time (C4, C13). |
 | `foreground` | Queue step only, `foreground all`: every selected test runs in the foreground, nothing queued; allowed time = the planned wall time + `reserve` (C4). |
+| `marks` | Level of the last-green mark (C1). `test` (default for a queue step): each test diffs from its own last green, a red keeps no mark, one red never replays every other test. `step`: one mark for the whole step (the only level of a batch or prepare step). |
 | `findings-allow` | Groups `kind test key 'reason'` (key `-` for a contagion): a typed exception; a test the step lacks = dead, refused. |
 | `stale-check` | Stale judged only: command printing one line per artifact older than its sources (`<artifact> <why>`), nothing when fresh. |
 | `stale-repair` | `stale=repair` only: command that rebuilds what `stale-check` named; checked again after. |

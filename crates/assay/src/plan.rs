@@ -332,8 +332,35 @@ pub fn mutation_base(proof: Option<&str>) -> Option<String> {
     (!tree.is_empty() && verdict.starts_with("red ")).then(|| tree.to_string())
 }
 
+/// C1 `marks test`: the marks a queue run writes, `(now green, now red)`, or `None` when its verdict is UNKNOWN (a
+/// run that proved nothing moves no mark). Green = played green + left out by the selection and waiting in no queue;
+/// red = played red + every test waiting in the red queue (a red keeps no mark until it is green).
+pub fn marks_to_write(code: i32, outcomes: &[Outcome], untouched: &[String], queued: &[String], queued_red: &[String]) -> Option<(Vec<String>, Vec<String>)> {
+    if code == UNKNOWN {
+        return None;
+    }
+    let waiting = |t: &String| queued.contains(t) || queued_red.contains(t);
+    let of = |v: Verdict| outcomes.iter().filter(move |o| o.verdict == v).map(|o| o.test.clone());
+    let green = of(Verdict::Green).chain(untouched.iter().filter(|t| !waiting(t)).cloned()).collect();
+    let red = of(Verdict::Red).chain(queued_red.iter().cloned()).collect();
+    Some((green, red))
+}
+
 #[cfg(test)]
 mod tests {
+    /// Sabotages: `==` of the UNKNOWN test flipped, the queue filter dropped, the red queue left out of `red`.
+    #[test]
+    fn a_run_writes_the_marks_of_what_it_proved_and_nothing_when_unknown() {
+        let o = |t: &str, v: Verdict| Outcome { test: t.into(), verdict: v, millis: 1, message: String::new() };
+        let s = |t: &[&str]| t.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let outs = [o("a", Verdict::Green), o("b", Verdict::Red), o("c", Verdict::Unknown)];
+        let (g, r) = super::marks_to_write(super::RED, &outs, &s(&["d", "e", "f"]), &s(&["e"]), &s(&["f"])).unwrap();
+        assert_eq!(g, s(&["a", "d"]), "played green + untouched not waiting in a queue");
+        assert_eq!(r, s(&["b", "f"]), "played red + the red queue");
+        assert_eq!(super::marks_to_write(super::UNKNOWN, &outs, &[], &[], &[]), None, "an unknown run moves no mark");
+        assert!(super::marks_to_write(super::GREEN, &[], &[], &[], &[]).is_some());
+    }
+
     #[test]
     fn a_repair_that_worked_shows_its_last_line_and_says_nothing_when_silent() {
         assert_eq!(repair_said("first\n  cause: wpctl failed  \n\n"), Some("cause: wpctl failed".to_string()));

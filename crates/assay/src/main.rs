@@ -239,6 +239,38 @@ fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, St
     }
 }
 
+fn names_of(tests: &[(Covered, Option<u64>)]) -> Vec<String> {
+    tests.iter().map(|(c, _)| c.name.clone()).collect()
+}
+
+/// C1 `marks test`: the tests whose OWN last green saw a change they can see (the step's selector, run once per
+/// distinct base, never once per test), plus the tests never green. Decision: `assay_select::groups_by_base` and
+/// `chosen_in_group` (pure, tested); here only the selector calls.
+fn per_test_selection(b: &Bench, st: &StepSettings, tests: &[String], step_mark: Option<&str>) -> Result<Vec<String>, String> {
+    let marks = assay_select::marks_of(&b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default(), &st.name);
+    let mut out = Vec::new();
+    for (base, members) in assay_select::groups_by_base(tests, &marks, step_mark) {
+        let choice = match assay_select::settled_choice(base.as_deref(), &b.tree) {
+            Some(c) => c,
+            None => select(b, st, base.as_deref())?,
+        };
+        out.extend(assay_select::chosen_in_group(&members, &choice));
+    }
+    say(&format!("selection (marks test): {} of {} tests", out.len(), tests.len()));
+    Ok(out)
+}
+
+/// C1 `marks test`: the tests in `now_green` take this tree as their own last green, those in `now_red` lose
+/// theirs (state `test-marks`).
+fn write_test_marks(b: &Bench, st: &StepSettings, tests: &[String], now_green: &[String], now_red: &[String]) -> Result<(), String> {
+    if !st.per_test_marks {
+        return Ok(());
+    }
+    let text = b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default();
+    let after = assay_select::marks_after(&text, &st.name, tests, now_green, now_red, &b.tree);
+    b.state.write(assay_state::name::TEST_MARKS, after.trim_end()).map_err(|e| e.to_string())
+}
+
 /// Budget held or ALARM (C13): the bench goes on and ends RED.
 fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> bool {
     if ms <= budget {
@@ -393,14 +425,22 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
             // ⚠️ The refusal NAMES the mutant, like the blind case above: an unnamed one left the hunk unknown (13/12/2026).
             Choice::All => return Err(plan::selects_all_refusal(b.mutation.as_deref())),
         },
+        _ if st.per_test_marks => per_test_selection(b, st, &names_of(&tests), mark.as_deref())?,
         _ => match select(b, st, mark.as_deref())? {
             Choice::All => tests.iter().map(|(c, _)| c.name.clone()).collect(),
             Choice::These(n) => n,
         },
     };
+    // C1 `marks test`: a test the selection left out saw nothing change since its own green: its mark moves to this tree.
+    let untouched: Vec<String> = if st.per_test_marks && matches!(front_kind, Front::Normal | Front::Repair) {
+        names_of(&tests).into_iter().filter(|t| !selection.contains(t)).collect()
+    } else {
+        vec![]
+    };
     let mut mem = memory(&b.state);
     if selection.is_empty() && mem.queued.is_empty() && mem.queued_red.is_empty() {
         say("nothing to replay");
+        write_test_marks(b, st, &names_of(&tests), &untouched, &[])?;
         b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
         return Ok(None);
     }
@@ -511,6 +551,9 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let over = assay_queue::over_estimate(&mem, &outcomes, 3);
     mem.record(&outcomes, &b.key, &date());
     save(&b.state, &mem)?;
+    if let Some((green, red)) = plan::marks_to_write(code, &outcomes, &untouched, &mem.queued, &mem.queued_red) {
+        write_test_marks(b, st, &names_of(&tests), &green, &red)?;
+    }
     if !mem.queued_red.is_empty() {
         mark_red(&b.state, &b.root, &b.key).map_err(|e| e.to_string())?;
     }
@@ -1871,6 +1914,21 @@ mod tests {
         assert!(read(&with("test", "foreground some\n")).unwrap_err().contains("the one value is `all`"));
         assert!(read(&with("build", "lanes 2\n")).unwrap_err().contains("`lanes` is for a queue step"));
         assert!(read(&with("build", "foreground all\n")).unwrap_err().contains("is for a queue step"));
+    }
+
+    /// C1 levels: a queue step marks each test by default, `marks step` keeps one mark; a batch step has only the step
+    /// level; another word refused. Sabotage: the default flipped, or `marks test` accepted on a batch step.
+    #[test]
+    fn marks_level_read_per_step() {
+        let text = include_str!("../../../assay.conf");
+        let with = |step: &str, extra: &str| text.replace(&format!("step {step}\n"), &format!("step {step}\n{extra}"));
+        let read = |t: &str| super::settings::read(&assay_config::parse(t).unwrap());
+        let step = |t: &str, n: &str| read(t).map(|s| s.steps.into_iter().find(|x| x.name == n).expect("step"));
+        assert!(step(text, "test").unwrap().per_test_marks, "a queue step: one mark per test by default");
+        assert!(!step(&with("test", "marks step\n"), "test").unwrap().per_test_marks);
+        assert!(!step(text, "build").unwrap().per_test_marks, "a batch step: the step level only");
+        assert!(read(&with("build", "marks test\n")).unwrap_err().contains("is for a queue step"));
+        assert!(read(&with("test", "marks some\n")).unwrap_err().contains("`test` (default) or `step`"));
     }
 
     /// C13: a step AT its budget holds; one millisecond over is the alarm, said once and kept for the verdict.

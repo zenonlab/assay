@@ -16,6 +16,14 @@ red if it disappeared. A capability dropped is written here with its reason.
 C1  "Last green" mark PER STEP = git tree of the folder's state, uncommitted work included (throwaway
     index: the user's index is never touched), in `.git/assay/<step>`. Red = mark unchanged: everything
     changed since the last green is replayed next time.
+    LEVEL `marks test` (queue step, the DEFAULT since 2026-12-16; `marks step` = the level above): each test also
+    has ITS OWN last green (state `test-marks`, `<step> <test> <tree>`, one line per existing test), like a build
+    system's per-target test cache. A test replays when the step's selection, run from ITS mark, names it, or when
+    it has no mark (never green, or red: a red LOSES its mark and replays until green, a failure is never cached).
+    A test the selection leaves out, and that waits in no queue, saw nothing it can see change: its mark moves to
+    the tree. One red therefore replays itself and what changed, never every other test. A test with no own mark
+    starts from the step's mark. One selector call per DISTINCT base, never per test. Tests
+    `each_test_replays_from_its_own_last_green`, `marks_file_bounded_and_per_step`, `marks_level_read_per_step`.
 C2  Code key = the tree WITHOUT the paths declared neutral (bench lists, docs): editing a list or a doc is
     never a "fix" (neither for flaky detection nor for repair).
 C3  PURE selection per step from the changed paths: by covered paths in test headers (path, directory,
