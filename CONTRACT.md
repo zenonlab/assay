@@ -102,7 +102,7 @@ C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one f
     (`mutate-test-files`), lines after a test marker that opens a BLOCK (the marker counts only where it starts the line: one quoted in a comment marks nothing), and files a parent module declares
     under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it). Mutants play in the
     bench's OWN copy of the tree, never in the working folder (the way a CI checks out a commit): the copy
-    (`mutate-copy`, default one per project under the system's temporary folder) is brought to exactly the tree,
+    (`mutate-copy`, default `mutants` beside the bench state, on the project's own disk) is brought to exactly the tree,
     rewriting only the files that differ, before the first mutant; its commands see `mutate-env` and the copy's own
     index (`GIT_INDEX_FILE`); a blind note goes to the working folder's work list; editing the working folder during
     a run changes nothing (tests `the_copy_becomes_exactly_the_tree_and_rewrites_only_what_differs`,

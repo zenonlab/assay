@@ -291,17 +291,17 @@ pub fn red_lines(output: &str, word: Option<&str>) -> String {
 /// (`systemd-run`) starts the process in `/` (seen 2026-12-04: the bench ended `not a git repository`, and
 /// the background queue never ran). A new detached verb goes through here, never its own vector.
 /// C11: the folder a `background-copy` command printed (its last non-empty line), or why there is none.
-/// C14: the folder of the bench's own mutation copy: `mutate-copy` when set, else `<temp>/assay-mutants/<folder
-/// name>-<hash of the root>` (one per project, reused so its build stays warm; a stable hash, FNV-1a: a std hasher
-/// may change with the compiler and leave an orphan copy behind).
-pub fn mutants_copy(setting: Option<&str>, temp: &std::path::Path, root: &std::path::Path) -> std::path::PathBuf {
-    if let Some(s) = setting {
-        return std::path::PathBuf::from(s);
+/// C14: the folder of the bench's own mutation copy: `mutate-copy` when set, else `beside_state` (the `mutants`
+/// folder of the project's bench state). 🛑 NEVER the system's temporary folder: under WSL it is Linux's `/tmp`,
+/// which the project's Windows tools cannot run from (17/12/2026: arch-config's build goes through PowerShell, which
+/// refused `\\wsl.localhost\...\compiler.ps1` as an unsigned network script: no mutant built). Beside the state
+/// = on the project's own disk, seen by every tool that sees the project, on every system, one per project, kept
+/// between runs so its build stays warm.
+pub fn mutants_copy(setting: Option<&str>, beside_state: &std::path::Path) -> std::path::PathBuf {
+    match setting {
+        Some(s) => std::path::PathBuf::from(s),
+        None => beside_state.to_path_buf(),
     }
-    let text = root.display().to_string();
-    let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    let name: String = root.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect()).unwrap_or_default();
-    temp.join("assay-mutants").join(format!("{name}-{:08x}", h as u32))
 }
 
 pub fn copy_root(code: Option<i32>, output: &str) -> Result<String, String> {
@@ -328,16 +328,20 @@ mod copy_tests {
     }
 
     #[test]
-    fn mutants_play_in_one_stable_copy_per_project_never_the_working_folder() {
+    fn mutants_play_beside_the_bench_state_never_the_system_temp_folder() {
+        let state = std::env::current_dir().unwrap().join(".git/assay/mutants");
+        let copy = super::mutants_copy(None, &state);
+        assert!(!copy.starts_with(std::env::temp_dir()), "under WSL the temp folder is Linux's: Windows tools cannot run there");
+        assert!(copy.ends_with(".git/assay/mutants"));
+    }
+
+    #[test]
+    fn mutants_copy_setting_wins_over_the_default() {
         use super::mutants_copy;
         use std::path::Path;
-        let (t, a, b) = (Path::new("tmp"), Path::new("x/my proj"), Path::new("y/my proj"));
-        let ca = mutants_copy(None, t, a);
-        assert!(ca.starts_with("tmp/assay-mutants") && ca != a, "{ca:?}");
-        assert_eq!(ca, mutants_copy(None, t, a), "the same project always gets the same copy (its build stays warm)");
-        assert_ne!(ca, mutants_copy(None, t, b), "two projects of the same name never share one");
-        assert_eq!(ca.file_name().unwrap().to_string_lossy().split('-').next(), Some("myproj"), "a plain folder name");
-        assert_eq!(mutants_copy(Some("/r/m"), t, a), Path::new("/r/m"), "the setting wins");
+        let state = Path::new("proj/.git/assay/mutants");
+        assert_eq!(mutants_copy(None, state), state, "beside the project's bench state, on its own disk");
+        assert_eq!(mutants_copy(Some("/r/m"), state), Path::new("/r/m"), "the setting wins");
     }
 }
 

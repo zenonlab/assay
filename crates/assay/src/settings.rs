@@ -108,8 +108,8 @@ pub struct Settings {
     pub mutate_history: u64,
     /// Paths whose commits make the history window (`mutate-history-paths`, default `mutate-paths`).
     pub mutate_history_paths: Vec<String>,
-    /// C14: the folder of the bench's own copy where mutants play (`mutate-copy`; default: the system's temporary
-    /// folder, `plan::mutants_copy`). Never the working folder.
+    /// C14: the folder of the bench's own copy where mutants play (`mutate-copy`; default: `mutants` beside the
+    /// bench state, `plan::mutants_copy`). Never the working folder.
     pub mutate_copy: Option<String>,
     /// C14: `NAME=value` given to every command played in that copy (`mutate-env`), e.g. its own build folder.
     pub mutate_env: Vec<(String, String)>,

@@ -900,7 +900,7 @@ fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
     if p.hunks.is_empty() {
         return mutate_in_copy(b, chosen, base, p, &before, &live);
     }
-    let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &std::env::temp_dir(), &b.root);
+    let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &b.state.path(assay_state::name::MUTANTS));
     let index = assay_git::sync_copy(&b.root, &before, &copy)?;
     say(&format!("AUTOMATIC MUTATION: mutants play in the bench's copy {} (the working folder is never written)", copy.display()));
     b.root = copy;
