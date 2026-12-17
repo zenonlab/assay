@@ -147,6 +147,13 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     but `$true`, `$false`, `[switch]...`, `[bool]...`) to one of the script's own `[switch]` parameters, names
     compared ignoring case (`$bail` IS `[switch]$Bail`: a string is refused at run time), is red; a `function` body is its own scope, never
     judged; comments and quoted strings are not code (a here-string or a `<# #>` block is still read: known).
+    Gate `ps-drive-variable`: `$name:` followed by anything but a name character, in code or a double-quoted
+    string, is red (a variable on a DRIVE: PowerShell refuses the whole file before its first line); `${name}:`,
+    `$env:PATH`, `$script:x`, `[x]::y`, single quotes, a backtick escape and comments stay green. Gate
+    `ps-function-dashdash`: a bare `--` (outside quotes) among the arguments of a Verb-Noun command, after an
+    assignment or a call operator too, is red (PowerShell eats it as that command's end of parameters; `'--'` is
+    passed); a program (`x.exe -- y`) and a call through a variable (`& $f`, not seen: known) are not judged. Both
+    skip here-string bodies (known).
     Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `the_repository_passes_its_own_gates`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
     bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
