@@ -88,6 +88,8 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `limit` | Milliseconds after which the command is stopped. |
 | `ceiling` | Queue: the ceiling of a test without one in its header. |
 | `reserve` | Queue: foreground time kept for the step's own preparation, out of its budget. |
+| `budget-revised` | The proof of the last RAISE of `budget` (cause measured, gain tried and its number, C13): a budget higher than the one last accepted needs a new proof, or the settings are refused. Lowering needs none. |
+| `regress-percent` | Queue: a green test slower than its own baseline (its longest last green) by more than this percent ends the bench RED, named (C13). Absent: the step budget alone judges. |
 | `count-word` | The word after the number of tests run (`passed;`): zero counted is red. |
 | `fingerprint` | Prepare: command printing what the target holds; a change runs the step. A run may print `assay-reset <step>` and `assay-note <text>` (said in the log, C27). |
 | `before`, `after`, `after-budget` | Queue: command before playing; command reading the played output on stdin, and its budget. |

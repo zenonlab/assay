@@ -71,7 +71,13 @@ C12 Full suite: no manual command; queued in the background on exit when none is
     a MIXED suite that certifies nothing), pause `ratio` x its duration; report = background reds + last
     tree with a green full suite.
 C13 Time budget per step (single source), overrun = ALARM: the bench goes on then ends RED with the order
-    to shorten; never raise the budget; a slow step does not set its mark. A queue step is judged against what
+    to shorten (split first: fewer tests in the foreground); a budget is RAISED only with a NEW Pareto proof,
+    `budget-revised '<cause measured; gain tried and its number>'`: the state `budgets` keeps each step's last
+    accepted budget, a higher one without a new proof refuses the settings before any test, lowering is free
+    (`plan::budget_revision`, test `a_budget_goes_up_only_with_a_new_pareto_proof`). `regress-percent N` (queue):
+    a green test slower than its own baseline (longest last green) by more than N % ends the bench RED, named,
+    unless foreign load is beside it (`assay_queue::regressed`, test
+    `a_test_slower_than_its_baseline_by_more_than_the_percent_is_named`). A slow step does not set its mark. A queue step is judged against what
     its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
     A slow foreground NAMES the tests over their past estimate, biggest gap first (`assay_queue::over_estimate`,
     test `a_slow_foreground_names_the_tests_over_their_estimate_biggest_first`).

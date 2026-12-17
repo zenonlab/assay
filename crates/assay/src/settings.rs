@@ -46,6 +46,12 @@ pub struct StepSettings {
     /// What `{tests}` becomes when everything is selected.
     pub all_args: String,
     pub budget_ms: u64,
+    /// C13 `budget-revised '<proof>'`: why the budget was RAISED (cause measured, gain tried and its number).
+    /// A budget higher than the one last accepted without a NEW proof is refused (`plan::budget_revision`).
+    pub budget_revised: Option<String>,
+    /// C13 `regress-percent N` (queue step): a green test slower than its own baseline by more than N % ends
+    /// the bench RED, named (`assay_queue::regressed`). Absent = judged by the step budget alone.
+    pub regress_percent: Option<u64>,
     /// Typed exceptions: `name ms`; the run elects one by printing `assay-budget <name>`.
     pub exceptions: Vec<(String, u64)>,
     pub limit_ms: u64,
@@ -188,6 +194,18 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         test_arg: opt(s, "test-arg").unwrap_or_else(|| "{}".into()),
         all_args: opt(s, "all-args").unwrap_or_default(),
         budget_ms: s.number("budget")?,
+        budget_revised: match s.has("budget-revised") {
+            false => None,
+            true => match s.words("budget-revised").join(" ") {
+                r if !r.trim().is_empty() => Some(r),
+                _ => return Err(format!("REFUSED: step {}: `budget-revised` takes its proof (cause measured, gain tried and its number)", s.name)),
+            },
+        },
+        regress_percent: match (s.has("regress-percent"), &kind) {
+            (false, _) => None,
+            (true, Kind::Queue) => Some(s.number("regress-percent")?),
+            (true, _) => return Err(format!("REFUSED: step {}: `regress-percent` is for a queue step (tests with their own baseline)", s.name)),
+        },
         exceptions,
         limit_ms: s.number("limit")?,
         ceiling_ms: if kind == Kind::Queue { s.number("ceiling")? } else { 0 },

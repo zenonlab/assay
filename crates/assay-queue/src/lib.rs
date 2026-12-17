@@ -154,6 +154,24 @@ pub fn over_estimate(mem: &Memory, outcomes: &[Outcome], n: usize) -> String {
     over.into_iter().take(n).map(|(_, l)| l).collect::<Vec<_>>().join(", ")
 }
 
+/// C13 regression against the BASELINE (assay.conf `regress-percent N`, Perfherder's way): each GREEN test slower
+/// than the longest of its own last greens by more than `percent` %, named `<test> <ms> ms for <baseline>`, worst
+/// first. A test never measured has no baseline: never named. Judged per test, so the requirement grows with
+/// the suite (a step total would turn red only because tests were added).
+pub fn regressed(mem: &Memory, outcomes: &[Outcome], percent: u64) -> Vec<String> {
+    let mut over: Vec<(u64, String)> = outcomes
+        .iter()
+        .filter(|o| o.verdict == Verdict::Green)
+        .filter_map(|o| {
+            let base = mem.measured(&o.test).into_iter().max()?;
+            (o.millis.saturating_mul(100) > base.saturating_mul(100 + percent))
+                .then(|| (o.millis - base, format!("{} {} ms for {base}", o.test, o.millis)))
+        })
+        .collect();
+    over.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    over.into_iter().map(|(_, l)| l).collect()
+}
+
 impl Memory {
     /// Last green durations of a test.
     pub fn measured(&self, test: &str) -> Vec<u64> {
@@ -235,6 +253,16 @@ mod tests {
         assert_eq!(over_estimate(&m, &outs, 3), "b 9000 ms for 5000, a 2500 ms for 2000");
         assert_eq!(over_estimate(&m, &outs, 1), "b 9000 ms for 5000");
         assert_eq!(over_estimate(&m, &[out("c", Verdict::Green, 3000, "")], 3), "");
+    }
+
+    #[test]
+    fn a_test_slower_than_its_baseline_by_more_than_the_percent_is_named() {
+        let m = Memory { durations: vec!["a 1000 2000".into(), "b 5000".into(), "c 3000".into()], ..Memory::default() };
+        // a: 2500 for 2000 = +25 %; b: 9000 for 5000 = +80 %; c: 3600 for 3000 = +20 % exactly (not over).
+        let outs = [out("a", Verdict::Green, 2500, ""), out("b", Verdict::Green, 9000, ""), out("c", Verdict::Green, 3600, ""), out("new", Verdict::Green, 99000, "")];
+        assert_eq!(regressed(&m, &outs, 20), vec!["b 9000 ms for 5000", "a 2500 ms for 2000"]);
+        assert_eq!(regressed(&m, &outs, 50), vec!["b 9000 ms for 5000"]);
+        assert!(regressed(&m, &[out("b", Verdict::Red, 9000, "")], 20).is_empty(), "a red is judged by its verdict");
     }
 
     fn pick(budget: u64, sel: &[&str], queued: &[&str], reds: &[&str], m: &Memory) -> (Vec<String>, Vec<String>) {

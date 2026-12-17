@@ -75,6 +75,61 @@ pub fn outcomes(output: &str) -> Vec<Outcome> {
     out
 }
 
+/// C13: a requirement follows the program, never silently. `recorded` = state `budgets` (`<step> <ms> <proof>`).
+/// A step's budget may go DOWN freely; it goes UP only with a NEW `budget-revised` proof (the Pareto proof:
+/// cause measured, gain tried and its number), never the proof of the last raise. Returns the state to write.
+/// WARNING: paid 2026-12-17: a 30 s budget written for routes on one VM judged routes on throwaway copies
+/// (4 s fixed each): red at every bench, and the only way out was an unexplained raise.
+pub fn budget_revision(recorded: &[String], step: &str, budget_ms: u64, revised: Option<&str>) -> Result<Vec<String>, String> {
+    let mine = |l: &&String| l.split(' ').next() == Some(step);
+    let last = recorded.iter().find(mine).map(|l| {
+        let mut p = l.splitn(3, ' ').skip(1);
+        (p.next().and_then(|m| m.parse::<u64>().ok()).unwrap_or(0), p.next().unwrap_or("-").to_string())
+    });
+    let proof = revised.unwrap_or("-");
+    if let Some((was, old)) = &last {
+        if budget_ms > *was {
+            match revised {
+                None => return Err(format!("REFUSED: step {step}: budget raised from {was} to {budget_ms} ms without its proof: split first (fewer tests in the foreground), and raise only with `budget-revised '<cause measured; gain tried and its number>'`")),
+                Some(r) if r == old => return Err(format!("REFUSED: step {step}: budget raised from {was} to {budget_ms} ms with the proof of the last raise: a new raise needs its own proof")),
+                Some(_) => {}
+            }
+        }
+    }
+    let mut out: Vec<String> = recorded.iter().filter(|l| !mine(l)).cloned().collect();
+    out.push(format!("{step} {budget_ms} {proof}"));
+    Ok(out)
+}
+
+/// Every step through `budget_revision`, in order: the state to write, or None when it is already that.
+pub fn budgets_after(recorded: &[String], steps: &[(&str, u64, Option<&str>)]) -> Result<Option<Vec<String>>, String> {
+    let mut out = recorded.to_vec();
+    for (name, ms, revised) in steps {
+        out = budget_revision(&out, name, *ms, *revised)?;
+    }
+    Ok((out != recorded).then_some(out))
+}
+
+/// What a step's regressed tests (`assay_queue::regressed`) make of the bench (C13): nothing when the run was not
+/// green or none regressed; LOAD (not judged) beside foreign heavy work; else RED, with the line said and the slow note.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Regression {
+    None,
+    Load(String),
+    Red(String, String),
+}
+
+pub fn regression(code: i32, step: &str, percent: u64, regressed: &[String], foreign: &[String]) -> Regression {
+    if code != GREEN || regressed.is_empty() {
+        return Regression::None;
+    }
+    if !foreign.is_empty() {
+        return Regression::Load(format!("LOAD: {step} over their baseline beside {}: not judged, measured again next time", foreign.join(", ")));
+    }
+    let r = regressed.join(", ");
+    Regression::Red(format!("SLOW: {step} over their baseline by more than {percent} %: {r}: the bench ends RED, it goes on"), format!("{step} regressed: {r}"))
+}
+
 /// The budget a run elected among the step's typed exceptions (`assay-budget <name>`), or the plain
 /// budget. An undeclared name is a REFUSAL: an exception is a closed list, never free text.
 pub fn budget(output: &str, plain: u64, exceptions: &[(String, u64)]) -> Result<(String, u64), String> {
@@ -642,6 +697,41 @@ mod tests {
         assert_eq!(resets("assay-reset program\nassay-reset package\n"), vec!["program", "package"]);
         assert_eq!(notes("noise\nassay-note VM start: door 2 s\r\nassay-reset x\n"), vec!["VM start: door 2 s"]);
         assert!(notes("VM start: door 2 s\n").is_empty());
+    }
+
+    #[test]
+    fn a_budget_goes_up_only_with_a_new_pareto_proof() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(budget_revision(&[], "vm", 30_000, None), Ok(v(&["vm 30000 -"])), "first seen: recorded");
+        let was = v(&["rust 20000 -", "vm 30000 -"]);
+        assert!(budget_revision(&was, "vm", 30_001, None).unwrap_err().contains("without its proof"));
+        assert_eq!(budget_revision(&was, "vm", 30_000, None), Ok(v(&["rust 20000 -", "vm 30000 -"])), "same: kept");
+        assert_eq!(budget_revision(&was, "vm", 25_000, None), Ok(v(&["rust 20000 -", "vm 25000 -"])), "down: free");
+        let raised = budget_revision(&was, "vm", 40_000, Some("copies 18 s; clone cut tried")).unwrap();
+        assert_eq!(raised, v(&["rust 20000 -", "vm 40000 copies 18 s; clone cut tried"]));
+        assert!(budget_revision(&raised, "vm", 50_000, Some("copies 18 s; clone cut tried")).unwrap_err().contains("last raise"));
+        assert!(budget_revision(&raised, "vm", 50_000, Some("lanes 4 measured")).is_ok());
+        assert!(budget_revision(&v(&["vmx 1 -"]), "vm", 9, None).is_ok(), "another step's line never counts");
+        let steps = [("rust", 20_000, None), ("vm", 30_000, None)];
+        assert_eq!(budgets_after(&was, &steps), Ok(None), "unchanged: nothing written");
+        assert_eq!(budgets_after(&[], &steps), Ok(Some(v(&["rust 20000 -", "vm 30000 -"]))));
+        assert!(budgets_after(&was, &[("vm", 31_000, None)]).unwrap_err().contains("without its proof"));
+    }
+
+    #[test]
+    fn a_regressed_test_turns_a_green_bench_red_unless_foreign_load_is_beside() {
+        let r = vec!["54 7448 ms for 3237".to_string()];
+        assert_eq!(regression(RED, "vm", 50, &r, &[]), Regression::None, "a red run is judged by its verdict");
+        assert_eq!(regression(GREEN, "vm", 50, &[], &[]), Regression::None);
+        match regression(GREEN, "vm", 50, &r, &[]) {
+            Regression::Red(said, slow) => assert!(said.contains("more than 50 %: 54 7448 ms for 3237") && slow == "vm regressed: 54 7448 ms for 3237"),
+            o => panic!("{o:?}"),
+        }
+        assert!(matches!(regression(GREEN, "vm", 50, &r, &["build".into()]), Regression::Load(l) if l.contains("beside build")));
+    }
+
+    #[test]
+    fn the_words_of_a_slow_step_skip_the_bench_lines() {
         assert_eq!(slow_words("a\r\n\nassay-budget x\nb\nc\nd\ne\nf\r\nassay-reset y\n"), "b\nc\nd\ne\nf");
     }
 

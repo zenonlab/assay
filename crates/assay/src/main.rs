@@ -112,6 +112,11 @@ fn load(dir: &Path) -> Result<(PathBuf, State, Settings), String> {
     // Rebuilt from its components: git prints `/`, the OS joins with its own separator; one spelling.
     let common: PathBuf = Path::new(&assay_git::common_dir(&root)?).components().collect();
     let state = State::new(common.join("assay")).map_err(|e| e.to_string())?;
+    // C13: a raised budget is refused without its new Pareto proof, BEFORE any test (C17).
+    let steps: Vec<(&str, u64, Option<&str>)> = s.steps.iter().map(|st| (st.name.as_str(), st.budget_ms, st.budget_revised.as_deref())).collect();
+    if let Some(budgets) = plan::budgets_after(&state.lines(assay_state::name::BUDGETS), &steps)? {
+        state.write_lines(assay_state::name::BUDGETS, &budgets).map_err(|e| e.to_string())?;
+    }
     Ok((root, state, s))
 }
 
@@ -579,6 +584,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let mut mem = memory(&b.state);
     // C13: read against the PAST estimates, before this run joins them.
     let over = assay_queue::over_estimate(&mem, &outcomes, 3);
+    let regressed = st.regress_percent.map(|p| assay_queue::regressed(&mem, &outcomes, p)).unwrap_or_default();
     mem.record(&outcomes, &b.key, &date(), b.s.red_message_chars);
     save(&b.state, &mem)?;
     if let Some((green, red)) = plan::marks_to_write(code, &outcomes, &untouched, &mem.queued, &mem.queued_red) {
@@ -590,6 +596,16 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     if code == GREEN && !hold(b, &st.name, "foreground", ms, allowed_ms) {
         say(&format!("SLOW: {} foreground, over their estimate: {}", st.name, if over.is_empty() { "none (the plan itself took longer)" } else { &over }));
         b.remeasure.push(st.name.clone());
+    }
+    // C13: a test slower than its own baseline is an alarm even when the step held (the step total hides it).
+    let foreign = plan::load_beside(&b.load_start, &load_now(b));
+    match plan::regression(code, &st.name, st.regress_percent.unwrap_or(0), &regressed, &foreign) {
+        plan::Regression::None => {}
+        plan::Regression::Load(l) => say(&l),
+        plan::Regression::Red(l, slow) => {
+            say(&l);
+            b.slow.push(slow);
+        }
     }
     if code != UNKNOWN {
         if let Some(after) = &st.after {
@@ -1973,6 +1989,21 @@ mod tests {
 
     /// C28 `isolated`: read on a queue step with its reason; refused without a reason or on a batch step; a slow run in
     /// such a step is said as LOAD, never a contagion. Sabotage: the reason not required, or kept on a batch step.
+    /// C13: `budget-revised` takes its proof; `regress-percent` is read on a queue step, refused elsewhere.
+    #[test]
+    fn a_budget_proof_and_a_regression_percent_are_read_and_bounded() {
+        let text = include_str!("../../../assay.conf");
+        let with = |step: &str, extra: &str| text.replace(&format!("step {step}\n"), &format!("step {step}\n{extra}"));
+        let read = |t: &str| super::settings::read(&assay_config::parse(t).unwrap());
+        let step = |t: &str, n: &str| read(t).map(|s| s.steps.into_iter().find(|x| x.name == n).expect("step"));
+        let q = step(text, "test").unwrap();
+        assert_eq!((q.budget_revised, q.regress_percent), (None, None), "absent: no proof, the budget alone judges");
+        let q = step(&with("test", "budget-revised 'copies 18 s; clone cut tried'\nregress-percent 30\n"), "test").unwrap();
+        assert_eq!((q.budget_revised.as_deref(), q.regress_percent), (Some("copies 18 s; clone cut tried"), Some(30)));
+        assert!(read(&with("test", "budget-revised ''\n")).unwrap_err().contains("takes its proof"));
+        assert!(read(&with("build", "regress-percent 20\n")).unwrap_err().contains("is for a queue step"));
+    }
+
     #[test]
     fn an_isolated_queue_step_says_load_never_contagion() {
         // The bench's own assay.conf (every global setting present): `build` is a batch step, `test` a queue step.
