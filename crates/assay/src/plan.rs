@@ -296,10 +296,13 @@ pub fn red_lines(output: &str, word: Option<&str>) -> String {
 /// which the project's Windows tools cannot run from (17/12/2026: arch-config's build goes through PowerShell, which
 /// refused `\\wsl.localhost\...\compiler.ps1` as an unsigned network script: no mutant built). Beside the state
 /// = on the project's own disk, seen by every tool that sees the project, on every system, one per project, kept
-/// between runs so its build stays warm.
-pub fn mutants_copy(setting: Option<&str>, beside_state: &std::path::Path) -> std::path::PathBuf {
+/// between runs so its build stays warm. A RELATIVE setting is read from the project root, never from the working
+/// directory (a detached run starts elsewhere): `../<name>-mutants` keeps a project's `../sibling` path dependencies
+/// valid (17/12/2026: safe-growth's copy inside `.git/assay` read `../ctxroute-rs` as `.git/assay/ctxroute-rs`, no
+/// mutant built).
+pub fn mutants_copy(setting: Option<&str>, root: &std::path::Path, beside_state: &std::path::Path) -> std::path::PathBuf {
     match setting {
-        Some(s) => std::path::PathBuf::from(s),
+        Some(s) => root.join(s),
         None => beside_state.to_path_buf(),
     }
 }
@@ -311,6 +314,32 @@ pub fn copy_root(code: Option<i32>, output: &str) -> Result<String, String> {
     match output.lines().map(str::trim).filter(|l| !l.is_empty()).last() {
         Some(l) if l.starts_with('/') || l.chars().nth(1) == Some(':') => Ok(l.to_string()),
         _ => Err(format!("background-copy printed no absolute folder: {}", output.trim())),
+    }
+}
+
+/// Longest cause carried by a `BENCH RED` line, in characters (the whole output stays in the journal).
+pub const RED_CAUSE_CHARS: usize = 300;
+
+/// The `BENCH RED` line of a red step: its name, how it ended, AND its last non-empty output line (C16). Pure.
+/// WARNING: paid 2026-12-17: « BENCH RED: bureau (exit code 1) » while the step had printed its refusal; a reader
+/// relaying the BENCH RED line alone (a status filter, a notification) lost the cause. The cause rides ON the line.
+pub fn bench_red(step: &str, ended: &str, output: &str) -> String {
+    match output.lines().rev().map(str::trim).find(|l| !l.is_empty()) {
+        Some(last) => format!("BENCH RED: {step} ({ended}): {}", last.chars().take(RED_CAUSE_CHARS).collect::<String>()),
+        None => format!("BENCH RED: {step} ({ended}): no output"),
+    }
+}
+
+#[cfg(test)]
+mod red_cause_tests {
+    use super::{RED_CAUSE_CHARS, bench_red};
+    #[test]
+    fn a_red_step_names_its_cause_on_the_bench_red_line() {
+        assert_eq!(bench_red("bureau", "exit code 1", "copying\nREFUSED: package older than its code\n\n"),
+            "BENCH RED: bureau (exit code 1): REFUSED: package older than its code");
+        assert_eq!(bench_red("x", "exit code 2", "  \n"), "BENCH RED: x (exit code 2): no output", "silence is said");
+        let long = "y".repeat(RED_CAUSE_CHARS + 50);
+        assert_eq!(bench_red("x", "e", &long).len(), "BENCH RED: x (e): ".len() + RED_CAUSE_CHARS, "bounded");
     }
 }
 
@@ -330,7 +359,7 @@ mod copy_tests {
     #[test]
     fn mutants_play_beside_the_bench_state_never_the_system_temp_folder() {
         let state = std::env::current_dir().unwrap().join(".git/assay/mutants");
-        let copy = super::mutants_copy(None, &state);
+        let copy = super::mutants_copy(None, std::path::Path::new("proj"), &state);
         assert!(!copy.starts_with(std::env::temp_dir()), "under WSL the temp folder is Linux's: Windows tools cannot run there");
         assert!(copy.ends_with(".git/assay/mutants"));
     }
@@ -340,8 +369,17 @@ mod copy_tests {
         use super::mutants_copy;
         use std::path::Path;
         let state = Path::new("proj/.git/assay/mutants");
-        assert_eq!(mutants_copy(None, state), state, "beside the project's bench state, on its own disk");
-        assert_eq!(mutants_copy(Some("/r/m"), state), Path::new("/r/m"), "the setting wins");
+        let root = Path::new("proj");
+        assert_eq!(mutants_copy(None, root, state), state, "beside the project's bench state, on its own disk");
+        assert_eq!(mutants_copy(Some("/r/m"), root, state), Path::new("/r/m"), "the setting wins");
+    }
+
+    /// 17/12/2026: a copy inside `.git/assay` read safe-growth's `../ctxroute-rs` inside `.git`, no mutant built.
+    #[test]
+    fn a_relative_mutants_copy_is_read_from_the_project_root() {
+        use std::path::Path;
+        let got = super::mutants_copy(Some("../proj-mutants"), Path::new("proj"), Path::new("proj/.git/assay/mutants"));
+        assert_eq!(got, Path::new("proj/../proj-mutants"), "relative = from the root, never the working directory");
     }
 }
 

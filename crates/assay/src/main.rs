@@ -359,7 +359,7 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
     }
     if !r.ok() {
         say(&red_lines(&r.output, st.red_word.as_deref()));
-        say(&format!("BENCH RED: {} ({})", st.name, cause_of(&r, st.limit_ms)));
+        say(&plan::bench_red(&st.name, &cause_of(&r, st.limit_ms), &r.output));
         return Ok(Some(RED));
     }
     if n == Some(0) {
@@ -403,7 +403,7 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     }
     if r.code != Some(0) {
         say(&r.output.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
-        say(&format!("BENCH RED: {} ({})", st.name, cause_of(&r, st.limit_ms)));
+        say(&plan::bench_red(&st.name, &cause_of(&r, st.limit_ms), &r.output));
         return Ok(Some(RED));
     }
     let (which, budget) = plan::budget(&r.output, st.budget_ms, &st.exceptions)?;
@@ -900,7 +900,7 @@ fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
     if p.hunks.is_empty() {
         return mutate_in_copy(b, chosen, base, p, &before, &live);
     }
-    let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &b.state.path(assay_state::name::MUTANTS));
+    let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &b.root, &b.state.path(assay_state::name::MUTANTS));
     let index = assay_git::sync_copy(&b.root, &before, &copy)?;
     say(&format!("AUTOMATIC MUTATION: mutants play in the bench's copy {} (the working folder is never written)", copy.display()));
     b.root = copy;

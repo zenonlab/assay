@@ -102,7 +102,7 @@ C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one f
     (`mutate-test-files`), lines after a test marker that opens a BLOCK (the marker counts only where it starts the line: one quoted in a comment marks nothing), and files a parent module declares
     under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it). Mutants play in the
     bench's OWN copy of the tree, never in the working folder (the way a CI checks out a commit): the copy
-    (`mutate-copy`, default `mutants` beside the bench state, on the project's own disk) is brought to exactly the tree,
+    (`mutate-copy`, read from the project root when relative, default `mutants` beside the bench state, on the project's own disk) is brought to exactly the tree,
     rewriting only the files that differ, before the first mutant; its commands see `mutate-env` and the copy's own
     index (`GIT_INDEX_FILE`); a blind note goes to the working folder's work list; editing the working folder during
     a run changes nothing (tests `the_copy_becomes_exactly_the_tree_and_rewrites_only_what_differs`,
@@ -122,7 +122,9 @@ C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one f
     `only_a_mutation_seen_red_moves_the_mutation_base`, `a_partial_proof_lists_its_unproven_hunks_first_and_keeps_its_base`,
     `a_partial_proof_never_moves_the_mutation_base`.
 C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
-C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute.
+C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute. A red STEP's `BENCH RED`
+    line carries its last non-empty output line (`plan::bench_red`, at most `RED_CAUSE_CHARS`): a reader that relays
+    that line alone still has the cause. Test `a_red_step_names_its_cause_on_the_bench_red_line`.
 C17 The bench reads its whole configuration before acting (refusal before any test runs). A setting nothing reads (a project setting written after a `step` line, which belongs to that step; a misspelt name) is refused by name: it would change nothing while the file says it does.
 C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END.
 C19 A queue with nothing to play runs no preparation (no deployment for nothing); a preparation whose
