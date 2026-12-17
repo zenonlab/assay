@@ -100,8 +100,15 @@ C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one f
     `elsewhere`, said and recorded, judged by a bench on that system (test
     `code_built_for_another_system_is_set_aside_by_its_braces`). Tests = test files
     (`mutate-test-files`), lines after a test marker that opens a BLOCK (the marker counts only where it starts the line: one quoted in a comment marks nothing), and files a parent module declares
-    under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it); original kept, put
-    back on EVERY exit and at the next entry; a mutation with no effect = refused; red REQUIRED; never a
+    under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it). Mutants play in the
+    bench's OWN copy of the tree, never in the working folder (the way a CI checks out a commit): the copy
+    (`mutate-copy`, default one per project under the system's temporary folder) is brought to exactly the tree,
+    rewriting only the files that differ, before the first mutant; its commands see `mutate-env` and the copy's own
+    index (`GIT_INDEX_FILE`); a blind note goes to the working folder's work list; editing the working folder during
+    a run changes nothing (tests `the_copy_becomes_exactly_the_tree_and_rewrites_only_what_differs`,
+    `mutants_play_in_one_stable_copy_per_project_never_the_working_folder`). Original kept, put back on EVERY exit
+    and at the next entry, in the folder the mutant was written in (state `mutation-where`); a mutation with no
+    effect = refused; red REQUIRED; never a
     full suite on mutated code. Nothing added since then: the most recent change of the window
     (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed.
     Proof: every run on a tree that did not move writes state `mutation-proof` = the tree BEFORE the mutants, then

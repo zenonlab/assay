@@ -59,12 +59,14 @@ struct Bench {
     mutant_tests: String,
     /// C11: the kernel lock held while `front` exists (released on exit or death): what the queue reads.
     front_lock: Option<assay_os::Lock>,
+    /// C14: what every command sees while mutants play in the bench's copy (`mutate-env`, the copy's own index).
+    copy_env: Vec<(String, String)>,
 }
 
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![] }
     }
 }
 
@@ -99,6 +101,7 @@ fn shell_with(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String
         ("ASSAY_STATE".to_string(), b.state.dir().join("").display().to_string()),
         ("ASSAY_STEPS".to_string(), b.steps.clone()),
     ]);
+    env.extend(b.copy_env.iter().cloned());
     assay_os::run(&b.s.shell, line, &b.root, &env, Duration::from_millis(limit_ms))
 }
 
@@ -890,6 +893,30 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
 fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
     let (base, p) = mutation_plan(b)?;
     let before = b.tree.clone();
+    // C14: mutants play in the bench's OWN copy of `before`, the way a CI checks out a commit; the working folder
+    // is never written, so editing it during a run changes nothing (2026-12-17, operator: mutating in place is not
+    // how professional tools work). ⚠️ NEVER back to `b.root`: a killed run left mutated code in the user's work.
+    let live = b.root.clone();
+    if p.hunks.is_empty() {
+        return mutate_in_copy(b, chosen, base, p, &before, &live);
+    }
+    let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &std::env::temp_dir(), &b.root);
+    let index = assay_git::sync_copy(&b.root, &before, &copy)?;
+    say(&format!("AUTOMATIC MUTATION: mutants play in the bench's copy {} (the working folder is never written)", copy.display()));
+    b.root = copy;
+    b.copy_env = b.s.mutate_env.clone();
+    b.copy_env.push(("GIT_INDEX_FILE".to_string(), index.display().to_string()));
+    let r = mutate_in_copy(b, chosen, base, p, &before, &live);
+    b.root = live;
+    b.copy_env.clear();
+    let _ = measure(b);
+    r
+}
+
+/// C14: the mutants of `mutate_all`, played with `b.root` = the bench's copy (synced to `before`); `live` = the
+/// working folder, where the work list is written (never the copy: a note there would be lost).
+fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Option<String>, p: assay_mutate::Plan, before: &str, live: &Path) -> Result<i32, String> {
+    let before = before.to_string();
     for x in &p.bare {
         say(&format!("NOT JUDGED: hunk at {x} carries no swappable operator (recorded `bare` in the proof)"));
     }
@@ -948,7 +975,7 @@ fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
         }
     }
     if b.tree != before {
-        say("\nMUTATION REFUSED: the code changed during the run (no proof for a tree nobody mutated)");
+        say("\nMUTATION REFUSED: the bench's copy changed during the run (no proof for a tree nobody mutated)");
         return Ok(REFUSED);
     }
     // C14: the proof is written for EVERY run on an unmoved tree, one verdict per hunk: a commit gate refuses the
@@ -962,7 +989,7 @@ fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
     }
     say("\nPARTIAL PROOF written: the files of the hunks below cannot be committed; every other file of this tree can");
     if !blind.is_empty() && !b.s.blind_note.is_empty() {
-        let list = b.root.join(&b.s.work_list);
+        let list = live.join(&b.s.work_list);
         let mut t = std::fs::read_to_string(&list).unwrap_or_default();
         for (m, tests) in &blind {
             t.push_str(&format!("{} {}\n", b.s.work_item, b.s.blind_note.replace("{mutation}", m).replace("{tests}", tests)));
@@ -1169,10 +1196,12 @@ fn init_on(root: &Path) -> Result<String, String> {
     if conf.exists() {
         return Err(format!("REFUSED: {} exists (the project's own; init never overwrites)", conf.display()));
     }
-    let prefix = init::prefix(std::fs::read_to_string(root.join("forge.conf")).ok().as_deref());
+    let forge = std::fs::read_to_string(root.join("forge.conf")).ok();
+    let prefix = init::prefix(forge.as_deref());
+    let name = init::build_name(forge.as_deref(), &root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
     let manifest = root.join(&prefix).join("Cargo.toml");
     let cargo = std::fs::read_to_string(&manifest).map_err(|e| format!("REFUSED: {} unreadable ({e}): not a Rust repository", manifest.display()))?;
-    let text = init::render(&prefix, &init::members(&cargo)).ok_or_else(|| format!("REFUSED: {} declares no crate", manifest.display()))?;
+    let text = init::render(&prefix, &init::members(&cargo), &name).ok_or_else(|| format!("REFUSED: {} declares no crate", manifest.display()))?;
     settings::read(&assay_config::parse(&text)?)?;
     std::fs::write(&conf, &text).map_err(|e| e.to_string())?;
     let mut done = format!("wrote {}", conf.display());

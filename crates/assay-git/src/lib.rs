@@ -222,9 +222,75 @@ pub fn state_key(dir: &Path) -> Option<String> {
     Some(format!("{h:016x}"))
 }
 
+/// C14: brings `dest` to EXACTLY `tree` of the repository at `root`, the way a CI checks out a commit: the bench
+/// plays its mutants there, never in the working folder (2026-12-17: mutating in place forbade every edit during a
+/// run). Incremental: a persistent index beside it (`<dest>.index`, returned) remembers what was written, so only
+/// files that differ are rewritten (an unchanged file keeps its write time: the build stays warm), files gone from
+/// the tree are removed, a file left modified (a killed mutant) is written back. `dest/.git` points at the real
+/// repository: a command in the copy sees the same history; give it the returned index (`GIT_INDEX_FILE`) so it
+/// never refreshes the user's index with the copy's files. Ignored files (build output) are left alone.
+pub fn sync_copy(root: &Path, tree: &str, dest: &Path) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(dest).map_err(|e| format!("REFUSED: copy folder {} not created ({e})", dest.display()))?;
+    let gd = {
+        let mut c = git(root);
+        c.args(["rev-parse", "--absolute-git-dir"]);
+        output(c, "rev-parse --absolute-git-dir")?
+    };
+    let index = std::path::PathBuf::from(format!("{}.index", dest.display()));
+    let at = |args: &[&str]| {
+        let mut c = Command::new("git");
+        c.args(["-c", "safe.directory=*"]).arg(format!("--git-dir={gd}")).arg(format!("--work-tree={}", dest.display()));
+        c.env("GIT_INDEX_FILE", &index).args(args);
+        c
+    };
+    // ⚠️ Refresh FIRST: `read-tree --reset -u` rewrites every entry whose stat moved, even with the same content
+    // (seen: a file only touched was rewritten, its build gone cold). Refreshed, only a real difference stays dirty,
+    // and `--reset -u` writes it back (a leftover mutant included) with every file the tree changed or removed.
+    let _ = at(&["update-index", "-q", "--refresh"]).output();
+    output(at(&["read-tree", "--reset", "-u", tree]), "read-tree (copy)")?;
+    let link = format!("gitdir: {gd}\n");
+    if std::fs::read_to_string(dest.join(".git")).ok().as_deref() != Some(link.as_str()) {
+        std::fs::write(dest.join(".git"), link).map_err(|e| e.to_string())?;
+    }
+    Ok(index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The copy is the tree, byte for byte, after edits, a deletion and a leftover mutant; an unchanged file is never
+    /// rewritten (its build stays warm); the working folder is never touched.
+    #[test]
+    fn the_copy_becomes_exactly_the_tree_and_rewrites_only_what_differs() {
+        let d = std::env::temp_dir().join(format!("assay-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (live, copy) = (d.join("live"), d.join("copy"));
+        std::fs::create_dir_all(live.join("src")).unwrap();
+        let g = |args: &[&str]| assert!(git(&live).args(args).output().unwrap().status.success(), "git {args:?}");
+        g(&["init", "-q"]);
+        std::fs::write(live.join("src/a.rs"), "a1").unwrap();
+        std::fs::write(live.join("b.txt"), "b1").unwrap();
+        let tmp = throwaway_index(&d);
+        let t1 = tree(&live, &tmp).unwrap();
+        sync_copy(&live, &t1, &copy).unwrap();
+        assert_eq!(std::fs::read_to_string(copy.join("src/a.rs")).unwrap(), "a1");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options().write(true).open(copy.join("b.txt")).unwrap().set_modified(old).unwrap();
+        std::fs::write(copy.join("src/a.rs"), "mutant left behind").unwrap();
+        std::fs::write(live.join("c.txt"), "c1").unwrap();
+        std::fs::remove_file(live.join("b.txt")).unwrap();
+        let t2 = tree(&live, &tmp).unwrap();
+        sync_copy(&live, &t1, &copy).unwrap();
+        assert_eq!(std::fs::read_to_string(copy.join("src/a.rs")).unwrap(), "a1", "a leftover mutant is written back");
+        assert_eq!(std::fs::metadata(copy.join("b.txt")).unwrap().modified().unwrap(), old, "an unchanged file is never rewritten");
+        sync_copy(&live, &t2, &copy).unwrap();
+        assert!(!copy.join("b.txt").exists(), "a file gone from the tree is removed");
+        assert_eq!(std::fs::read_to_string(copy.join("c.txt")).unwrap(), "c1");
+        assert_eq!(tree(&copy, &tmp).unwrap(), t2, "the copy measures as the very tree");
+        assert!(live.join("c.txt").exists() && !live.join("b.txt").exists(), "the working folder is untouched");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn e(p: &str, o: &str) -> (String, String) {
         (p.into(), o.into())

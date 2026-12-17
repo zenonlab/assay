@@ -105,6 +105,11 @@ pub struct Settings {
     pub mutate_history: u64,
     /// Paths whose commits make the history window (`mutate-history-paths`, default `mutate-paths`).
     pub mutate_history_paths: Vec<String>,
+    /// C14: the folder of the bench's own copy where mutants play (`mutate-copy`; default: the system's temporary
+    /// folder, `plan::mutants_copy`). Never the working folder.
+    pub mutate_copy: Option<String>,
+    /// C14: `NAME=value` given to every command played in that copy (`mutate-env`), e.g. its own build folder.
+    pub mutate_env: Vec<(String, String)>,
     pub blind_note: String,
     /// C28: what a test did beyond its verdict, and what to do about it.
     pub findings: assay_findings::Policy,
@@ -117,6 +122,17 @@ pub struct Settings {
 
 fn opt(s: &Step, name: &str) -> Option<String> {
     s.text(name).ok().map(str::to_string)
+}
+
+/// `NAME=value` words; a word without `=` or with an empty name is refused by name (C17).
+fn assignments(words: &[String], name: &str) -> Result<Vec<(String, String)>, String> {
+    words
+        .iter()
+        .map(|w| match w.split_once('=') {
+            Some((k, v)) if !k.is_empty() => Ok((k.to_string(), v.to_string())),
+            _ => Err(format!("REFUSED: assay.conf `{name}` takes NAME=value words, not \"{w}\"")),
+        })
+        .collect()
 }
 
 fn pairs(words: &[String], name: &str) -> Result<Vec<(String, String)>, String> {
@@ -304,6 +320,8 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         mutate_paths: c.words("mutate-paths"),
         mutate_history_paths: match c.words("mutate-history-paths") { w if w.is_empty() => c.words("mutate-paths"), w => w },
         mutate_first: c.text("mutate-first").ok().map(str::to_string),
+        mutate_copy: c.text("mutate-copy").ok().map(str::to_string),
+        mutate_env: assignments(&c.words("mutate-env"), "mutate-env")?,
         mutate_history: if c.words("mutate-swaps").is_empty() { 0 } else { c.number("mutate-history")? },
         blind_note: c.text("blind-note").map(str::to_string).unwrap_or_default(),
         steps,

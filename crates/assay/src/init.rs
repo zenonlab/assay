@@ -42,8 +42,9 @@ fn quoted(line: &str) -> Vec<String> {
 }
 
 /// The text of `assay.conf`: the template with the crates of `members` (under `prefix`, the folder of the
-/// workspace manifest relative to the repository root, `""` at the root). `None` = no member: nothing to test.
-pub fn render(prefix: &str, members: &[String]) -> Option<String> {
+/// workspace manifest relative to the repository root, `""` at the root) and the project's build `name` (the
+/// mutants' own build folder, C14). `None` = no member: nothing to test.
+pub fn render(prefix: &str, members: &[String], name: &str) -> Option<String> {
     if members.is_empty() {
         return None;
     }
@@ -54,7 +55,12 @@ pub fn render(prefix: &str, members: &[String]) -> Option<String> {
     };
     let manifests: Vec<String> = members.iter().map(|m| at(m, "Cargo.toml")).collect();
     let sources: Vec<String> = members.iter().map(|m| at(m, "src/*.rs")).collect();
-    Some(TEMPLATE.replace("{manifests}", &manifests.join(" ")).replace("{sources}", &sources.join(" ")))
+    Some(TEMPLATE.replace("{manifests}", &manifests.join(" ")).replace("{sources}", &sources.join(" ")).replace("{name}", name))
+}
+
+/// The project's build name: `name X` of `forge.conf`, else the repository folder's name.
+pub fn build_name(forge_conf: Option<&str>, folder: &str) -> String {
+    forge_conf.and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("name ").map(str::trim))).filter(|n| !n.is_empty()).unwrap_or(folder).to_string()
 }
 
 /// The folder of the workspace manifest, from `forge.conf` (`workdir X`): `X/`, or `""` at the root.
@@ -80,21 +86,22 @@ mod tests {
     /// Sabotage (seen red 2026-12-11): the template copied with `quota on`, or a placeholder left unfilled.
     #[test]
     fn the_rendered_conf_reads_whole_with_the_fleet_settings() {
-        let t = render("rs/", &["crates/*".into(), ".".into()]).unwrap();
+        let t = render("rs/", &["crates/*".into(), ".".into()], "proj").unwrap();
+        assert!(t.contains("mutate-env FORGE_NAME=proj-mutants\n"), "the mutants build in their own folder");
         assert!(t.contains("\nmanifests rs/crates/*/Cargo.toml rs/Cargo.toml\n"), "{t}");
         assert!(t.contains("\nmutate-paths rs/crates/*/src/*.rs rs/src/*.rs\n"));
         assert!(t.contains("\nquota off\n"), "the fleet choice (operator, 2026-12-10)");
         assert!(!t.contains("{manifests}") && !t.contains("{sources}"));
         let s = crate::settings::read(&assay_config::parse(&t).unwrap()).unwrap();
         assert!(!s.mutate_paths.is_empty());
-        assert_eq!(render("", &[]), None);
+        assert_eq!(render("", &[], "x"), None);
     }
 
     /// assay's own bench IS the template (no hand-kept copy beside it): a drift between them is red.
     #[test]
     fn assay_benches_itself_with_the_template() {
         let own = include_str!("../../../assay.conf");
-        assert_eq!(render("", &members(include_str!("../../../Cargo.toml"))).as_deref(), Some(own));
+        assert_eq!(render("", &members(include_str!("../../../Cargo.toml")), "assay").as_deref(), Some(own));
     }
 
     #[test]
@@ -102,5 +109,7 @@ mod tests {
         assert_eq!(prefix(Some("name x\nworkdir rs\n")), "rs/");
         assert_eq!(prefix(Some("name x\nworkdir .\n")), "");
         assert_eq!(prefix(None), "");
+        assert_eq!(build_name(Some("name x\nworkdir rs\n"), "folder"), "x");
+        assert_eq!(build_name(None, "folder"), "folder");
     }
 }

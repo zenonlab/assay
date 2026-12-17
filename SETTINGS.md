@@ -67,6 +67,8 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `mutate-first` | Command printing the patterns of first-ranked files (cheapest to rebuild). Optional. |
 | `mutate-history` | How many commits back a mutation may be looked for when nothing changed since the last green. |
 | `mutate-history-paths` | Paths whose commits make that window (default: `mutate-paths`). |
+| `mutate-copy` | Folder of the bench's own copy where mutants play (default: `assay-mutants/<folder>-<hash>` under the system's temporary folder). One per project, kept between runs so its build stays warm; only files that differ are rewritten. Never the working folder. |
+| `mutate-env` | `NAME=value` words given to every command played in that copy (e.g. its own build folder). The copy's own git index is always given (`GIT_INDEX_FILE`). |
 
 ## Steps
 | Setting | Value |

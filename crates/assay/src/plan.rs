@@ -291,6 +291,19 @@ pub fn red_lines(output: &str, word: Option<&str>) -> String {
 /// (`systemd-run`) starts the process in `/` (seen 2026-12-04: the bench ended `not a git repository`, and
 /// the background queue never ran). A new detached verb goes through here, never its own vector.
 /// C11: the folder a `background-copy` command printed (its last non-empty line), or why there is none.
+/// C14: the folder of the bench's own mutation copy: `mutate-copy` when set, else `<temp>/assay-mutants/<folder
+/// name>-<hash of the root>` (one per project, reused so its build stays warm; a stable hash, FNV-1a: a std hasher
+/// may change with the compiler and leave an orphan copy behind).
+pub fn mutants_copy(setting: Option<&str>, temp: &std::path::Path, root: &std::path::Path) -> std::path::PathBuf {
+    if let Some(s) = setting {
+        return std::path::PathBuf::from(s);
+    }
+    let text = root.display().to_string();
+    let h = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let name: String = root.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect()).unwrap_or_default();
+    temp.join("assay-mutants").join(format!("{name}-{:08x}", h as u32))
+}
+
 pub fn copy_root(code: Option<i32>, output: &str) -> Result<String, String> {
     if code != Some(0) {
         return Err(format!("background-copy failed (code {code:?}): {}", output.trim()));
@@ -312,6 +325,19 @@ mod copy_tests {
         assert!(copy_root(Some(0), "copied").is_err(), "no folder printed: refused, never the live folder");
         let drive = format!("{}:/copy", 'C');
         assert_eq!(copy_root(Some(0), &drive), Ok(drive.clone()));
+    }
+
+    #[test]
+    fn mutants_play_in_one_stable_copy_per_project_never_the_working_folder() {
+        use super::mutants_copy;
+        use std::path::Path;
+        let (t, a, b) = (Path::new("tmp"), Path::new("x/my proj"), Path::new("y/my proj"));
+        let ca = mutants_copy(None, t, a);
+        assert!(ca.starts_with("tmp/assay-mutants") && ca != a, "{ca:?}");
+        assert_eq!(ca, mutants_copy(None, t, a), "the same project always gets the same copy (its build stays warm)");
+        assert_ne!(ca, mutants_copy(None, t, b), "two projects of the same name never share one");
+        assert_eq!(ca.file_name().unwrap().to_string_lossy().split('-').next(), Some("myproj"), "a plain folder name");
+        assert_eq!(mutants_copy(Some("/r/m"), t, a), Path::new("/r/m"), "the setting wins");
     }
 }
 

@@ -6,6 +6,8 @@
 //! passes and the red comes from a test.
 //! WARNING: the original is kept BEFORE the mutation and put back on EVERY exit AND at the next bench's
 //! entry: a bench killed halfway never leaves mutated code (`restore` is called unconditionally).
+//! The bench mutates its OWN copy of the tree (`assay_git::sync_copy`), never the working folder: the folder
+//! the mutant was written in is kept in the state (`mutation-where`) and `restore` puts the original back THERE.
 
 use std::fs;
 use std::path::Path;
@@ -431,6 +433,7 @@ pub fn module_parents(file: &str) -> Vec<String> {
 
 const RUNNING: assay_state::Name = assay_state::name::MUTATION_RUNNING;
 const ORIGINAL: assay_state::Name = assay_state::name::MUTATION_ORIGINAL;
+const WHERE: assay_state::Name = assay_state::name::MUTATION_WHERE;
 
 /// Applies the mutation under `root`, original kept in the state. Refused: a mutation already running,
 /// a mutation with no effect (code put back at once).
@@ -441,6 +444,7 @@ pub fn apply(root: &Path, state: &State, m: &Mutation) -> Result<String, String>
     let path = root.join(&m.file);
     let original = fs::read_to_string(&path).map_err(|e| format!("REFUSED: {} unreadable ({e})", m.file))?;
     fs::write(state.path(ORIGINAL), &original).map_err(|e| e.to_string())?;
+    state.write(WHERE, &root.display().to_string()).map_err(|e| e.to_string())?;
     state.write(RUNNING, &format!("{} {} {} {}", m.file, m.line, m.from, m.to)).map_err(|e| e.to_string())?;
     let end = if original.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
@@ -461,13 +465,16 @@ pub fn apply(root: &Path, state: &State, m: &Mutation) -> Result<String, String>
     }
 }
 
-/// Puts the original code back if a mutation is running; nothing running = `Ok(None)`.
+/// Puts the original code back if a mutation is running, in the folder it was written in (`mutation-where`; a
+/// record from an older bench has none: `root`); nothing running = `Ok(None)`.
 pub fn restore(root: &Path, state: &State) -> Result<Option<String>, String> {
     let Some(e) = state.read(RUNNING) else { return Ok(None) };
     let file = e.split_whitespace().next().unwrap_or("").to_string();
     let original = fs::read(state.path(ORIGINAL)).map_err(|x| format!("ALERT: mutation original missing ({x}); {e}"))?;
-    fs::write(root.join(&file), original).map_err(|x| x.to_string())?;
+    let at = state.read(WHERE).map(|w| std::path::PathBuf::from(w.trim())).filter(|w| !w.as_os_str().is_empty()).unwrap_or_else(|| root.to_path_buf());
+    fs::write(at.join(&file), original).map_err(|x| x.to_string())?;
     state.remove(ORIGINAL).map_err(|x| x.to_string())?;
+    let _ = state.remove(WHERE);
     state.remove(RUNNING).map_err(|x| x.to_string())?;
     Ok(Some(format!("mutation restored: {file}")))
 }
@@ -789,8 +796,16 @@ mod tests {
         assert!(restore(&d, &st).unwrap().is_some());
         assert_eq!(fs::read_to_string(d.join("src/a.rs")).unwrap(), text);
         assert_eq!(restore(&d, &st).unwrap(), None, "nothing running: nothing moves");
-        assert!(apply(&d, &st, &Mutation { line: 1, ..m }).unwrap_err().contains("no effect"));
+        assert!(apply(&d, &st, &Mutation { line: 1, ..m.clone() }).unwrap_err().contains("no effect"));
         assert_eq!(fs::read_to_string(d.join("src/a.rs")).unwrap(), text, "refused: code put back");
+        // The mutant lives in the bench's copy: restored THERE, whatever folder the caller names.
+        let live = d.join("live");
+        fs::create_dir_all(live.join("src")).unwrap();
+        fs::write(live.join("src/a.rs"), "work in progress").unwrap();
+        apply(&d, &st, &m).unwrap();
+        assert!(restore(&live, &st).unwrap().is_some());
+        assert_eq!(fs::read_to_string(d.join("src/a.rs")).unwrap(), text, "the copy got its original back");
+        assert_eq!(fs::read_to_string(live.join("src/a.rs")).unwrap(), "work in progress", "the working folder is never written");
         let _ = fs::remove_dir_all(&d);
     }
 }
