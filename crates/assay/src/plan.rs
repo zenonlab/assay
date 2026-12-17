@@ -99,6 +99,15 @@ pub fn notes(output: &str) -> Vec<String> {
     output.lines().filter_map(|l| l.trim_end_matches('\r').strip_prefix("assay-note ")).map(|s| s.trim().to_string()).collect()
 }
 
+/// C13: the foreign load beside an overrun: every name `load-check` printed at the step's start or at its end, each
+/// once, in the order seen. Empty = no load seen: the slowness is the step's own (SLOW). 🛑 Never a guess: a step is
+/// excused only by work the project's own check NAMED (paid 2026-12-17: a pass beside a package build and an OS
+/// install said SLOW four times, RED, and every number was meaningless).
+pub fn load_beside(start: &str, end: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    start.lines().chain(end.lines()).map(str::trim).filter(|l| !l.is_empty() && seen.insert(*l)).map(str::to_string).collect()
+}
+
 /// What a SLOW prepare step said, its directives left out (last 5 lines): the step names its own parts
 /// (`copy 1.2 s, install 5.5 s`), so the overrun is read in the bench log, never guessed.
 pub fn slow_words(output: &str) -> String {
@@ -373,6 +382,16 @@ pub fn marks_to_write(code: i32, outcomes: &[Outcome], untouched: &[String], que
 
 #[cfg(test)]
 mod tests {
+    /// C13: the load beside an overrun is what the check named at the start OR the end, each name once, blanks
+    /// ignored; nothing named = no load (the step is SLOW). Sabotages: the end ignored, duplicates kept, blanks kept.
+    #[test]
+    fn the_load_beside_an_overrun_is_every_name_seen_once_and_none_without_a_name() {
+        assert_eq!(super::load_beside("", ""), Vec::<String>::new(), "no name, no load");
+        assert_eq!(super::load_beside("  \n\n", " \n"), Vec::<String>::new(), "blank lines are no load");
+        assert_eq!(super::load_beside("", "os install\n"), vec!["os install".to_string()], "a load born during the step counts");
+        assert_eq!(super::load_beside("package build\nos install\n", " os install \nvm\n"), vec!["package build".to_string(), "os install".to_string(), "vm".to_string()]);
+    }
+
     /// Sabotages: `==` of the UNKNOWN test flipped, the queue filter dropped, the red queue left out of `red`.
     #[test]
     fn a_run_writes_the_marks_of_what_it_proved_and_nothing_when_unknown() {

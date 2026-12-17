@@ -37,6 +37,10 @@ struct Bench {
     tree: String,
     key: String,
     slow: Vec<String>,
+    /// C13: overruns beside foreign load (`load-check`): not judged, the bench ends UNKNOWN when nothing else is red.
+    load: Vec<String>,
+    /// C13: what `load-check` named when the current step started.
+    load_start: String,
     /// Steps whose verification was slow: mark not set, measured again next time (C13).
     remeasure: Vec<String>,
     /// Outcomes played by queue steps, charged on exit.
@@ -60,7 +64,7 @@ struct Bench {
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None }
     }
 }
 
@@ -270,10 +274,34 @@ fn write_test_marks(b: &Bench, st: &StepSettings, tests: &[String], now_green: &
     b.state.write(assay_state::name::TEST_MARKS, after.trim_end()).map_err(|e| e.to_string())
 }
 
-/// Budget held or ALARM (C13): the bench goes on and ends RED.
+/// C13: what the project's `load-check` names now (empty without the setting). A check that cannot run excuses
+/// nothing: said, and the overrun stays SLOW.
+fn load_now(b: &Bench) -> String {
+    let Some(check) = b.s.load_check.as_deref() else { return String::new() };
+    match shell(b, check, 10_000) {
+        Ok(r) if r.ok() => r.output,
+        Ok(r) => {
+            say(&format!("load-check failed ({check}): {}", plan::red_lines(&r.output, None)));
+            String::new()
+        }
+        Err(e) => {
+            say(&format!("load-check could not run ({check}): {e}"));
+            String::new()
+        }
+    }
+}
+
+/// Budget held or ALARM (C13): the bench goes on and ends RED. Beside foreign load named by `load-check` (at the
+/// step's start or now), the overrun is LOAD: not judged, mark not set, the bench ends UNKNOWN.
 fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> bool {
     if ms <= budget {
         return true;
+    }
+    let beside = plan::load_beside(&b.load_start, &load_now(b));
+    if !beside.is_empty() {
+        say(&format!("LOAD: {step} {what} ({ms} ms, budget {budget} ms) beside {}: not judged, measured again next time", beside.join(", ")));
+        b.load.push(format!("{step} {what} ({ms} ms for {budget}) beside {}", beside.join(", ")));
+        return false;
     }
     say(&format!("SLOW: {step} {what} ({ms} ms, budget {budget} ms): the bench ends RED, it goes on"));
     b.slow.push(format!("{step} {what} ({ms} ms for {budget})"));
@@ -977,6 +1005,7 @@ fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Result<i32, S
             b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
         }
         say(&format!("\n== {}", st.name));
+        b.load_start = load_now(b);
         let result = match (&st.kind, front) {
             (Kind::Batch, Front::Normal | Front::Repair) => batch(b, st, b.state.read(assay_state::Name::step(&st.name)?))?,
             (Kind::Batch, Front::Auto(before)) if st.judges_mutation => {
@@ -1008,6 +1037,10 @@ fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Result<i32, S
     if !b.slow.is_empty() {
         say(&format!("\nBENCH RED: too slow: {}\nORDER: shorten these steps (measure part by part), NEVER raise the budget; write the task in {} if it does not fit in minutes.", b.slow.join(" ; "), b.s.work_list));
         return Ok(RED);
+    }
+    if !b.load.is_empty() {
+        say(&format!("\nBENCH UNKNOWN: over budget beside foreign load: {}\nORDER: replay when the machine is free; a step is judged on its own time only.", b.load.join(" ; ")));
+        return Ok(UNKNOWN);
     }
     say("\nBENCH GREEN");
     order(b);
@@ -1600,7 +1633,7 @@ fn status(dir: &Path) -> i32 {
         return UNKNOWN;
     };
     if t.lines().any(|l| l.starts_with("END ")) {
-        for l in t.lines().filter(|l| ["recall: RED", "SLOW", "BENCH ", "ORDER", "END ", "MUTATION"].iter().any(|p| l.starts_with(p))) {
+        for l in t.lines().filter(|l| ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION"].iter().any(|p| l.starts_with(p))) {
             say(&l.chars().take(400).collect::<String>());
         }
     } else {
@@ -1860,6 +1893,14 @@ mod tests {
         let held = assay_os::lock(&st.path(assay_state::name::FRONT_LOCK)).unwrap();
         assert_eq!(front_holder(&st), Some(true), "a live bench holds the front");
         drop(held);
+        // A neighbour test that starts a process holds a COPY of every open lock between its fork and its exec (a
+        // flock belongs to the open file description; Linux CI 2026-12-17, macOS 2026-12-04: « free » read in that
+        // instant failed). DECLARED time: no event says « every forked neighbour has exec'd »; 2 s at most, never
+        // a pass when the front stays held (the sabotage, reading `front` alone, never frees).
+        let t = std::time::Instant::now();
+        while front_holder(&st) != Some(false) && t.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::yield_now();
+        }
         assert_eq!(front_holder(&st), Some(false), "a dead bench's front is free");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1969,6 +2010,12 @@ mod tests {
         assert!(b.slow.is_empty());
         assert!(!hold(&mut b, "test", "foreground", 31, 30));
         assert_eq!(b.slow, vec!["test foreground (31 ms for 30)".to_string()]);
+        // C13 (17/12/2026): an overrun beside foreign load named at the step's start is LOAD, never SLOW: not judged,
+        // mark not set. Sabotage: the load ignored (the overrun lands in `slow`, the bench ends RED).
+        b.load_start = "os install\n".into();
+        assert!(!hold(&mut b, "test", "after", 50, 30), "an overrun beside load sets no mark");
+        assert_eq!(b.slow.len(), 1, "an overrun beside load is never SLOW");
+        assert_eq!(b.load, vec!["test after (50 ms for 30) beside os install".to_string()]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

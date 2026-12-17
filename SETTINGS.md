@@ -47,6 +47,7 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `findings-allow` | Groups `kind test key 'reason'` (key `-` for a contagion): a typed exception; a test the step lacks = dead, refused. |
 | `stale-check` | Stale judged only: command printing one line per artifact older than its sources (`<artifact> <why>`), nothing when fresh. |
 | `stale-repair` | `stale=repair` only: command that rebuilds what `stale-check` named; checked again after. |
+| `load-check` | Optional (C13): command printing one line per FOREIGN heavy job running now (nothing = none), read at each step's start and at an overrun. An overrun beside a named job is LOAD (not judged, bench UNKNOWN), never SLOW; a failing check excuses nothing. |
 
 A queue's runner hands `assay between <step> -` the probe before its first test, then `assay between <step> <test>`
 after each one (`assay-probe key=value` lines on stdin, every other line ignored; none at all = the state is not
