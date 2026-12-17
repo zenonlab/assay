@@ -33,6 +33,7 @@ pub fn machine_paths(text: &str) -> Vec<usize> {
 
 pub mod heavy;
 pub mod personal;
+pub mod powershell;
 pub mod scan;
 
 /// Private terms found in `text` (whole words; case, diacritics and separators folded).

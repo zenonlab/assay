@@ -139,8 +139,15 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     build) started in COMMAND position outside every door of that list is red; a mention (a process list, a
     log name) and a comment are not launches; a line continuing a command (`\` `` ` `` `^`) is never a comment. A door
     asked to refuse at once (`--no-wait`, a Rust `wait: false`, outside quotes) is red too: the door waits, and
-    refuses by itself only what can never fit the machine. Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`,
-    `the_repository_passes_its_own_gates`).
+    refuses by itself only what can never fit the machine. Gate `ps-exit-code`: in PowerShell (ps1, psm1), a
+    variable assigned from `Start-Process ... -PassThru` without `-Wait` whose `.ExitCode` is read must have its
+    `.Handle` read too (Windows PowerShell 5.1 leaves `ExitCode` empty otherwise: every success read as a failure);
+    judged per variable up to its next assignment (`$p = Resolve-... $p` is another object), a backtick
+    continuation is one launch. Gate `ps-param-shadow`: a script-scope assignment (`$x +=`, or `$x =` of anything
+    but `$true`, `$false`, `[switch]...`, `[bool]...`) to one of the script's own `[switch]` parameters, names
+    compared ignoring case (`$bail` IS `[switch]$Bail`: a string is refused at run time), is red; a `function` body is its own scope, never
+    judged; comments and quoted strings are not code (a here-string or a `<# #>` block is still read: known).
+    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `the_repository_passes_its_own_gates`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
     bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
 C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] [--jscpd-limits] <path>...`: copied blocks between
