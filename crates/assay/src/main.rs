@@ -703,7 +703,20 @@ fn exe() -> Result<PathBuf, String> {
 
 fn background_start(b: &Bench, step: &str) -> Result<(), String> {
     let me = exe()?;
-    let args = plan::detached_args("background", &b.root.display().to_string(), &[step.to_string()]);
+    // C11: with `background-copy`, the queue plays a FROZEN copy of this bench's tree (the way CI tests a commit,
+    // never the working folder): editing the folder no longer stops it (2026-12-17: while code was written the
+    // queue never drained). No copy = refused by name, never the live folder in its place.
+    let root = match &b.s.background_copy {
+        None => b.root.display().to_string(),
+        Some(c) => {
+            let r = shell(b, c, 120_000)?;
+            match plan::copy_root(r.code, &r.output) {
+                Ok(p) => p,
+                Err(e) => return Err(format!("BACKGROUND NOT STARTED: {e}; {} tests wait in the queue until the next bench", b.state.lines(assay_state::name::QUEUED).len())),
+            }
+        }
+    };
+    let args = plan::detached_args("background", &root, &[step.to_string()]);
     if b.s.detach.first().map(String::as_str) == Some("native") {
         assay_os::detach(&me, &args, &b.root, &b.state.path(assay_state::name::BACKGROUND_LOG))?;
     } else {

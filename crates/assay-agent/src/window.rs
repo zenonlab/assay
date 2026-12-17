@@ -82,7 +82,7 @@ impl Window {
             }
             let size = block.chars().count();
             if size >= BLOCK_MIN {
-                let name: String = block.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(80).collect();
+                let name = identity(&block);
                 if let Some(n) = self.seen.get_mut(&name) {
                     *n += 1;
                     self.repeat_chars += size as u64;
@@ -170,9 +170,34 @@ fn collect(v: Option<&Value>, out: &mut Vec<String>) {
     }
 }
 
+/// What makes two blocks THE SAME knowledge: the file they come from (`[source: X]`), else their first line.
+/// ⚠️ NEVER the first line alone, truncated: the parts of one split doc share a long title whose part number
+/// (`… (3/5)`) lies past the cut, so five DIFFERENT parts were counted as one doc repeated five times
+/// (17/12/2026: « x13 », « x5 » reported as repeats were parts 1..N, each delivered once).
+fn identity(block: &str) -> String {
+    let source = block.lines().map(str::trim).find_map(|l| l.find("[source: ").map(|i| &l[i..]));
+    if let Some(s) = source {
+        return s.find(']').map_or(s, |e| &s[..=e]).to_string();
+    }
+    block.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(80).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotage: identity by the truncated first line (the parts of one split doc counted as repeats).
+    #[test]
+    fn the_parts_of_a_split_doc_are_not_repeats_the_same_source_is() {
+        let title = "# A title long enough that the part number falls past the eighty characters cut, really";
+        let part = |n: u32| format!("{title} ({n}/3)\n{}\n[source: docs/x-part{n}.md] [DOC {n}/3]", "x".repeat(BLOCK_MIN));
+        let mut w = Window::default();
+        w.event(&hook(&format!("{}\n---\n{}\n---\n{}", part(1), part(2), part(3))));
+        assert_eq!(w.repeat_chars, 0, "three parts, three files, no repeat");
+        w.event(&hook(&part(2)));
+        assert!(w.repeat_chars > 0, "the same part delivered again IS a repeat");
+        assert!(w.line(0, 0).contains("[source: docs/x-part2.md] x2"), "{}", w.line(0, 0));
+    }
     use assay_json::{parse, quote};
 
     fn hook(text: &str) -> Value {

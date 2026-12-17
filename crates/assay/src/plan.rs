@@ -281,6 +281,31 @@ pub fn red_lines(output: &str, word: Option<&str>) -> String {
 /// rest. WARNING: the root is PASSED, never taken from the working directory: a detach prefix
 /// (`systemd-run`) starts the process in `/` (seen 2026-12-04: the bench ended `not a git repository`, and
 /// the background queue never ran). A new detached verb goes through here, never its own vector.
+/// C11: the folder a `background-copy` command printed (its last non-empty line), or why there is none.
+pub fn copy_root(code: Option<i32>, output: &str) -> Result<String, String> {
+    if code != Some(0) {
+        return Err(format!("background-copy failed (code {code:?}): {}", output.trim()));
+    }
+    match output.lines().map(str::trim).filter(|l| !l.is_empty()).last() {
+        Some(l) if l.starts_with('/') || l.chars().nth(1) == Some(':') => Ok(l.to_string()),
+        _ => Err(format!("background-copy printed no absolute folder: {}", output.trim())),
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::copy_root;
+    #[test]
+    fn the_background_plays_the_folder_the_copy_printed_never_the_live_one() {
+        assert_eq!(copy_root(Some(0), "copied 3 files\n/dev/shm/copy\n\n"), Ok("/dev/shm/copy".into()));
+        assert!(copy_root(Some(1), "/dev/shm/copy").is_err(), "a failed copy is never used");
+        assert!(copy_root(None, "/dev/shm/copy").is_err(), "a copy cut by its delay is never used");
+        assert!(copy_root(Some(0), "copied").is_err(), "no folder printed: refused, never the live folder");
+        let drive = format!("{}:/copy", 'C');
+        assert_eq!(copy_root(Some(0), &drive), Ok(drive.clone()));
+    }
+}
+
 pub fn detached_args(verb: &str, root: &str, rest: &[String]) -> Vec<String> {
     let mut a = vec![verb.to_string(), root.to_string()];
     a.extend(rest.iter().cloned());

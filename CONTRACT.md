@@ -58,7 +58,8 @@ C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key
 C11 Background queue: one test at a time, one background run (kernel lock), yields as soon as a bench
     takes over (at its first preparation ahead of the queue step, never only at the queue: a deployment
     must not wait behind background tests), resumes at the next bench; it OWNS the tree it started on:
-    re-measured after each test, any other tree (unreadable included) stops it, its tests kept queued for
+    re-measured after each test, any other tree (unreadable included) stops it (with `background-copy` it plays a
+    frozen copy of the bench's tree, so an edit of the working folder never stops it: `plan::copy_root`), its tests kept queued for
     the next bench, a running full suite ended mixed (C12); "queue empty" is never said while tests wait; timestamped,
     capped journal. A run that only waits to switch the hardware off (idle) holds a kernel lock and is
     ended by the next bench (never left holding the detached slot); a background that cannot start says so.
@@ -168,7 +169,8 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     the development work still held through the memory door (`admit jobs --below 2`; harness answer
     `block-stop`, never when `stop_hook_active`); the report also gives each context WINDOW of the session (between
     two compactions): its floor (first request's input), its peak, what hooks injected and how much of it a block
-    already injected in the same window repeated, the tool output, and the harness's own pre/post compaction counts
+    already injected in the same window repeated (a block is known by its `[source: X]` line, else its first line:
+    `the_parts_of_a_split_doc_are_not_repeats_the_same_source_is`), the tool output, and the harness's own pre/post compaction counts
     (`a_window_has_its_floor_peak_repeats_and_the_harness_count`, at most 6 closed windows kept), and the hook
     REFUSALS of the week (Monday, UTC), every session added, against the week before (`week.tsv`, 8 weeks kept;
     `the_ledger_adds_deltas_keeps_eight_weeks_and_compares_with_last_week`); `start` gives the report

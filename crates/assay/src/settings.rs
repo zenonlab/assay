@@ -92,6 +92,8 @@ pub struct Settings {
     pub order_skips: Vec<String>,
     pub on_exit: Option<String>,
     pub detach: Vec<String>,
+    /// C11: command printing a FROZEN copy of the tree the background queue plays (last line = its folder).
+    pub background_copy: Option<String>,
     pub idle_seconds: u64,
     pub idle: Option<String>,
     pub mutate: Rules,
@@ -282,6 +284,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         refusal_skips: c.words("refusal-skips"),
         order_skips: c.words("order-skips"),
         on_exit: c.text("on-exit").ok().map(str::to_string),
+        background_copy: c.text("background-copy").ok().map(str::to_string),
         detach,
         idle_seconds: if c.text("idle").is_ok() { c.number("idle-seconds")? } else { 0 },
         idle: c.text("idle").ok().map(str::to_string),
