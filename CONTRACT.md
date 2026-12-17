@@ -53,7 +53,7 @@ C9  Repair: empty reservoir BUT background reds AND code key changed since the l
     says: measure, fix, replay once, and names the next task to do meanwhile. Every other test waits in
     the background queue in C4 rank order (a new test first), never in arrival order.
 C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key, date, red message kept whole up to
-    2,000 characters, so the cause it named survives),
+    `red-message-chars` characters, default 2,000, so the cause it named survives),
     cleared only by a command that writes the cause.
 C11 Background queue: one test at a time, one background run (kernel lock), yields as soon as a bench
     takes over (at its first preparation ahead of the queue step, never only at the queue: a deployment

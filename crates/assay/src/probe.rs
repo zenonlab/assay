@@ -80,7 +80,8 @@ fn record_cmd(a: &[String]) -> Result<i32, String> {
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).map_err(|e| e.to_string())?;
     let mut mem = memory(&st);
-    mem.record(&plan::outcomes(&input), key, date);
+    // The old bench's parity: its default length, never a project setting.
+    mem.record(&plan::outcomes(&input), key, date, assay_queue::MESSAGE_CHARS);
     save(&st, &mem)?;
     Ok(GREEN)
 }

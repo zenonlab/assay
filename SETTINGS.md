@@ -29,6 +29,7 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `detach` | How the background queue leaves: `native`, or a command prefix (`systemd-run ...`). |
 | `background-copy` | Command run before the queue leaves (`ASSAY_TREE` set); its last line = a frozen copy of the tree, with `.git` reaching the real state. The queue plays THAT folder: editing the working folder no longer stops it. Optional. |
 | `idle`, `idle-seconds` | Command run when the background queue has been empty that long (stop a VM). Optional. |
+| `red-message-chars` | How many characters of a red message are kept (C10), so a flaky test keeps the whole cause its red named (default 2000, 0 refused). |
 | `first-rank-budgets` | Queue: how many budgets a never-measured or changed test may take in the foreground. |
 | `blind-note` | Task written to `work-list` when a mutation goes unseen; `{mutation}` and `{tests}` filled. |
 

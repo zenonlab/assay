@@ -579,7 +579,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let mut mem = memory(&b.state);
     // C13: read against the PAST estimates, before this run joins them.
     let over = assay_queue::over_estimate(&mem, &outcomes, 3);
-    mem.record(&outcomes, &b.key, &date());
+    mem.record(&outcomes, &b.key, &date(), b.s.red_message_chars);
     save(&b.state, &mem)?;
     if let Some((green, red)) = plan::marks_to_write(code, &outcomes, &untouched, &mem.queued, &mem.queued_red) {
         write_test_marks(b, st, &names_of(&tests), &green, &red)?;
@@ -1480,7 +1480,7 @@ fn background(dir: &Path, step: &str) -> i32 {
         let mut mem = memory(&b.state);
         // A runner that printed nothing for this test: unknown, back to the queue (never lost, never green).
         let played = if outcomes.is_empty() { vec![Outcome { test: t.clone(), verdict: Verdict::Unknown, millis: 0, message: String::new() }] } else { outcomes };
-        mem.record(&played, &b.key, &date());
+        mem.record(&played, &b.key, &date(), b.s.red_message_chars);
         if !outcomes_have(&played, &t) {
             mem.queued.retain(|x| x != &t);
             mem.queued.push(t.clone());
@@ -2025,6 +2025,16 @@ mod tests {
         assert_eq!(step(&with("test", "marks-bases 3\n"), "test").unwrap().marks_bases, 3);
         assert!(read(&with("test", "marks-bases 0\n")).unwrap_err().contains("1 at least"));
         assert!(read(&with("build", "marks-bases 3\n")).unwrap_err().contains("is for a queue step"));
+    }
+
+    /// C10 `red-message-chars`: default, a value read, 0 refused.
+    #[test]
+    fn red_message_chars_is_a_setting() {
+        let text = include_str!("../../../assay.conf");
+        let read = |t: &str| super::settings::read(&assay_config::parse(t).unwrap());
+        assert_eq!(read(text).unwrap().red_message_chars, assay_queue::MESSAGE_CHARS);
+        assert_eq!(read(&format!("red-message-chars 5000\n{text}")).unwrap().red_message_chars, 5000);
+        assert!(read(&format!("red-message-chars 0\n{text}")).unwrap_err().contains("1 at least"));
     }
 
     /// C13: a step AT its budget holds; one millisecond over is the alarm, said once and kept for the verdict.

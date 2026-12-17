@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use assay_state::{Outcome, Verdict, key};
 
-/// Longest a red message is kept, in characters: the WHOLE evidence of a red, so a flaky test keeps the cause its
+/// Longest a red message is kept by DEFAULT, in characters (assay.conf `red-message-chars`): the WHOLE evidence of a red, so a flaky test keeps the cause its
 /// red named. At 300, a route that names each lost step (about 1,500 characters) lost the step that failed, and
 /// its flaky record could no longer be explained. Bounded all the same: one line per red or flaky test only.
 pub const MESSAGE_CHARS: usize = 2000;
@@ -165,8 +165,9 @@ impl Memory {
             .unwrap_or_default()
     }
 
-    /// Records a run played at code key `code_key` (empty = unknown key).
-    pub fn record(&mut self, outcomes: &[Outcome], code_key: &str, date: &str) {
+    /// Records a run played at code key `code_key` (empty = unknown key); a red message keeps its first
+    /// `message_chars` characters (C10).
+    pub fn record(&mut self, outcomes: &[Outcome], code_key: &str, date: &str, message_chars: usize) {
         for o in outcomes {
             let t = o.test.as_str();
             self.queued.retain(|x| x != t);
@@ -194,7 +195,7 @@ impl Memory {
                     self.red_keys.retain(|l| key(l) != t);
                     if !code_key.is_empty() {
                         let m = if o.message.is_empty() { "red without a message" } else { &o.message };
-                        let m: String = m.chars().take(MESSAGE_CHARS).collect();
+                        let m: String = m.chars().take(message_chars).collect();
                         self.red_keys.push(format!("{t} {code_key} {m}"));
                     }
                 }
@@ -380,7 +381,7 @@ mod tests {
     fn the_kept_duration_is_the_longest_of_the_last_three() {
         let mut m = Memory::default();
         for ms in [100, 900, 300, 200] {
-            m.record(&[out("a", Verdict::Green, ms, "")], "k", "d");
+            m.record(&[out("a", Verdict::Green, ms, "")], "k", "d", MESSAGE_CHARS);
         }
         assert_eq!(m.measured("a"), vec![200, 300, 900]);
         assert_eq!(estimate(&m.measured("a"), 60_000), 900);
@@ -390,15 +391,15 @@ mod tests {
     #[test]
     fn red_then_green_under_the_same_key_is_flaky() {
         let mut m = Memory { queued: v(&["a"]), ..Memory::default() };
-        m.record(&[out("a", Verdict::Red, 10, "RED window missing")], "k1", "d1");
+        m.record(&[out("a", Verdict::Red, 10, "RED window missing")], "k1", "d1", MESSAGE_CHARS);
         assert_eq!(m.queued_red, v(&["a"]));
         assert!(m.queued.is_empty());
-        m.record(&[out("a", Verdict::Green, 10, "")], "k1", "d2");
+        m.record(&[out("a", Verdict::Green, 10, "")], "k1", "d2", MESSAGE_CHARS);
         assert_eq!(m.flaky, v(&["a k1 d2 RED window missing"]));
         assert!(m.queued_red.is_empty() && m.red_keys.is_empty());
         let mut m = Memory::default();
-        m.record(&[out("b", Verdict::Red, 10, "x")], "k1", "d1");
-        m.record(&[out("b", Verdict::Green, 10, "")], "k2", "d2");
+        m.record(&[out("b", Verdict::Red, 10, "x")], "k1", "d1", MESSAGE_CHARS);
+        m.record(&[out("b", Verdict::Green, 10, "")], "k2", "d2", MESSAGE_CHARS);
         assert!(m.flaky.is_empty(), "code changed between red and green: a real fix");
     }
 
@@ -406,18 +407,22 @@ mod tests {
     fn a_flaky_test_keeps_its_whole_red_evidence_and_no_more() {
         let long = format!("{}CAUSE", "step; ".repeat(250));
         let mut m = Memory::default();
-        m.record(&[out("a", Verdict::Red, 10, &long)], "k1", "d1");
-        m.record(&[out("a", Verdict::Green, 10, "")], "k1", "d2");
+        m.record(&[out("a", Verdict::Red, 10, &long)], "k1", "d1", MESSAGE_CHARS);
+        m.record(&[out("a", Verdict::Green, 10, "")], "k1", "d2", MESSAGE_CHARS);
         assert!(m.flaky[0].ends_with("CAUSE"), "the cause at the end of a long red is kept");
-        m.record(&[out("b", Verdict::Red, 10, &"x".repeat(MESSAGE_CHARS + 50))], "k1", "d1");
+        m.record(&[out("b", Verdict::Red, 10, &"x".repeat(MESSAGE_CHARS + 50))], "k1", "d1", MESSAGE_CHARS);
         let kept = m.red_keys.iter().find(|l| key(l) == "b").map(|l| l.len()).unwrap_or(0);
         assert_eq!(kept, "b k1 ".len() + MESSAGE_CHARS, "bounded all the same");
+        // The project's setting decides, never the default.
+        m.record(&[out("c", Verdict::Red, 10, &"x".repeat(80))], "k1", "d1", 40);
+        let kept = m.red_keys.iter().find(|l| key(l) == "c").map(|l| l.len()).unwrap_or(0);
+        assert_eq!(kept, "c k1 ".len() + 40, "the length the project set");
     }
 
     #[test]
     fn unknown_goes_back_to_the_queue_never_green() {
         let mut m = Memory::default();
-        m.record(&[out("a", Verdict::Unknown, 10, "")], "k", "d");
+        m.record(&[out("a", Verdict::Unknown, 10, "")], "k", "d", MESSAGE_CHARS);
         assert_eq!(m.queued, v(&["a"]));
         assert!(m.measured("a").is_empty());
     }

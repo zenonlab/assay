@@ -85,6 +85,9 @@ pub struct Settings {
     pub shell: Vec<String>,
     pub quota: Quota,
     pub first_rank_budgets: u64,
+    /// C10 `red-message-chars N` (default `assay_queue::MESSAGE_CHARS`, 0 refused): how much of a red message is
+    /// kept, so a flaky test keeps the whole cause its red named.
+    pub red_message_chars: usize,
     pub neutral: Vec<String>,
     pub work_list: String,
     pub work_item: String,
@@ -297,6 +300,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         shell,
         quota: Quota { ratio, full: c.number("full")? as i64, enforced },
         first_rank_budgets: if has_queue { c.number("first-rank-budgets")? } else { 0 },
+        red_message_chars: red_message_chars(&c)?,
         neutral: c.words("neutral"),
         work_list: c.text("work-list")?.to_string(),
         work_item: c.text("work-item")?.to_string(),
@@ -333,4 +337,15 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         return Err(format!("REFUSED: assay.conf: setting(s) read by nothing: {} (a project setting written after a `step` line belongs to that step)", unread.join(", ")));
     }
     Ok(settings)
+}
+
+/// C10: `red-message-chars N`, absent = `assay_queue::MESSAGE_CHARS`; 0 would keep no evidence at all: refused.
+fn red_message_chars(c: &assay_config::Config) -> Result<usize, String> {
+    if c.text("red-message-chars").is_err() {
+        return Ok(assay_queue::MESSAGE_CHARS);
+    }
+    match c.number("red-message-chars")? {
+        0 => Err("REFUSED: `red-message-chars` is 1 at least (a red kept without its evidence explains nothing)".into()),
+        n => Ok(n as usize),
+    }
 }
