@@ -130,7 +130,8 @@ C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so
     `a_partial_proof_never_moves_the_mutation_base`.
 C15 Exit codes: 0 green, 1 red, 3 unknown (hardware unreachable: never green), 4 quota refusal.
 C16 Every RED test message repeated at the end of the bench; final line `ORDER:` to execute. A red STEP's `BENCH RED`
-    line carries its last non-empty output line (`plan::bench_red`, at most `RED_CAUSE_CHARS`): a reader that relays
+    line carries its cause (`plan::bench_red`, at most `RED_CAUSE_CHARS`): the last `panicked at` line, else the last
+    line ending `FAILED`, else the last non-empty line (a runner goes on past its failing test): a reader that relays
     that line alone still has the cause. Test `a_red_step_names_its_cause_on_the_bench_red_line`.
 C17 The bench reads its whole configuration before acting (refusal before any test runs). A setting nothing reads (a project setting written after a `step` line, which belongs to that step; a misspelt name) is refused by name: it would change nothing while the file says it does.
 C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END.

@@ -401,7 +401,15 @@ pub const RED_CAUSE_CHARS: usize = 300;
 /// WARNING: paid 2026-12-17: « BENCH RED: bureau (exit code 1) » while the step had printed its refusal; a reader
 /// relaying the BENCH RED line alone (a status filter, a notification) lost the cause. The cause rides ON the line.
 pub fn bench_red(step: &str, ended: &str, output: &str) -> String {
-    match output.lines().rev().map(str::trim).find(|l| !l.is_empty()) {
+    // ⚠️ The LAST line is not always the cause: a test runner prints its failing test, then goes on with other
+    // targets (arch-config 2026-12-18: « test result: ok. 4 passed » named as the cause of a failed `cargo test`).
+    // A panic line names the test and its place; else a `... FAILED` line; only then the last line.
+    let lines = || output.lines().rev().map(str::trim);
+    let cause = lines()
+        .find(|l| l.contains("panicked at"))
+        .or_else(|| lines().find(|l| l.ends_with("FAILED")))
+        .or_else(|| lines().find(|l| !l.is_empty()));
+    match cause {
         Some(last) => format!("BENCH RED: {step} ({ended}): {}", last.chars().take(RED_CAUSE_CHARS).collect::<String>()),
         None => format!("BENCH RED: {step} ({ended}): no output"),
     }
@@ -417,6 +425,14 @@ mod red_cause_tests {
         assert_eq!(bench_red("x", "exit code 2", "  \n"), "BENCH RED: x (exit code 2): no output", "silence is said");
         let long = "y".repeat(RED_CAUSE_CHARS + 50);
         assert_eq!(bench_red("x", "e", &long).len(), "BENCH RED: x (e): ".len() + RED_CAUSE_CHARS, "bounded");
+    }
+
+    /// A runner goes on past its failing test (arch-config 18/12: « 4 passed » of another target named the cause).
+    #[test]
+    fn a_failed_test_is_named_never_the_last_target() {
+        let cargo = "test a ... ok\ntest b ... FAILED\nthread 'b' panicked at src/x.rs:3:5:\nfailures:\ntest result: FAILED\ntest result: ok. 4 passed";
+        assert_eq!(bench_red("rust", "exit code 101", cargo), "BENCH RED: rust (exit code 101): thread 'b' panicked at src/x.rs:3:5:", "the panic, not the last target");
+        assert_eq!(bench_red("rust", "e", "test b ... FAILED\ntest result: ok. 4 passed"), "BENCH RED: rust (e): test b ... FAILED", "a failed test without its panic line");
     }
 }
 
