@@ -163,15 +163,17 @@ pub fn load_beside(start: &str, end: &str) -> Vec<String> {
     start.lines().chain(end.lines()).map(str::trim).filter(|l| !l.is_empty() && seen.insert(*l)).map(str::to_string).collect()
 }
 
-/// What a SLOW prepare step said, its directives left out (last 5 lines): the step names its own parts
-/// (`copy 1.2 s, install 5.5 s`), so the overrun is read in the bench log, never guessed.
-pub fn slow_words(output: &str) -> String {
+/// What a SLOW step said, its directives left out (last 5 lines), each line prefixed `SLOW <step> said: `: the step
+/// names its own parts (`copy 1.2 s, install 5.5 s`), so the overrun is read, never guessed. The prefix makes them
+/// bench lines like the SLOW line itself (18/12/2026: unprefixed, a project's summary that relays bench lines by
+/// prefix dropped them, and a profile step 0.9 s over showed no part).
+pub fn slow_words(step: &str, output: &str) -> String {
     let lines: Vec<&str> = output
         .lines()
         .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.trim().is_empty() && !l.starts_with("assay-"))
         .collect();
-    lines[lines.len().saturating_sub(5)..].join("\n")
+    lines[lines.len().saturating_sub(5)..].iter().map(|l| format!("SLOW {step} said: {l}")).collect::<Vec<_>>().join("\n")
 }
 
 /// Sum of the numbers right before `word` (`3 passed;` ⇒ 3): how many tests a batch really ran.
@@ -732,7 +734,16 @@ mod tests {
 
     #[test]
     fn the_words_of_a_slow_step_skip_the_bench_lines() {
-        assert_eq!(slow_words("a\r\n\nassay-budget x\nb\nc\nd\ne\nf\r\nassay-reset y\n"), "b\nc\nd\ne\nf");
+        assert_eq!(
+            slow_words("vm", "a\r\n\nassay-budget x\nb\nc\nd\ne\nf\r\nassay-reset y\n"),
+            "SLOW vm said: b\nSLOW vm said: c\nSLOW vm said: d\nSLOW vm said: e\nSLOW vm said: f"
+        );
+    }
+
+    #[test]
+    fn a_slow_steps_words_are_bench_lines_named_by_their_step() {
+        assert_eq!(slow_words("profil", "parts 1 2\n"), "SLOW profil said: parts 1 2");
+        assert_eq!(slow_words("vm", ""), "");
     }
 
     #[test]

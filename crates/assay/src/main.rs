@@ -419,7 +419,7 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
     }
     // A deployment mark is kept even when slow: it states what the target really holds.
     if !hold(b, &st.name, &which, ms, budget) {
-        say(&plan::slow_words(&r.output));
+        say(&plan::slow_words(&st.name, &r.output));
     }
     b.state.write(assay_state::Name::step(&st.name)?, &fp).map_err(|e| e.to_string())?;
     for step in plan::resets(&r.output) {
