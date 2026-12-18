@@ -176,6 +176,16 @@ pub fn slow_words(step: &str, output: &str) -> String {
     lines[lines.len().saturating_sub(5)..].iter().map(|l| format!("SLOW {step} said: {l}")).collect::<Vec<_>>().join("\n")
 }
 
+/// What a step that did NOT hold its budget says (its words, `slow_words`); a step that held says nothing. One
+/// decision for every kind of step (18/12/2026: the batch path never said them).
+pub fn slow_said(held: bool, step: &str, output: &str) -> Option<String> {
+    if held {
+        None
+    } else {
+        Some(slow_words(step, output))
+    }
+}
+
 /// Sum of the numbers right before `word` (`3 passed;` ⇒ 3): how many tests a batch really ran.
 pub fn counted(output: &str, word: &str) -> u64 {
     output
@@ -744,6 +754,12 @@ mod tests {
     fn a_slow_steps_words_are_bench_lines_named_by_their_step() {
         assert_eq!(slow_words("profil", "parts 1 2\n"), "SLOW profil said: parts 1 2");
         assert_eq!(slow_words("vm", ""), "");
+    }
+
+    #[test]
+    fn only_a_step_over_its_budget_says_its_words() {
+        assert_eq!(slow_said(false, "profil", "parts 1\n"), Some("SLOW profil said: parts 1".into()));
+        assert_eq!(slow_said(true, "profil", "parts 1\n"), None);
     }
 
     #[test]

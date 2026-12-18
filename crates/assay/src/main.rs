@@ -372,7 +372,12 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
         return Ok(Some(RED));
     }
     let (which, budget) = plan::budget(&r.output, st.budget_ms, &st.exceptions)?;
-    if !hold(b, &st.name, &which, ms, budget) {
+    let held = hold(b, &st.name, &which, ms, budget);
+    // A slow batch step names its parts too (18/12/2026: only prepare steps did, a profile 1.2 s over said none).
+    if let Some(w) = plan::slow_said(held, &st.name, &r.output) {
+        say(&w);
+    }
+    if !held {
         b.remeasure.push(st.name.clone());
     } else {
         b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
@@ -418,8 +423,9 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
         say(&note);
     }
     // A deployment mark is kept even when slow: it states what the target really holds.
-    if !hold(b, &st.name, &which, ms, budget) {
-        say(&plan::slow_words(&st.name, &r.output));
+    let held = hold(b, &st.name, &which, ms, budget);
+    if let Some(w) = plan::slow_said(held, &st.name, &r.output) {
+        say(&w);
     }
     b.state.write(assay_state::Name::step(&st.name)?, &fp).map_err(|e| e.to_string())?;
     for step in plan::resets(&r.output) {
