@@ -11,7 +11,7 @@ step <name>                  opens a step; its settings follow until the next `s
 
 A list is split on whitespace; quote a word to keep a space or a `#` in it (`'#[test]'`). Every command
 runs through `shell`, in the repository root, with `ASSAY_TREE` (the tree under test), `ASSAY_STATE` (the
-state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a selector, `ASSAY_BASE`.
+state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a selector, `ASSAY_BASE`; during a mutation, `ASSAY_MUTATED_FILE` (the broken file: select the tests that can see it).
 
 ## Project
 | Setting | Value |

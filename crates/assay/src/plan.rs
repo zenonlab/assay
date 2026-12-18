@@ -308,6 +308,16 @@ pub fn mutation_unbuilt(step: &str, mutation: &str, output: &str) -> String {
     format!("BENCH RED: step {step} did not build the mutation ({mutation}): {first}")
 }
 
+/// C14: what a selector is told about the mutant being judged: `ASSAY_MUTATED_FILE` = the broken file (the part of the
+/// mutant's name before its `:line`). The selector then answers « who can SEE this line » (the tests of the code that
+/// owns the file, like cargo-mutants testing the mutated file's package), never « what can this change break »: a
+/// change to shared code reaches everything, a broken line is seen by its owner's tests (2026-12-18: every line of a
+/// shared crate was refused « selects all », unprovable). Outside a mutation: nothing, the selection is unchanged.
+pub fn mutation_env(mutation: Option<&str>) -> Option<(String, String)> {
+    let file = mutation?.split(':').next()?.trim();
+    (!file.is_empty()).then(|| ("ASSAY_MUTATED_FILE".to_string(), file.to_string()))
+}
+
 /// The refusal of a mutation whose step would select every test. WARNING: it MUST name the mutant (file, line,
 /// swap) like the blind verdict: unnamed, the hunk to cover was unknown and the pass was lost (2026-12-13).
 pub fn selects_all_refusal(mutation: Option<&str>) -> String {
@@ -517,6 +527,17 @@ pub fn marks_to_write(code: i32, outcomes: &[Outcome], untouched: &[String], que
 
 #[cfg(test)]
 mod tests {
+    /// C14: a selector judging a mutant is told the broken FILE, and only then. Sabotages: the line kept in the
+    /// path, the variable set outside a mutation, an empty name passed.
+    #[test]
+    fn a_selector_is_told_the_mutated_file_only_during_a_mutation() {
+        use super::mutation_env;
+        assert_eq!(mutation_env(Some("coquille/src/preview_memory.rs:282 && => ||")), Some(("ASSAY_MUTATED_FILE".to_string(), "coquille/src/preview_memory.rs".to_string())));
+        assert_eq!(mutation_env(None), None, "a plain selection is told nothing");
+        assert_eq!(mutation_env(Some("")), None, "an empty mutant names no file");
+        assert_eq!(mutation_env(Some(":3 == => !=")), None, "a mutant without a file names no file");
+    }
+
     /// C13: the load beside an overrun is what the check named at the start OR the end, each name once, blanks
     /// ignored; nothing named = no load (the step is SLOW). Sabotages: the end ignored, duplicates kept, blanks kept.
     #[test]

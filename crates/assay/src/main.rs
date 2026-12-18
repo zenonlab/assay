@@ -102,6 +102,8 @@ fn shell_with(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String
         ("ASSAY_STEPS".to_string(), b.steps.clone()),
     ]);
     env.extend(b.copy_env.iter().cloned());
+    // C14: during a mutation every project command (the selector first) knows the broken file.
+    env.extend(plan::mutation_env(b.mutation.as_deref()));
     assay_os::run(&b.s.shell, line, &b.root, &env, Duration::from_millis(limit_ms))
 }
 

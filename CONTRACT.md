@@ -91,7 +91,8 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     `WSLENV`), and past its limit it goes on while the waits reported so far keep it within limit + waits (the
     frozen `wait|done <id> <ms>` lines of admit, re-read once a second); its measured time leaves the waits out. Tests:
     `assay_os::tests::a_wait_the_door_reports_is_taken_off_the_limit`, `…a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them`.
-C14 Automatic mutation: ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
+C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,
+    test `a_selector_is_told_the_mutated_file_only_during_a_mutation`) ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
     SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
     `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's
     list (chain swaps refused on binding lines; a symbol only where an operand ends before it, so `move || x` or
