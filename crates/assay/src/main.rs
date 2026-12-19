@@ -303,21 +303,34 @@ fn load_now(b: &Bench) -> String {
     }
 }
 
+/// C13: a GREEN file step over what its plan allowed is measured again and names the tests over their estimate, its
+/// line labelled by the step's verdict (`LOAD` beside foreign load, `SLOW` otherwise); a red step is judged by its
+/// red, never by its time. 🛑 Never a bare `SLOW:` here again (19/12/2026: printed after a LOAD verdict).
+fn foreground_overrun(b: &mut Bench, step: &str, code: i32, ms: u64, allowed_ms: u64, over: &str) {
+    if code != GREEN {
+        return;
+    }
+    if let Some(label) = hold(b, step, "foreground", ms, allowed_ms).label() {
+        say(&format!("{label}: {step} foreground, over their estimate: {}", if over.is_empty() { "none (the plan itself took longer)" } else { over }));
+        b.remeasure.push(step.to_string());
+    }
+}
+
 /// Budget held or ALARM (C13): the bench goes on and ends RED. Beside foreign load named by `load-check` (at the
 /// step's start or now), the overrun is LOAD: not judged, mark not set, the bench ends UNKNOWN.
-fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> bool {
+fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> plan::Budget {
     if ms <= budget {
-        return true;
+        return plan::Budget::Held;
     }
     let beside = plan::load_beside(&b.load_start, &load_now(b));
     if !beside.is_empty() {
         say(&format!("LOAD: {step} {what} ({ms} ms, budget {budget} ms) beside {}: not judged, measured again next time", beside.join(", ")));
         b.load.push(format!("{step} {what} ({ms} ms for {budget}) beside {}", beside.join(", ")));
-        return false;
+        return plan::Budget::Load;
     }
     say(&format!("SLOW: {step} {what} ({ms} ms, budget {budget} ms): the bench ends RED, it goes on"));
     b.slow.push(format!("{step} {what} ({ms} ms for {budget})"));
-    false
+    plan::Budget::Slow
 }
 
 use plan::red_lines;
@@ -381,7 +394,7 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
     if let Some(w) = plan::slow_said(held, &st.name, &r.output) {
         say(&w);
     }
-    if !held {
+    if !held.held() {
         b.remeasure.push(st.name.clone());
     } else {
         b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
@@ -616,10 +629,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     if !mem.queued_red.is_empty() {
         mark_red(&b.state, &b.root, &b.key).map_err(|e| e.to_string())?;
     }
-    if code == GREEN && !hold(b, &st.name, "foreground", ms, allowed_ms) {
-        say(&format!("SLOW: {} foreground, over their estimate: {}", st.name, if over.is_empty() { "none (the plan itself took longer)" } else { &over }));
-        b.remeasure.push(st.name.clone());
-    }
+    foreground_overrun(b, &st.name, code, ms, allowed_ms, &over);
     // C13: a test slower than its own baseline is an alarm even when the step held (the step total hides it).
     let foreign = plan::load_beside(&b.load_start, &load_now(b));
     match plan::regression(code, &st.name, st.regress_percent.unwrap_or(0), &regressed, &foreign) {
@@ -642,7 +652,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
                 return Ok(Some(RED));
             }
             let ams = start.elapsed().as_millis() as u64;
-            if !hold(b, &st.name, "after", ams, st.after_budget_ms) {
+            if !hold(b, &st.name, "after", ams, st.after_budget_ms).held() {
                 b.remeasure.push(st.name.clone());
             }
         }
@@ -1964,7 +1974,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bench, background, front_holder, init_on, between_on, copies_files, glob_component, hold, selector_refusal};
+    use super::{Bench, background, foreground_overrun, front_holder, init_on, between_on, copies_files, glob_component, hold, selector_refusal};
 
     /// C11 played for real: the front lock held by a live bench says « held », released (the bench ended or died:
     /// the kernel frees it) says « free ». Sabotage: reading `front` alone kept the queue yielding to a dead bench.
@@ -2114,16 +2124,36 @@ mod tests {
         let s = super::settings::read(&assay_config::parse(text).unwrap()).unwrap();
         let d = std::env::temp_dir().join(format!("assay-hold-{}", std::process::id()));
         let mut b = Bench::new(d.clone(), assay_state::State::new(&d).unwrap(), s);
-        assert!(hold(&mut b, "test", "foreground", 30, 30));
+        assert_eq!(hold(&mut b, "test", "foreground", 30, 30), crate::plan::Budget::Held);
         assert!(b.slow.is_empty());
-        assert!(!hold(&mut b, "test", "foreground", 31, 30));
+        assert_eq!(hold(&mut b, "test", "foreground", 31, 30), crate::plan::Budget::Slow);
         assert_eq!(b.slow, vec!["test foreground (31 ms for 30)".to_string()]);
         // C13 (17/12/2026): an overrun beside foreign load named at the step's start is LOAD, never SLOW: not judged,
         // mark not set. Sabotage: the load ignored (the overrun lands in `slow`, the bench ends RED).
         b.load_start = "os install\n".into();
-        assert!(!hold(&mut b, "test", "after", 50, 30), "an overrun beside load sets no mark");
+        assert_eq!(hold(&mut b, "test", "after", 50, 30), crate::plan::Budget::Load, "an overrun beside load sets no mark");
         assert_eq!(b.slow.len(), 1, "an overrun beside load is never SLOW");
         assert_eq!(b.load, vec!["test after (50 ms for 30) beside os install".to_string()]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// C13 (19/12/2026): a green file step over its plan is measured again, beside load as well; a red one is judged by
+    /// its red, never by its time. Sabotage (seen blind by assay's own mutation): `code != GREEN` swapped to `==`.
+    #[test]
+    fn a_green_step_over_its_plan_is_measured_again_a_red_one_never_timed() {
+        let text = include_str!("../../../assay.conf");
+        let s = super::settings::read(&assay_config::parse(text).unwrap()).unwrap();
+        let d = std::env::temp_dir().join(format!("assay-overrun-{}", std::process::id()));
+        let mut b = Bench::new(d.clone(), assay_state::State::new(&d).unwrap(), s);
+        foreground_overrun(&mut b, "vm", 1, 31, 30, "");
+        assert!(b.remeasure.is_empty() && b.slow.is_empty(), "a red step is never timed");
+        foreground_overrun(&mut b, "vm", 0, 30, 30, "");
+        assert!(b.remeasure.is_empty(), "a step that held is not measured again");
+        foreground_overrun(&mut b, "vm", 0, 31, 30, "09-volume");
+        assert_eq!((b.remeasure.clone(), b.slow.len()), (vec!["vm".to_string()], 1));
+        b.load_start = "os install\n".into();
+        foreground_overrun(&mut b, "vm", 0, 40, 30, "");
+        assert_eq!((b.remeasure.len(), b.slow.len(), b.load.len()), (2, 1, 1), "beside load: measured again, never SLOW");
         let _ = std::fs::remove_dir_all(&d);
     }
 

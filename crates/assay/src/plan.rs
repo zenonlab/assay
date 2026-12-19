@@ -163,27 +163,49 @@ pub fn load_beside(start: &str, end: &str) -> Vec<String> {
     start.lines().chain(end.lines()).map(str::trim).filter(|l| !l.is_empty() && seen.insert(*l)).map(str::to_string).collect()
 }
 
-/// What a SLOW step said, its directives left out (last 5 lines), each line prefixed `SLOW <step> said: `: the step
-/// names its own parts (`copy 1.2 s, install 5.5 s`), so the overrun is read, never guessed. The prefix makes them
-/// bench lines like the SLOW line itself (18/12/2026: unprefixed, a project's summary that relays bench lines by
-/// prefix dropped them, and a profile step 0.9 s over showed no part).
-pub fn slow_words(step: &str, output: &str) -> String {
+/// A step's time against its budget (C13): held, over it beside foreign load (LOAD: not judged), or over it (SLOW).
+/// 🛑 ONE verdict carries both the mark and the words' label (19/12/2026: `hold` said `LOAD:` but its words were
+/// printed `SLOW <step> said:`, and a project reading `^SLOW` called an excused overrun red).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Budget {
+    Held,
+    Load,
+    Slow,
+}
+
+impl Budget {
+    pub fn held(self) -> bool {
+        self == Budget::Held
+    }
+
+    /// The prefix every line about an overrun carries: `LOAD` (excused, not judged) or `SLOW` (the alarm); none held.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Budget::Held => None,
+            Budget::Load => Some("LOAD"),
+            Budget::Slow => Some("SLOW"),
+        }
+    }
+}
+
+/// What a step over its budget said, its directives left out (last 5 lines), each line prefixed `<SLOW|LOAD> <step>
+/// said: `, the label of the step's verdict: the step names its own parts (`copy 1.2 s, install 5.5 s`), so the
+/// overrun is read, never guessed. The prefix makes them bench lines like the verdict line itself (18/12/2026:
+/// unprefixed, a project's summary that relays bench lines by prefix dropped them, and a profile step 0.9 s over
+/// showed no part).
+pub fn slow_words(label: &str, step: &str, output: &str) -> String {
     let lines: Vec<&str> = output
         .lines()
         .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.trim().is_empty() && !l.starts_with("assay-"))
         .collect();
-    lines[lines.len().saturating_sub(5)..].iter().map(|l| format!("SLOW {step} said: {l}")).collect::<Vec<_>>().join("\n")
+    lines[lines.len().saturating_sub(5)..].iter().map(|l| format!("{label} {step} said: {l}")).collect::<Vec<_>>().join("\n")
 }
 
-/// What a step that did NOT hold its budget says (its words, `slow_words`); a step that held says nothing. One
-/// decision for every kind of step (18/12/2026: the batch path never said them).
-pub fn slow_said(held: bool, step: &str, output: &str) -> Option<String> {
-    if held {
-        None
-    } else {
-        Some(slow_words(step, output))
-    }
+/// What a step that did NOT hold its budget says (its words, `slow_words`, labelled by its verdict); a step that held
+/// says nothing. One decision for every kind of step (18/12/2026: the batch path never said them).
+pub fn slow_said(verdict: Budget, step: &str, output: &str) -> Option<String> {
+    verdict.label().map(|l| slow_words(l, step, output))
 }
 
 /// Sum of the numbers right before `word` (`3 passed;` ⇒ 3): how many tests a batch really ran.
@@ -842,21 +864,28 @@ mod tests {
     #[test]
     fn the_words_of_a_slow_step_skip_the_bench_lines() {
         assert_eq!(
-            slow_words("vm", "a\r\n\nassay-budget x\nb\nc\nd\ne\nf\r\nassay-reset y\n"),
+            slow_words("SLOW", "vm", "a\r\n\nassay-budget x\nb\nc\nd\ne\nf\r\nassay-reset y\n"),
             "SLOW vm said: b\nSLOW vm said: c\nSLOW vm said: d\nSLOW vm said: e\nSLOW vm said: f"
         );
     }
 
     #[test]
     fn a_slow_steps_words_are_bench_lines_named_by_their_step() {
-        assert_eq!(slow_words("profil", "parts 1 2\n"), "SLOW profil said: parts 1 2");
-        assert_eq!(slow_words("vm", ""), "");
+        assert_eq!(slow_words("SLOW", "profil", "parts 1 2\n"), "SLOW profil said: parts 1 2");
+        assert_eq!(slow_words("SLOW", "vm", ""), "");
     }
 
     #[test]
     fn only_a_step_over_its_budget_says_its_words() {
-        assert_eq!(slow_said(false, "profil", "parts 1\n"), Some("SLOW profil said: parts 1".into()));
-        assert_eq!(slow_said(true, "profil", "parts 1\n"), None);
+        assert_eq!(slow_said(Budget::Slow, "profil", "parts 1\n"), Some("SLOW profil said: parts 1".into()));
+        // 19/12/2026: an overrun beside foreign load says its words as LOAD, never SLOW (a project reading `^SLOW`
+        // called it red). Sabotage: both arms labelled SLOW.
+        assert_eq!(slow_said(Budget::Load, "profil", "parts 1\n"), Some("LOAD profil said: parts 1".into()));
+        assert_eq!(slow_said(Budget::Held, "profil", "parts 1\n"), None);
+        // Only a held step holds (seen blind by assay's own mutation, 19/12/2026: `==` swapped to `!=`).
+        assert!(Budget::Held.held());
+        assert!(!Budget::Load.held() && !Budget::Slow.held());
+        assert_eq!((Budget::Held.label(), Budget::Load.label(), Budget::Slow.label()), (None, Some("LOAD"), Some("SLOW")));
     }
 
     #[test]
