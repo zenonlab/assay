@@ -10,7 +10,12 @@ die() { echo "pre-commit REFUSED: $*" >&2; exit 1; }
 [ -n "${PERSONAL_DATA_GUARD_TERMS_FILE:-}" ] && [ -r "$PERSONAL_DATA_GUARD_TERMS_FILE" ] || die "PERSONAL_DATA_GUARD_TERMS_FILE unset or unreadable: nothing is committed without the private list"
 # A machine with forge (one compile door: RAM disk, machine-wide lock, time budget) builds through it,
 # never on its SSD; plain cargo otherwise.
-if command -v forge > /dev/null 2>&1; then
+# No code staged (no file under crates/, no Cargo.*): the SAME judge runs from the installed binary, nothing built
+# (2026-12-20: a one-line backlog commit waited at the memory door behind a bench, then was cut). Like pre-commit's
+# `files:` filter: a hook runs on what it judges. Code staged, or no assay installed: built from these sources.
+if command -v assay > /dev/null 2>&1 && ! git diff --cached --name-only | grep -qE '^crates/|(^|/)Cargo\.(toml|lock)$'; then
+  assay gates <&- >&2 || die "the repository gates are red (read above)"
+elif command -v forge > /dev/null 2>&1; then
   forge test -q -p assay-gates <&- >&2 || die "the repository gates are red (read above)"
 else
   cargo test -q -p assay-gates <&- >&2 || die "the repository gates are red (read above)"
