@@ -234,11 +234,32 @@ pub fn detach(program: &Path, args: &[String], dir: &Path, log: &Path) -> Result
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        c.creation_flags(DETACH_FLAGS_WINDOWS);
     }
     c.spawn().map(|ch| ch.id()).map_err(|e| format!("REFUSED: cannot detach {} ({e})", program.display()))
+}
+
+/// Windows creation flags of a detached run: its OWN console, never shown (`CREATE_NO_WINDOW`), in its own
+/// process group. 🛑 NEVER `DETACHED_PROCESS`: a process without a console makes Windows open a NEW visible
+/// console window for every console program it starts (sh, cargo, every test binary); a mutation run popped
+/// a window every two seconds on the user's screen (2026-12-19). A hidden console is inherited by every child,
+/// and it is not the terminal's console: closing the terminal still leaves the run alive.
+pub const DETACH_FLAGS_WINDOWS: u32 = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(test)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+#[cfg(test)]
+mod detach_tests {
+    use super::*;
+
+    #[test]
+    fn a_detached_run_has_a_hidden_console_never_none() {
+        assert_eq!(DETACH_FLAGS_WINDOWS & CREATE_NO_WINDOW, CREATE_NO_WINDOW, "hidden console, inherited by children");
+        assert_eq!(DETACH_FLAGS_WINDOWS & DETACHED_PROCESS, 0, "no console = one visible window per child");
+        assert_eq!(DETACH_FLAGS_WINDOWS & CREATE_NEW_PROCESS_GROUP, CREATE_NEW_PROCESS_GROUP, "no Ctrl+C from the terminal");
+    }
 }
 
 /// The folder where assay keeps state that belongs to the USER, not to a repository (the agent hooks'
