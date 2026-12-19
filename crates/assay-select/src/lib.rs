@@ -205,6 +205,21 @@ pub fn chosen_in_group(members: &[String], choice: &Choice) -> Vec<String> {
     }
 }
 
+/// C1 `--again <step>:<test>` (2026-12-19): a test the caller names replays on THIS pass even when nothing it can see
+/// changed (one test's cached green bypassed, like Bazel's `--nocache_test_results`): a proof whose CONDITIONS
+/// changed (a foreign build beside it), never its code. It joins the selection in the step's test order; nothing
+/// else replays for it. No name = the selection untouched. ⚠️ Through a set: never `Vec::contains` per test.
+pub fn with_again(tests: &[String], chosen: &[String], again: &[String]) -> Vec<String> {
+    if again.is_empty() {
+        return chosen.to_vec();
+    }
+    let have: BTreeSet<&String> = chosen.iter().collect();
+    let forced: BTreeSet<&String> = again.iter().collect();
+    let mut out = chosen.to_vec();
+    out.extend(tests.iter().filter(|t| forced.contains(t) && !have.contains(t)).cloned());
+    out
+}
+
 /// At most this many selector calls per step and pass (C1 `marks test`), whatever the number of tests.
 pub const MAX_BASES: usize = 16;
 
@@ -278,6 +293,19 @@ pub fn marks_after(text: &str, step: &str, tests: &[String], now_green: &[String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotages seen red: the forced test dropped, a forced name outside the step added, a test played twice,
+    /// the step order lost, the selection changed with no name.
+    #[test]
+    fn a_test_named_again_replays_on_unchanged_code_and_only_it() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let tests = v(&["a", "b", "c", "d"]);
+        assert_eq!(with_again(&tests, &v(&["c"]), &[]), v(&["c"]), "no name: the selection untouched");
+        assert_eq!(with_again(&tests, &[], &v(&["b"])), v(&["b"]), "unchanged code: the named test replays alone");
+        assert_eq!(with_again(&tests, &v(&["c"]), &v(&["d", "a"])), v(&["c", "a", "d"]), "added in the step's order");
+        assert_eq!(with_again(&tests, &v(&["b"]), &v(&["b"])), v(&["b"]), "never played twice");
+        assert_eq!(with_again(&tests, &[], &v(&["z"])), Vec::<String>::new(), "a name the step lacks adds nothing");
+    }
 
     /// Sabotages seen red: the own mark ignored (`marks.get` dropped), the step mark used for a test that has its
     /// own, `All` taken as nothing, a red test advanced, a removed test kept, another step's line dropped.

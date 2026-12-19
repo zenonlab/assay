@@ -415,6 +415,66 @@ pub fn bench_red(step: &str, ended: &str, output: &str) -> String {
     }
 }
 
+/// C1 `--again <step>:<test>[,<step>:<test>…]` (2026-12-19): the tests to replay on unchanged code, read ONCE before
+/// any test. A name without its step, an empty one, or a step this bench does not run is a NAMED refusal: a typo
+/// never makes a pass that forced nothing. A test the step does not have is refused by the step itself.
+pub fn again_of(arg: &str, steps: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for item in arg.split(',') {
+        let Some((step, test)) = item.split_once(':').filter(|(s, t)| !s.is_empty() && !t.is_empty()) else {
+            return Err(format!("REFUSED: --again « {item} »: write <step>:<test>"));
+        };
+        if !steps.iter().any(|s| s == step) {
+            return Err(format!("REFUSED: --again {item}: step {step} is not played by this bench"));
+        }
+        out.push((step.to_string(), test.to_string()));
+    }
+    Ok(out)
+}
+
+/// C1 `--again`: the tests named for ONE step, in the order given (a name for another step never reaches it).
+pub fn again_for(step: &str, again: &[(String, String)]) -> Vec<String> {
+    again.iter().filter(|(s, _)| s == step).map(|(_, t)| t.clone()).collect()
+}
+
+/// C1 `--again` with `--mutate` = two passes asked as one: a mutant is judged by what reaches it, never forced tests.
+pub fn again_with_mutation(again: bool, mutate: bool) -> Option<&'static str> {
+    (again && mutate).then_some("REFUSED: --again and --mutate are two passes: a mutant is judged by what reaches it, never forced tests")
+}
+
+#[cfg(test)]
+mod again_tests {
+    use super::{again_for, again_of, again_with_mutation};
+
+    /// Sabotages seen red by the mutation (19/12/2026: both decisions were in main.rs, blind): a step's filter that
+    /// lets another step's names through, the refusal on --again or --mutate alone.
+    #[test]
+    fn again_reaches_its_own_step_only_and_never_rides_a_mutation() {
+        let pair = |s: &str, t: &str| (s.to_string(), t.to_string());
+        let again = vec![pair("vm", "09-volume"), pair("statique", "12"), pair("vm", "42")];
+        assert_eq!(again_for("vm", &again), vec!["09-volume", "42"]);
+        assert_eq!(again_for("statique", &again), vec!["12"]);
+        assert!(again_for("rust", &again).is_empty());
+        assert!(again_with_mutation(true, true).is_some_and(|r| r.starts_with("REFUSED: --again and --mutate")));
+        assert_eq!(again_with_mutation(true, false), None);
+        assert_eq!(again_with_mutation(false, true), None);
+        assert_eq!(again_with_mutation(false, false), None);
+    }
+
+    /// Sabotages seen red: a bare name accepted, an empty step or test accepted, a step outside the bench accepted,
+    /// the second name dropped.
+    #[test]
+    fn again_names_a_step_and_a_test_or_is_refused_by_name() {
+        let steps = vec!["statique".to_string(), "vm".to_string()];
+        let pair = |s: &str, t: &str| (s.to_string(), t.to_string());
+        assert_eq!(again_of("vm:09-volume,statique:12", &steps), Ok(vec![pair("vm", "09-volume"), pair("statique", "12")]));
+        for bad in ["09-volume", "vm:", ":09-volume", "vm:a,,", "rust:x"] {
+            let e = again_of(bad, &steps).expect_err(bad);
+            assert!(e.starts_with("REFUSED: --again"), "{bad}: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod red_cause_tests {
     use super::{RED_CAUSE_CHARS, bench_red};

@@ -1,5 +1,5 @@
 //! `assay`: the bench. It only assembles the crates; every decision is in a crate with its tests.
-//!   assay run [--steps a,b] [--mutate auto|<test>]   the bench (exit 0 green, 1 red, 2 refused,
+//!   assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...]   the bench (exit 0 green, 1 red, 2 refused,
 //!                                                     3 unknown, 4 quota refusal: C15)
 //!   assay start [run options]                         the bench detached, log in the state directory
 //!   assay status                                      verdict, reds, ORDER and END of the detached bench
@@ -61,12 +61,14 @@ struct Bench {
     front_lock: Option<assay_os::Lock>,
     /// C14: what every command sees while mutants play in the bench's copy (`mutate-env`, the copy's own index).
     copy_env: Vec<(String, String)>,
+    /// C1 `--again`: `(step, test)` replayed on this pass whatever changed (`plan::again_of`).
+    again: Vec<(String, String)>,
 }
 
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![] }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![] }
     }
 }
 
@@ -474,6 +476,19 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
             Choice::These(n) => n,
         },
     };
+    // C1 `--again`: the tests named for THIS step replay whatever changed; a name the step lacks is refused by name.
+    let again = plan::again_for(&st.name, &b.again);
+    if let Some(t) = again.iter().find(|t| !exists(t)) {
+        return Err(format!("REFUSED: --again {}:{t}: step {} has no such test", st.name, st.name));
+    }
+    let selection = if matches!(front_kind, Front::Normal | Front::Repair) {
+        if !again.is_empty() {
+            say(&format!("again (C1): {} replayed on request: {}", again.len(), again.join(", ")));
+        }
+        assay_select::with_again(&names_of(&tests), &selection, &again)
+    } else {
+        selection
+    };
     // C1 `marks test`: a test the selection left out saw nothing change since its own green: its mark moves to this tree.
     let untouched: Vec<String> = if st.per_test_marks && matches!(front_kind, Front::Normal | Front::Repair) {
         names_of(&tests).into_iter().filter(|t| !selection.contains(t)).collect()
@@ -824,11 +839,13 @@ fn run(dir: &Path, args: &[String]) -> i32 {
     end_idle(&state);
     let mut steps: Option<Vec<String>> = None;
     let mut mutate: Option<String> = None;
+    let mut again: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match (args[i].as_str(), args.get(i + 1)) {
             ("--steps", Some(v)) => steps = Some(v.split(',').map(str::to_string).collect()),
             ("--mutate", Some(v)) => mutate = Some(v.clone()),
+            ("--again", Some(v)) => again = Some(v.clone()),
             (a, _) => {
                 say(&format!("REFUSED: unknown option {a}"));
                 return REFUSED;
@@ -841,7 +858,20 @@ fn run(dir: &Path, args: &[String]) -> i32 {
         say(&format!("REFUSED: unknown step {unknown}"));
         return REFUSED;
     }
+    let names: Vec<String> = chosen.iter().map(|st| st.name.clone()).collect();
+    if let Some(refusal) = plan::again_with_mutation(again.is_some(), mutate.is_some()) {
+        say(refusal);
+        return REFUSED;
+    }
+    let again = match again.as_deref().map(|a| plan::again_of(a, &names)).transpose() {
+        Ok(a) => a.unwrap_or_default(),
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
     let mut b = Bench::new(root, state, s);
+    b.again = again;
     if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
         say(&m);
     }
@@ -1925,7 +1955,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
             REFUSED
         }
     };
