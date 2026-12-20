@@ -29,11 +29,12 @@ C1  "Last green" mark PER STEP = git tree of the folder's state, uncommitted wor
     `selection_cost_is_bounded_at_ten_thousand_tests`.
     AGAIN (2026-12-19): `assay run --again <step>:<test>[,...]` replays the named tests on THIS pass whatever
     changed (a proof whose conditions changed, e.g. a foreign build beside it, never its code), like Bazel's
-    `--nocache_test_results` for one test: they join the selection in the step's order, nothing else replays for
-    them, their verdict writes their marks like any other. A name without its step, a step the bench does not
+    `--nocache_test_results` for one test: they join the selection AT RANK 0 (`plan::priority_with_again`: played in
+    this pass's foreground, never queued; 2026-12-20 a forced test was queued behind four changed ones and its
+    verdict missed the pass), nothing else replays for them, their verdict writes their marks like any other. A name without its step, a step the bench does not
     run, a test the step lacks, or `--again` with `--mutate` = a NAMED refusal before anything is forced. Tests
     `a_test_named_again_replays_on_unchanged_code_and_only_it`, `again_names_a_step_and_a_test_or_is_refused_by_name`,
-    `again_reaches_its_own_step_only_and_never_rides_a_mutation`.
+    `again_reaches_its_own_step_only_and_never_rides_a_mutation`, `a_test_forced_again_is_ranked_first_never_queued`.
 C2  Code key = the tree WITHOUT the paths declared neutral (bench lists, docs): editing a list or a doc is
     never a "fix" (neither for flaky detection nor for repair).
 C3  PURE selection per step from the changed paths: by covered paths in test headers (path, directory,

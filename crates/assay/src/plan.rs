@@ -459,6 +459,18 @@ pub fn again_for(step: &str, again: &[(String, String)]) -> Vec<String> {
     again.iter().filter(|(s, _)| s == step).map(|(_, t)| t.clone()).collect()
 }
 
+/// C1 `--again`: a test named on the command line plays in THIS pass's FOREGROUND, at rank 0 like a changed test, never
+/// left to the background queue. 🛑 Paid 2026-12-20: a test forced beside a load probe was queued behind four rank-0
+/// tests, played after the pass, and the project reading its verdict in the pass read nothing.
+pub fn priority_with_again(mut priority: Vec<String>, again: &[String]) -> Vec<String> {
+    for t in again {
+        if !priority.contains(t) {
+            priority.push(t.clone());
+        }
+    }
+    priority
+}
+
 /// C1 `--again` with `--mutate` = two passes asked as one: a mutant is judged by what reaches it, never forced tests.
 pub fn again_with_mutation(again: bool, mutate: bool) -> Option<&'static str> {
     (again && mutate).then_some("REFUSED: --again and --mutate are two passes: a mutant is judged by what reaches it, never forced tests")
@@ -466,7 +478,30 @@ pub fn again_with_mutation(again: bool, mutate: bool) -> Option<&'static str> {
 
 #[cfg(test)]
 mod again_tests {
-    use super::{again_for, again_of, again_with_mutation};
+    use super::{again_for, again_of, again_with_mutation, priority_with_again};
+
+    /// Sabotages: the forced test left out of rank 0 (queued behind the changed tests), a test named twice.
+    #[test]
+    fn a_test_forced_again_is_ranked_first_never_queued() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        assert_eq!(priority_with_again(v(&["85", "15"]), &v(&["09-volume"])), v(&["85", "15", "09-volume"]));
+        assert_eq!(priority_with_again(v(&["09-volume"]), &v(&["09-volume"])), v(&["09-volume"]));
+        assert_eq!(priority_with_again(vec![], &[]), Vec::<String>::new());
+        let r = assay_queue::Request {
+            budget_ms: 20_000,
+            first_rank_budgets: 4,
+            priority: &priority_with_again(v(&["a", "b"]), &v(&["forced"])),
+            selection: &v(&["a", "b", "forced"]),
+            queued: &[],
+            queued_red: &[],
+            exists: &|_| true,
+            measured: &|_| vec![10_000],
+            ceiling_ms: &|_| 60_000,
+            lanes: 1,
+            all: false,
+        };
+        assert!(assay_queue::choose(&r).0.contains(&"forced".to_string()), "a forced test plays in the foreground");
+    }
 
     /// Sabotages seen red by the mutation (19/12/2026: both decisions were in main.rs, blind): a step's filter that
     /// lets another step's names through, the refusal on --again or --mutate alone.

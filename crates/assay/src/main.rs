@@ -562,6 +562,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
         .iter()
         .filter_map(|p| tests.iter().find(|(c, _)| &c.file == p).map(|(c, _)| c.name.clone()))
         .collect();
+    let priority = if matches!(front_kind, Front::Normal | Front::Repair) { plan::priority_with_again(priority, &again) } else { priority };
     if b.front_lock.is_none() {
         b.front_lock = assay_os::lock(&b.state.path(assay_state::name::FRONT_LOCK)).ok();
     }
