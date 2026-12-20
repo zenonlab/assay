@@ -262,6 +262,13 @@ C29 `assay init`: the `assay.conf` of a Rust repository comes from ONE template 
     `the_rendered_conf_reads_whole_with_the_fleet_settings`, `assay_benches_itself_with_the_template`,
     `init_writes_the_template_once_and_never_overwrites`.
 
+C30 THE RESULT STORE: every verdict (foreground and background queue, one write door `write_results`) joins
+    state `results`, one line per test `<step> <test> <tree> <green|red|unknown> <ms>`, keyed by the tree it judged
+    (like Bazel's action cache or a CI results database). A reader ASKS `assay result <step> <test> --tree <tree>`:
+    the verdict on that tree, or « not played on <tree> » (exit 3). The tree is required and a result of another
+    tree never answers, so a stale verdict cannot be read by construction; never grep a log for a verdict.
+    Bounded: one line per test. Test: `a_result_is_asked_by_test_and_tree_and_another_tree_never_answers`.
+
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
 `cargo test`: this repository passes its own `assay gates`, C21) and `.githooks/` (`git config core.hooksPath

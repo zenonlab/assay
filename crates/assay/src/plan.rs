@@ -928,3 +928,26 @@ mod tests {
         assert_eq!(command_line("cargo test {tests}", None, "-p {}", "--workspace"), "cargo test --workspace");
     }
 }
+
+/// C30 `assay result <step> <test> --tree <tree>`: the only accepted form; anything else is refused by name. The tree
+/// is REQUIRED (a reader never gets « the last one »).
+pub fn result_args(a: &[String]) -> Option<(&str, &str, &str)> {
+    match a {
+        [step, test, flag, tree] if flag == "--tree" => Some((step.as_str(), test.as_str(), tree.as_str())),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod result_args_tests {
+    use super::result_args;
+
+    /// Sabotage seen red: the flag test inverted, the tree made optional.
+    #[test]
+    fn a_result_is_asked_with_its_tree_or_refused() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(result_args(&v(&["vm", "09", "--tree", "T"])), Some(("vm", "09", "T")));
+        assert_eq!(result_args(&v(&["vm", "09", "--free", "T"])), None, "only --tree names the tree");
+        assert_eq!(result_args(&v(&["vm", "09"])), None, "no tree: refused, never the last result");
+    }
+}

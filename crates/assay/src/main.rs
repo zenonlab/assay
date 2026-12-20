@@ -286,6 +286,47 @@ fn write_test_marks(b: &Bench, st: &StepSettings, tests: &[String], now_green: &
     b.state.write(assay_state::name::TEST_MARKS, after.trim_end()).map_err(|e| e.to_string())
 }
 
+/// C30: every verdict joins the result store under the tree it judged, foreground and background through THIS
+/// function only (one write door). A bench without a tree records nothing: a result is never keyed on nothing.
+fn write_results(b: &Bench, step: &str, outcomes: &[Outcome]) -> Result<(), String> {
+    let played: Vec<(String, &'static str, u64)> = outcomes
+        .iter()
+        .map(|o| (o.test.clone(), match o.verdict { Verdict::Green => "green", Verdict::Red => "red", Verdict::Unknown => "unknown" }, o.millis))
+        .collect();
+    let text = b.state.read(assay_state::name::RESULTS).unwrap_or_default();
+    let after = assay_select::results_after(&text, step, &played, &b.tree);
+    b.state.write(assay_state::name::RESULTS, after.trim_end()).map_err(|e| e.to_string())
+}
+
+/// C30 `assay result <step> <test> --tree <tree>`: the verdict of that test ON that tree (`green 812`, exit 0), or
+/// « not played on <tree> » (exit UNKNOWN). The tree is REQUIRED: a reader never gets « the last one », whatever it was.
+fn result(dir: &Path, a: &[String]) -> i32 {
+    let Some((step, test, tree)) = plan::result_args(a) else {
+        say("usage: assay result <step> <test> --tree <tree>");
+        return REFUSED;
+    };
+    let state = match assay_git::toplevel(dir).and_then(|r| {
+        let common: PathBuf = Path::new(&assay_git::common_dir(Path::new(&r))?).components().collect();
+        assay_state::State::new(common.join("assay")).map_err(|e| e.to_string())
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            say(&format!("REFUSED: no bench state here ({e})"));
+            return REFUSED;
+        }
+    };
+    match assay_select::result_of(&state.read(assay_state::name::RESULTS).unwrap_or_default(), step, test, tree) {
+        Some(v) => {
+            say(&v);
+            GREEN
+        }
+        None => {
+            say(&format!("not played on {tree}"));
+            UNKNOWN
+        }
+    }
+}
+
 /// C13: what the project's `load-check` names now (empty without the setting). A check that cannot run excuses
 /// nothing: said, and the overrun stays SLOW.
 fn load_now(b: &Bench) -> String {
@@ -623,6 +664,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let regressed = st.regress_percent.map(|p| assay_queue::regressed(&mem, &outcomes, p)).unwrap_or_default();
     mem.record(&outcomes, &b.key, &date(), b.s.red_message_chars);
     save(&b.state, &mem)?;
+    write_results(b, &st.name, &outcomes)?;
     if let Some((green, red)) = plan::marks_to_write(code, &outcomes, &untouched, &mem.queued, &mem.queued_red) {
         write_test_marks(b, st, &names_of(&tests), &green, &red)?;
     }
@@ -1550,6 +1592,9 @@ fn background(dir: &Path, step: &str) -> i32 {
             mem.queued.push(t.clone());
         }
         let _ = save(&b.state, &mem);
+        if let Err(e) = write_results(&b, &st.name, &played) {
+            journal(&b, &format!("result store not written after {t}: {e}"), "");
+        }
         if played.iter().any(|o| o.verdict == Verdict::Red) {
             let _ = mark_red(&b.state, &b.root, &b.key);
         }
@@ -1930,6 +1975,8 @@ fn main() {
         Some("start") => start(&dir, &args[1..]),
         Some("body") if args.len() >= 3 => body(Path::new(&args[1]), &args[2], &args[3..]),
         Some("status") => status(&dir),
+        // C30: a verdict is asked by test AND tree, never read in a log.
+        Some("result") => result(&dir, &args[1..]),
         Some("next") => next(&dir),
         Some("background") if args.len() == 3 => background(Path::new(&args[1]), &args[2]),
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
@@ -1965,7 +2012,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | result <step> <test> --tree <tree> | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
             REFUSED
         }
     };

@@ -290,9 +290,68 @@ pub fn marks_after(text: &str, step: &str, tests: &[String], now_green: &[String
     out.iter().map(|l| format!("{l}\n")).collect()
 }
 
+/// C30 THE RESULT STORE: one line per test, `<step> <test> <tree> <green|red|unknown> <ms>`, the LAST verdict
+/// each test got and the tree it got it on. Like Bazel's action cache or Chromium's ResultDB, a result is KEYED by
+/// the code it judged: a reader asks « this test on this tree », never greps a log (2026-12-20: a launch judged a
+/// route RED on a journal line of days ago, on another tree, while the route never ran). Bounded: one line per test.
+pub fn results_after(text: &str, step: &str, played: &[(String, &'static str, u64)], tree: &str) -> String {
+    // A bench without a tree records nothing: a result is never keyed on nothing (and nothing played changes nothing).
+    if tree.is_empty() || played.is_empty() {
+        return text.to_string();
+    }
+    let now: BTreeSet<&str> = played.iter().map(|(t, _, _)| t.as_str()).collect();
+    let mut out: Vec<String> = text
+        .lines()
+        .filter(|l| {
+            let mut w = l.split_whitespace();
+            !(w.next() == Some(step) && w.next().is_some_and(|t| now.contains(t)))
+        })
+        .map(str::to_string)
+        .collect();
+    for (t, v, ms) in played {
+        out.push(format!("{step} {t} {tree} {v} {ms}"));
+    }
+    out.sort();
+    out.iter().map(|l| format!("{l}\n")).collect()
+}
+
+/// C30: the verdict of `test` of `step` ON `tree` (`green 1234`), or `None` = not played on that tree. A result of
+/// another tree NEVER answers: that is the whole point.
+pub fn result_of(text: &str, step: &str, test: &str, tree: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        (w.len() == 5 && w[0] == step && w[1] == test && w[2] == tree).then(|| format!("{} {}", w[3], w[4]))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C30. Sabotages seen red: the tree dropped from the key (an old result answers), a replayed test kept twice
+    /// (unbounded store), another step's line overwritten.
+    #[test]
+    fn a_result_is_asked_by_test_and_tree_and_another_tree_never_answers() {
+        let s = |t: &str| t.to_string();
+        let one = results_after("", "vm", &[(s("19-bt"), "red", 900), (s("02-a"), "green", 50)], "T1");
+        assert_eq!(result_of(&one, "vm", "19-bt", "T1").as_deref(), Some("red 900"));
+        assert_eq!(result_of(&one, "vm", "19-bt", "T2"), None, "a result of another tree never answers");
+        let two = results_after(&format!("{one}rust x T0 green 5\n"), "vm", &[(s("19-bt"), "green", 800)], "T2");
+        assert_eq!(result_of(&two, "vm", "19-bt", "T2").as_deref(), Some("green 800"));
+        assert_eq!(result_of(&two, "vm", "19-bt", "T1"), None, "replaced, never kept twice");
+        assert_eq!(two.lines().filter(|l| l.starts_with("vm 19-bt ")).count(), 1, "bounded: one line per test");
+        assert_eq!(result_of(&two, "vm", "02-a", "T1").as_deref(), Some("green 50"), "an unplayed test keeps its line");
+        assert_eq!(result_of(&two, "rust", "x", "T0").as_deref(), Some("green 5"), "another step untouched");
+        assert_eq!(result_of(&two, "vm", "02-a", "T2"), None);
+    }
+
+    /// Sabotage seen red by the mutation: the tree guard turned into `&&` (a verdict keyed on an empty tree).
+    #[test]
+    fn a_result_is_never_keyed_on_no_tree() {
+        let store = "vm 02-a T1 green 50\n";
+        assert_eq!(results_after(store, "vm", &[("19-bt".to_string(), "red", 1)], ""), store, "no tree: nothing recorded");
+        assert_eq!(results_after(store, "vm", &[], "T3"), store, "nothing played: the store unchanged");
+    }
 
     /// Sabotages seen red: the forced test dropped, a forced name outside the step added, a test played twice,
     /// the step order lost, the selection changed with no name.
