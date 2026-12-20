@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The gates, by the name an exception gives them.
-pub const GATES: [&str; 14] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake"];
+pub const GATES: [&str; 15] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "lock-discipline"];
 
 /// Why a file may hold what a gate refuses (closed list):
 /// - `translation`: a catalogue or a localized file written in another language on purpose;
@@ -109,12 +109,36 @@ pub fn judge_only(files: &[(String, String)], terms: &[String], identity: &[Stri
             }
         }
     }
+    // lock-discipline (C32): judged on the repository as a whole (a call crosses scripts). A script that takes a lock
+    // while `.assay-locks` declares nothing is red by R1: every shared resource of the fleet is declared at its commit.
+    if selected.contains(&"lock-discipline") {
+        for (path, line) in lock_findings(files) {
+            match ex.iter().position(|e| e.covers("lock-discipline", &path)) {
+                Some(i) => used[i] = true,
+                None => out.push(format!("{path}:{line}: lock-discipline")),
+            }
+        }
+    }
     for (e, u) in ex.iter().zip(used) {
         if !u {
             out.push(format!("dead exception: {} {} {} (excuses nothing: remove it)", e.gate, e.path, e.kind));
         }
     }
     out
+}
+
+/// Lock discipline of the shell scripts among `files` against their `.assay-locks` (none = nothing declared):
+/// (path, line) of each finding; a malformed `.assay-locks` is itself a finding (line 0). `assay locks` names the rule.
+pub fn lock_findings(files: &[(String, String)]) -> Vec<(String, usize)> {
+    let decls = match files.iter().find(|(p, _)| p == ".assay-locks") {
+        None => assay_locks::Decls::default(),
+        Some((_, t)) => match assay_locks::parse_decls(t) {
+            Ok(d) => d,
+            Err(_) => return vec![(".assay-locks".to_string(), 0)],
+        },
+    };
+    let scripts: Vec<(String, String)> = files.iter().filter(|(p, _)| p.ends_with(".sh")).cloned().collect();
+    assay_locks::judge(&decls, &scripts).into_iter().map(|f| (f.file, f.line)).collect()
 }
 
 use crate::parse_terms;
@@ -216,6 +240,22 @@ mod tests {
 
     fn f(p: &str, t: &str) -> (String, String) {
         (p.into(), t.into())
+    }
+
+    #[test]
+    fn a_script_lock_is_declared_in_every_repository_or_the_gate_is_red() {
+        let script = f("tools/run.sh", "exec 9>\"$LOCK\"; flock -w 5 9 || exit 3\n");
+        let only = ["lock-discipline"];
+        // No `.assay-locks`: the lock is an undeclared shared resource.
+        assert_eq!(judge_only(&[script.clone()], &[], &[], &[], &only), vec!["tools/run.sh:1: lock-discipline"]);
+        let decl = f(".assay-locks", "resource job $LOCK\n");
+        assert!(judge_only(&[script.clone(), decl], &[], &[], &[], &only).is_empty());
+        assert_eq!(judge_only(&[script.clone(), f(".assay-locks", "lock job $LOCK\n")], &[], &[], &[], &only), vec![".assay-locks:0: lock-discipline"]);
+        let ex = parse_exceptions("lock-discipline tools/ fixture a sample lock\n").unwrap();
+        assert!(judge_only(&[script.clone()], &[], &[], &ex, &only).is_empty());
+        // A gate not selected judges nothing; quoted text is a pattern, never a lock.
+        assert!(judge_only(&[script], &[], &[], &[], &["english"]).is_empty());
+        assert!(judge_only(&[f("t.sh", "grep -q 'flock 9' x\n")], &[], &[], &[], &only).is_empty());
     }
 
     #[test]

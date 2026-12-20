@@ -1884,6 +1884,45 @@ fn gates(dir: &Path, rest: &[String]) -> i32 {
     code
 }
 
+/// `assay locks [<script>...]` (C32): the lock discipline of the project's shell scripts against `.assay-locks`
+/// (crate `assay-locks`). No script named = every `*.sh` of the repository (tracked or new, `assay_gates::scan::tracked`,
+/// the one file list of the gates). One line per finding `<file>:<line> <rule> <what>`, then the count.
+/// 0 clean, 1 findings, 2 cannot judge (no or malformed `.assay-locks`, unreadable script).
+fn locks(dir: &Path, rest: &[String]) -> i32 {
+    let refuse = |e: &str| {
+        say(&format!("assay locks: REFUSED: {e}"));
+        2
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join(".assay-locks")) else {
+        return refuse(".assay-locks missing: declare every lock file and the acts each one guards (CONTRACT C32)");
+    };
+    let decls = match assay_locks::parse_decls(&text) {
+        Ok(d) => d,
+        Err(e) => return refuse(&e),
+    };
+    let scripts: Vec<(String, String)> = if rest.is_empty() {
+        match assay_gates::scan::tracked(dir) {
+            Ok((_, all)) => all.into_iter().filter(|(f, _)| f.ends_with(".sh")).collect(),
+            Err(e) => return refuse(&e),
+        }
+    } else {
+        let mut v = Vec::new();
+        for n in rest {
+            match std::fs::read_to_string(dir.join(n)) {
+                Ok(t) => v.push((n.clone(), t)),
+                Err(_) => return refuse(&format!("{n}: unreadable")),
+            }
+        }
+        v
+    };
+    let found = assay_locks::judge(&decls, &scripts);
+    for f in &found {
+        say(&format!("{}:{} {} {}", f.file, f.line, f.rule, f.what));
+    }
+    say(&format!("assay locks: {} finding(s) in {} script(s)", found.len(), scripts.len()));
+    i32::from(!found.is_empty())
+}
+
 /// `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...`: copied blocks between the
 /// files under the paths (crate `assay-copies`, jscpd's verdict). Prints the number of copies on the first line,
 /// then with `--list` one line per copy: `<language> <file> <first> <last> <file> <first> <last>`.
@@ -2068,6 +2107,7 @@ fn main() {
         // The shared gates (English, machine paths, personal data) on the tracked files: 0 clean, 1 findings, 2 cannot measure.
         Some("gates") => gates(&dir, &args[1..]),
         Some("copies") => copies(&dir, &args[1..]),
+        Some("locks") => locks(&dir, &args[1..]),
         Some("check") => match load(&dir) {
             Ok(_) => {
                 say("assay.conf read whole: OK");
@@ -2079,7 +2119,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | result <step> <test> --tree <tree> | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | result <step> <test> --tree <tree> | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...]");
             REFUSED
         }
     };

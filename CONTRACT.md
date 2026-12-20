@@ -190,8 +190,11 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     skip here-string bodies (known). Gate `yield-wake`: a Rust file that reads `asked_to_yield` and never names a
     ledger wake (`LedgerWake`, `wait_ledger_change`) is red: a job asked to give way is woken by the kernel, never
     seen only at a fixed turn (judged per file, comments never count; a file that wakes in one loop and polls in
-    another passes: known).
-    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `the_repository_passes_its_own_gates`).
+    another passes: known). Gate `lock-discipline`: the shell scripts of the repository judged as a whole by C32
+    against its `.assay-locks` (none = nothing declared, so any lock a script takes is red): every shared resource
+    of every repository is declared at its commit; a malformed `.assay-locks` is red at line 0.
+    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `the_repository_passes_its_own_gates`,
+    `a_script_lock_is_declared_in_every_repository_or_the_gate_is_red`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
     bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
 C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] [--jscpd-limits] <path>...`: copied blocks between
@@ -291,6 +294,24 @@ C31 STOP: `assay stop` ends the detached bench (`assay start`) with every progra
     running = said, exit 0, and a mutant a dead run left is put back. Never a manual kill.
     Tests: `stop_ends_only_a_run_written_under_a_held_lock`, `ending_a_tree_ends_the_programs_its_root_started`,
     `a_stop_is_proven_by_the_bodys_end_never_by_the_kills_code`.
+C32 LOCK DISCIPLINE: `assay locks [<script>...]` judges the shell scripts of a project (default: every `*.sh` of the
+    repository, tracked or new) against `.assay-locks` at its root, the way a thread safety analysis judges code
+    against its GUARDED_BY declarations. `resource <name> <lock path as written>...` names the lock file(s) of a
+    shared resource; `act <name> shared|exclusive <pattern>` says a line matching the pattern (literal characters,
+    `.`, `*`, `+`, `^`, `$`, `|`, `\` escapes) touches it in that mode; a region whose caller holds the lock says so
+    on its header line (`name() {` or a `case` arm `name)`) with `# needs-lock: <name> shared|exclusive`. Findings:
+    R1 a lock on a path no resource declares, R2 an act without its lock or in a weaker mode, R3 a call of a
+    needs-lock region (`<script> <name>` anywhere, `<name>` in its own file) without the lock, R4 two resources taken
+    in opposite orders (deadlock), R5 a lock wait without end (`flock` without `-n`, `-u` or `-w`). « Look then act »
+    (`flock -n FILE true`, the lock let go at once) holds nothing. A release on a line that also leaves (`exit`,
+    `return`, `continue`, `break`) applies to that path only. Line based and path insensitive: a caller through a
+    variable is not seen (said, never guessed). Exit 0 clean, 1 findings, 2 cannot judge (no or malformed
+    `.assay-locks`, a declaration that names an unknown resource, an unreadable script). The analysis is a pure
+    function (`assay_locks::judge`), proven against a step-by-step simulation of the shell on 20,000 drawn scripts.
+    Tests: `the_analysis_agrees_with_a_simulation_on_drawn_scripts`, `an_act_under_its_lock_passes_and_a_look_then_act_is_red`,
+    `a_shared_lock_never_covers_an_exclusive_act`, `a_release_that_leaves_never_changes_the_path_that_goes_on`,
+    `every_wait_ends_and_every_lock_is_declared`, `a_needs_lock_region_is_held_inside_and_judged_at_each_call`,
+    `two_locks_in_opposite_orders_are_a_deadlock`, `declarations_refuse_what_they_cannot_mean`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by
