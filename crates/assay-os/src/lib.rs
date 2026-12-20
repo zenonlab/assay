@@ -219,6 +219,32 @@ pub fn terminate(pid: u32) -> Result<(), String> {
     }
 }
 
+/// 🛑 OBLIGATOIRE before a DETACHED child on Windows: Rust creates every child with `bInheritHandles = TRUE`, so every
+/// INHERITABLE handle of assay goes with it, whatever its `Stdio`. The pipe assay RECEIVED as its own output (a shell
+/// or an agent's tool reading `assay start` to its end) went with the detached run: `assay start` looked finished only
+/// when the whole run was (2026-12-20, a mutation pass). Assay's own standard handles are made NOT inheritable first;
+/// a child that must inherit them still gets an inheritable duplicate from `Stdio::inherit`. Unix needs nothing: the
+/// child's 0, 1, 2 are replaced and every other descriptor Rust opens is close-on-exec. NE PAS retirer : test
+/// `a_detached_run_never_keeps_the_output_pipe_of_its_caller`.
+#[cfg(windows)]
+pub fn keep_own_std_handles_from_children() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> isize;
+        fn SetHandleInformation(handle: isize, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    for which in [-10i32, -11, -12] {
+        // SAFETY: plain Win32 calls on this process's own standard handles; an absent handle (0 or -1) is skipped.
+        unsafe {
+            let h = GetStdHandle(which as u32);
+            if h != 0 && h != -1 {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
 /// Starts `program args` DETACHED from this terminal and this process (it outlives both), output to
 /// `log`. Returns its PID.
 pub fn detach(program: &Path, args: &[String], dir: &Path, log: &Path) -> Result<u32, String> {
@@ -235,6 +261,7 @@ pub fn detach(program: &Path, args: &[String], dir: &Path, log: &Path) -> Result
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(DETACH_FLAGS_WINDOWS);
+        keep_own_std_handles_from_children();
     }
     c.spawn().map(|ch| ch.id()).map_err(|e| format!("REFUSED: cannot detach {} ({e})", program.display()))
 }
@@ -259,6 +286,48 @@ mod detach_tests {
         assert_eq!(DETACH_FLAGS_WINDOWS & CREATE_NO_WINDOW, CREATE_NO_WINDOW, "hidden console, inherited by children");
         assert_eq!(DETACH_FLAGS_WINDOWS & DETACHED_PROCESS, 0, "no console = one visible window per child");
         assert_eq!(DETACH_FLAGS_WINDOWS & CREATE_NEW_PROCESS_GROUP, CREATE_NEW_PROCESS_GROUP, "no Ctrl+C from the terminal");
+    }
+
+    /// `assay start` read by a shell: assay's output is an INHERITABLE pipe its reader reads to the end; the detached
+    /// run must not keep it open. Red with `keep_own_std_handles_from_children` removed: the read ends with the run (4 s).
+    #[cfg(windows)]
+    #[test]
+    fn a_detached_run_never_keeps_the_output_pipe_of_its_caller() {
+        use std::io::Read;
+        use std::os::windows::io::FromRawHandle;
+        #[repr(C)]
+        struct Security { len: u32, descriptor: *mut u8, inherit: i32 }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreatePipe(read: *mut isize, write: *mut isize, attributes: *const Security, size: u32) -> i32;
+            fn GetStdHandle(which: u32) -> isize;
+            fn SetStdHandle(which: u32, handle: isize) -> i32;
+        }
+        const STD_ERROR: u32 = -12i32 as u32;
+        let dir = std::env::temp_dir().join(format!("assay-detach-pipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let attributes = Security { len: std::mem::size_of::<Security>() as u32, descriptor: std::ptr::null_mut(), inherit: 1 };
+        let (mut read, mut write) = (0isize, 0isize);
+        // SAFETY: the pipe's two ends are ours; standard error is swapped for the call only, then put back.
+        let before = unsafe {
+            assert_ne!(CreatePipe(&mut read, &mut write, &attributes, 0), 0);
+            let before = GetStdHandle(STD_ERROR);
+            SetStdHandle(STD_ERROR, write);
+            before
+        };
+        let args = ["/d".to_string(), "/c".to_string(), "ping -n 5 127.0.0.1 >nul".to_string()];
+        let pid = detach(Path::new("cmd"), &args, &dir, &dir.join("log"));
+        unsafe {
+            SetStdHandle(STD_ERROR, before);
+            drop(File::from_raw_handle(write as _)); // closes our write end
+        }
+        pid.expect("the run starts");
+        let started = std::time::Instant::now();
+        let mut rest = Vec::new();
+        // SAFETY: `read` is ours and handed over once.
+        let _ = unsafe { File::from_raw_handle(read as _) }.read_to_end(&mut rest);
+        let waited = started.elapsed();
+        assert!(waited < std::time::Duration::from_secs(2), "the detached run kept its caller's pipe open {waited:?}");
     }
 }
 

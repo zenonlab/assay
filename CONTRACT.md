@@ -73,6 +73,9 @@ C11 Background queue: one test at a time, one background run (kernel lock), yiel
     It yields only to a LIVE bench: the foreground holds a kernel lock while its `front` marker exists, a
     marker whose lock is free is a dead bench's leftover, removed and journaled, the queue goes on. Every
     stop (yield, runner not started, no verdict, tree moved) is a journal line with its reason, never silent.
+    A detached run never keeps its caller's output: on Windows assay's own standard handles are made
+    non-inheritable before it starts (`assay_os::keep_own_std_handles_from_children`), so `assay start` read by a
+    shell or an agent ends when it has started the run. Test: `a_detached_run_never_keeps_the_output_pipe_of_its_caller`.
 C12 Full suite: no manual command; queued in the background on exit when none is running, one per
     TREE (never a commit: the tests play the folder; the tree is re-measured after each test, any change =
     a MIXED suite that certifies nothing), pause `ratio` x its duration; report = background reds + last
