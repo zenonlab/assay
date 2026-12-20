@@ -951,3 +951,55 @@ mod result_args_tests {
         assert_eq!(result_args(&v(&["vm", "09"])), None, "no tree: refused, never the last result");
     }
 }
+
+/// C31: which detached bench `assay stop` ends. `held`: the body's kernel lock (Some(true) held, Some(false) free,
+/// None unreadable); `pid`: the run it wrote UNDER that lock. Ok(None) = nothing running; a pid is trusted only while
+/// the lock is held (a free lock means its writer is dead and the number may be anyone's now).
+pub fn stop_target(held: Option<bool>, pid: Option<&str>) -> Result<Option<u32>, String> {
+    match held {
+        Some(false) => Ok(None),
+        None => Err("REFUSED: the detached bench lock is unreadable: nothing ended".into()),
+        Some(true) => match pid.and_then(|p| p.trim().parse::<u32>().ok()) {
+            Some(p) => Ok(Some(p)),
+            None => Err("REFUSED: the detached bench has not written its run yet (it is starting): ask again".into()),
+        },
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    #[test]
+    fn stop_ends_only_a_run_written_under_a_held_lock() {
+        assert_eq!(stop_target(Some(false), Some("42")), Ok(None), "free lock: its writer is dead, never kill the number");
+        assert_eq!(stop_target(Some(true), Some(" 42\n")), Ok(Some(42)));
+        assert!(stop_target(Some(true), None).unwrap_err().contains("starting"));
+        assert!(stop_target(Some(true), Some("x")).unwrap_err().contains("starting"));
+        assert!(stop_target(None, Some("42")).unwrap_err().contains("unreadable"));
+    }
+}
+
+/// C31: did `assay stop` end the bench? The body's end (`ended`: its lock released) is the proof; the kill's own
+/// result is only the cause told when the body is still alive (a kill that reports an error after ending the run, a
+/// child that had already exited, is a success).
+pub fn stop_outcome(killed: Result<(), String>, ended: bool) -> Result<(), String> {
+    match (ended, killed) {
+        (true, _) => Ok(()),
+        (false, Err(e)) => Err(format!("REFUSED: the detached bench is still running ({e})")),
+        (false, Ok(())) => Err("REFUSED: the detached bench is still running after its run was ended".into()),
+    }
+}
+
+#[cfg(test)]
+mod stop_outcome_tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_is_proven_by_the_bodys_end_never_by_the_kills_code() {
+        assert_eq!(stop_outcome(Err("code 255".into()), true), Ok(()), "a child already gone: the run is dead all the same");
+        assert_eq!(stop_outcome(Ok(()), true), Ok(()));
+        assert!(stop_outcome(Err("code 255".into()), false).unwrap_err().contains("code 255"));
+        assert!(stop_outcome(Ok(()), false).unwrap_err().contains("still running"));
+    }
+}

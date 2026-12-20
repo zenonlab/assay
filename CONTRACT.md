@@ -39,6 +39,10 @@ C2  Code key = the tree WITHOUT the paths declared neutral (bench lists, docs): 
 C3  PURE selection per step from the changed paths: by covered paths in test headers (path, directory,
     pattern `*.css`, the project's "all" word); by the Cargo crate graph (touched crate + its dependents);
     when in doubt, EVERYTHING; paths without effect (`*.md`) run nothing.
+    The crate selection equals a brute-force oracle on 20,000 random workspaces (it never skips a test that
+    can go red, never plays one that cannot), and this repository's own reference scenarios
+    (`crates/assay-select/scenarios.txt`) replay against its real manifests: a widened line is red until
+    rewritten with its reason.
 C4  BOUNDED foreground: the step's budget; rank 0 (new, changed, never measured) up to
     `first-rank-budgets` budgets, rank 1 background reds, rank 2 this change, rank 3 the queue; equal rank:
     shortest first, then by name; the first always runs; everything else goes to the background queue, nothing is lost.
@@ -116,7 +120,7 @@ C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so
     below it) is never mutated here: no test of this system contains it; a hunk of only such lines is
     `elsewhere`, said and recorded, judged by a bench on that system (test
     `code_built_for_another_system_is_set_aside_by_its_braces`). Tests = test files
-    (`mutate-test-files`), lines after a test marker that opens a BLOCK (the marker counts only where it starts the line: one quoted in a comment marks nothing), and files a parent module declares
+    (`mutate-test-files`), lines of the ITEM a test marker gates, from the marker to that item's `;` or closing brace, never the rest of the file (the marker counts only where it starts the line: one quoted in a comment marks nothing), and files a parent module declares
     under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it). Mutants play in the
     bench's OWN copy of the tree, never in the working folder (the way a CI checks out a commit): the copy
     (`mutate-copy`, read from the project root when relative, default `mutants` beside the bench state, on the project's own disk) is brought to exactly the tree,
@@ -271,6 +275,16 @@ C30 THE RESULT STORE: every verdict (foreground and background queue, one write 
     the verdict on that tree, or « not played on <tree> » (exit 3). The tree is required and a result of another
     tree never answers, so a stale verdict cannot be read by construction; never grep a log for a verdict.
     Bounded: one line per test. Test: `a_result_is_asked_by_test_and_tree_and_another_tree_never_answers`.
+
+C31 STOP: `assay stop` ends the detached bench (`assay start`) with every program it started (Unix: its own process
+    group, Windows: `taskkill /T`), puts a running mutant's original back (`assay_mutate::restore`), and writes
+    `STOPPED by assay stop: no verdict` in the bench log (`assay status` shows it). The body holds the kernel lock
+    `body.lock` for its whole life and writes its run's pid `body.pid` under it: a pid is ended only while that lock
+    is held, never a number left by a dead body. The proof of the stop is the BODY'S END (its lock released, waited
+    8 s at most), never the kill's exit code (a child already gone makes `taskkill /T` fail on a dead run). Nothing
+    running = said, exit 0, and a mutant a dead run left is put back. Never a manual kill.
+    Tests: `stop_ends_only_a_run_written_under_a_held_lock`, `ending_a_tree_ends_the_programs_its_root_started`,
+    `a_stop_is_proven_by_the_bodys_end_never_by_the_kills_code`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

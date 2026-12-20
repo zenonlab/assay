@@ -1,0 +1,13 @@
+# Reference scenarios of THIS repository's own bench (`select crates`, `no-effect *.md`, assay.conf), replayed
+# against its real manifests by `a_change_plays_exactly_its_reference_tests` (C3). Operator 2026-12-20: « never a
+# regression in lost time ». A new dependency between crates widens a line, and the test turns red: write the new
+# line ONLY with its reason on the line above (`# why: ...`), never to make it pass.
+# <changed path> => <crate names that play, sorted> | all | none
+crates/assay-state/src/lib.rs => assay assay-mutate assay-queue assay-quota assay-state
+crates/assay-os/src/lib.rs => assay assay-os
+crates/assay-select/src/lib.rs => assay assay-select
+crates/assay-json/src/lib.rs => assay assay-agent assay-json
+crates/assay-mutate/src/lib.rs => assay assay-mutate
+crates/assay/src/main.rs => assay
+README.md => none
+Cargo.lock => all

@@ -343,10 +343,11 @@ impl Rules {
         s.is_empty() || self.skip_lines.iter().any(|p| s.starts_with(p.as_str())) || self.skip_containing.iter().any(|p| t.contains(p.as_str()))
     }
 
-    /// True when line `line` comes AFTER a line holding the test marker that opens a test BLOCK. A marker
-    /// followed by an out-of-line declaration (`mod proof;`) puts nothing after it in the tests: that marker
-    /// makes another FILE test-only (`test_only_files`). WARNING: never `any line before holds the marker`
-    /// again: a `#[cfg(test)] mod proof;` at the top of a file then hid the whole file from mutation.
+    /// True when line `line` lies INSIDE the item a test marker gates: from the marker to that item's end (its `;`,
+    /// or the brace that closes it). A marker followed by an out-of-line declaration (`mod proof;`) gates that one
+    /// line: it makes another FILE test-only (`test_only_files`). WARNING: never `any line after a marker` again:
+    /// a `#[cfg(test)] mod proof;` at the top of a file hid the whole file (2026-12-11), and a `#[cfg(test)] const`
+    /// in forge-os hid the 650 lines of real code after it, never mutated, never said (2026-12-20).
     /// Whether line `line` of `file` is test code: a file under a test-only parent module, or a line after the test
     /// marker. A file `show` cannot read counts as test: never mutated on a guess.
     pub fn in_tests(&self, file: &str, line: usize, show: &dyn Fn(&str) -> Option<String>) -> bool {
@@ -355,15 +356,23 @@ impl Rules {
 
     pub fn after_test_marker(&self, text: &str, line: usize) -> bool {
         let Some(m) = self.test_marker.as_deref() else { return false };
-        let lines: Vec<&str> = text.lines().take(line.saturating_sub(1)).collect();
-        // WARNING: the marker counts only where it OPENS the line, as an attribute does. A comment naming it
-        // (`/// e.g. #[cfg(test)]`) once hid the whole rest of its file, the mutation engine itself (2026-12-11).
-        lines.iter().enumerate().any(|(i, l)| {
-            l.trim_start().starts_with(m) && match lines[i + 1..].iter().find(|n| !n.trim().is_empty()) {
-                Some(n) => out_of_line_module(n).is_none(),
-                None => !l.trim_end().ends_with(';'),
-            } && out_of_line_module(l.split(m).nth(1).unwrap_or("")).is_none()
-        })
+        let lines: Vec<&str> = text.lines().collect();
+        let target = line.saturating_sub(1);
+        let mut i = 0;
+        while i < lines.len() && i <= target {
+            // WARNING: the marker counts only where it OPENS the line, as an attribute does. A comment naming it
+            // (`/// e.g. #[cfg(test)]`) once hid the whole rest of its file, the mutation engine itself (2026-12-11).
+            if !lines[i].trim_start().starts_with(m) {
+                i += 1;
+                continue;
+            }
+            let end = gated_item_end(&lines, i, m);
+            if target <= end {
+                return true;
+            }
+            i = end.saturating_add(1);
+        }
+        false
     }
 
     /// Files a parent module declares test-only: the declaration right after the test marker that names an
@@ -386,6 +395,48 @@ impl Rules {
 }
 
 /// `mod NAME;` (with an optional `pub`/`pub(..)`) = an out-of-line module declaration: its NAME.
+/// The last line (index) of the item the marker on line `at` gates, read from just after the marker (blank lines,
+/// attributes and comments in between hold no `;` nor brace that counts): the item ends at its first `;` met before
+/// any brace, or where the braces it opens close again. Braces inside strings, char literals and `//`
+/// comments are not counted. An item still open at the end of the text runs past it (`usize::MAX`).
+fn gated_item_end(lines: &[&str], at: usize, marker: &str) -> usize {
+    let after = lines[at].trim_start().strip_prefix(marker).unwrap_or("");
+    let (mut depth, mut opened, mut in_str) = (0i64, false, false);
+    for (k, l) in lines.iter().enumerate().skip(at) {
+        let code = if k == at { after } else { l };
+        let b = code.as_bytes();
+        let mut j = 0;
+        while j < b.len() {
+            let c = b[j];
+            if in_str {
+                if c == b'\\' {
+                    j += 1;
+                } else if c == b'"' {
+                    in_str = false;
+                }
+            } else if c == b'/' && b.get(j + 1) == Some(&b'/') {
+                break;
+            } else if c == b'\'' && b.get(j + 2) == Some(&b'\'') && matches!(b.get(j + 1), Some(b'{' | b'}' | b'"' | b';')) {
+                j += 2;
+            } else if c == b'"' {
+                in_str = true;
+            } else if c == b'{' {
+                depth += 1;
+                opened = true;
+            } else if c == b'}' {
+                depth -= 1;
+                if opened && depth <= 0 {
+                    return k;
+                }
+            } else if c == b';' && !opened {
+                return k;
+            }
+            j += 1;
+        }
+    }
+    usize::MAX
+}
+
 fn out_of_line_module(line: &str) -> Option<String> {
     let t = line.trim();
     let t = t.strip_prefix("pub").map(|r| r.trim_start_matches(|c: char| c != ' ').trim_start()).unwrap_or(t);
@@ -767,6 +818,24 @@ mod tests {
 
     // The real shape (a module that declares a test-only child file near its top, then real code after it).
     const PARENT: &str = "mod asr;\nmod canary;\n#[cfg(test)]\nmod proof;\nmod vad;\n\npub fn real() -> bool {\n    a == b\n}\n";
+
+    /// forge-os, 2026-12-20: a `#[cfg(test)] const` near the middle of the file hid every line after it from mutation.
+    /// Red on a sabotage: the old rule (`any marker before the line`) hides `real`.
+    #[test]
+    fn a_test_marker_gates_only_the_item_it_precedes() {
+        let r = rust();
+        let t = "#[cfg(test)]\nconst D: u32 = 8;\n\n#[cfg(test)]\n#[allow(dead_code)]\nmod t {\n    fn f() { let s = \"{\"; let c = '}'; } // {\n}\n\npub fn real() -> bool {\n    a == b\n}\n";
+        assert!(r.after_test_marker(t, 2), "the gated const");
+        assert!(r.after_test_marker(t, 7), "inside the gated module");
+        assert!(r.after_test_marker(t, 8), "its closing brace");
+        assert!(!r.after_test_marker(t, 11), "real code after a gated const and module is mutated");
+        assert!(!r.after_test_marker(t, 3), "the blank line between two gated items");
+        assert!(r.after_test_marker("fn a() {}\n#[cfg(test)] mod t { fn x() {\n    y();\n} }\nfn b() {}\n", 3), "an item on the marker's line");
+        assert!(!r.after_test_marker("fn a() {}\n#[cfg(test)] mod t { fn x() {\n    y();\n} }\nfn b() {}\n", 5));
+        assert!(r.after_test_marker("#[cfg(test)]\nmod t {\n    x();\n", 3), "an item still open at the end runs to the end");
+        let attr = "#[cfg(test)]\n#[doc = \"a; b {\"]\n// c; {\nmod t {\n    x();\n}\nfn real() {}\n";
+        assert!(r.after_test_marker(attr, 5) && !r.after_test_marker(attr, 7), "a `;` or brace in an attribute's string or a comment ends nothing");
+    }
 
     #[test]
     fn an_out_of_line_test_module_hides_neither_its_parent_nor_is_mutated() {

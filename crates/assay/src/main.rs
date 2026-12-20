@@ -3,6 +3,7 @@
 //!                                                     3 unknown, 4 quota refusal: C15)
 //!   assay start [run options]                         the bench detached, log in the state directory
 //!   assay status                                      verdict, reds, ORDER and END of the detached bench
+//!   assay stop                                        ends the detached bench and every program it started (C31)
 //!   assay background <root> <step>                    plays the background queue (started by `run`;
 //!                                                     the root is passed: `plan::detached_args`)
 //!   assay flaky-fixed <test> "<cause>"               clears a flaky test with its written cause (C10)
@@ -869,11 +870,7 @@ fn end_idle(state: &assay_state::State) {
 /// C11: is a live foreground bench holding the front? Some(true) its kernel lock is held, Some(false) free (the
 /// holder is dead or gone), None unreadable. Asked of the kernel, never inferred from the `front` file.
 fn front_holder(state: &assay_state::State) -> Option<bool> {
-    match assay_os::try_lock(&state.path(assay_state::name::FRONT_LOCK)) {
-        Ok(None) => Some(true),
-        Ok(Some(_)) => Some(false),
-        Err(_) => None,
-    }
+    assay_os::held(&state.path(assay_state::name::FRONT_LOCK))
 }
 
 fn run(dir: &Path, args: &[String]) -> i32 {
@@ -1731,11 +1728,85 @@ fn body(dir: &Path, log: &str, args: &[String]) -> i32 {
     };
     let Ok(out) = std::fs::File::create(log) else { return REFUSED };
     let Ok(err) = out.try_clone() else { return REFUSED };
-    let code = std::process::Command::new(me).arg("run").args(args).current_dir(dir).stdout(out).stderr(err).status().ok().and_then(|s| s.code()).unwrap_or(REFUSED);
+    // C31: the body holds its kernel lock for its whole life and writes its run's pid UNDER it: `assay stop` ends
+    // that run only while the lock proves it is this one.
+    let state = load(dir).ok().map(|(_, st, _)| st);
+    let held = state.as_ref().and_then(|st| assay_os::lock(&st.path(assay_state::name::BODY_LOCK)).ok());
+    let mut c = std::process::Command::new(me);
+    c.arg("run").args(args).current_dir(dir).stdout(out).stderr(err);
+    assay_os::own_tree(&mut c);
+    let code = match c.spawn() {
+        Ok(mut child) => {
+            if let (Some(st), Some(_)) = (&state, &held) {
+                let _ = st.write(assay_state::name::BODY_PID, &child.id().to_string());
+            }
+            child.wait().ok().and_then(|s| s.code()).unwrap_or(REFUSED)
+        }
+        Err(_) => REFUSED,
+    };
+    if let (Some(st), Some(_)) = (&state, &held) {
+        let _ = st.remove(assay_state::name::BODY_PID);
+    }
     let mut t = std::fs::read_to_string(log).unwrap_or_default();
     t.push_str(&format!("END {code}\n"));
     let _ = std::fs::write(log, t);
+    drop(held);
     code
+}
+
+/// `assay stop` (C31): ends the detached bench (`assay start`) with every program it started, puts a running
+/// mutant's original back, and says so in the bench log. Nothing running = said, exit 0.
+fn stop(dir: &Path) -> i32 {
+    let (root, state, _) = match load(dir) {
+        Ok(x) => x,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let lock = state.path(assay_state::name::BODY_LOCK);
+    let held = assay_os::held(&lock);
+    let pid = match plan::stop_target(held, state.read(assay_state::name::BODY_PID).as_deref()) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            // No body alive: a mutant a killed or dead run left behind is put back now, never at the next bench.
+            restore_said(&root, &state);
+            say("no detached bench running");
+            return GREEN;
+        }
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let killed = assay_os::terminate_tree(pid);
+    // The PROOF is the body's end, never the kill's exit code (2026-12-20: `taskkill /T` said 255 because a child had
+    // already exited, the run was dead). The body ends when its run does; its lock is waited for, bounded.
+    let ended = assay_os::released_within(&lock, STOP_WAIT);
+    if let Err(e) = plan::stop_outcome(killed, ended) {
+        say(&e);
+        return REFUSED;
+    }
+    restore_said(&root, &state);
+    let log = state.path(assay_state::name::BENCH_LOG);
+    let mut t = std::fs::read_to_string(&log).unwrap_or_default();
+    t.push_str("STOPPED by `assay stop`: no verdict\n");
+    let _ = std::fs::write(&log, t);
+    say(&format!("detached bench stopped (run {pid} and every program it started)"));
+    GREEN
+}
+
+/// C31: how long `assay stop` waits for the body to end after its run was ended (declared: the kernel releases
+/// the body's lock at its death; a body still alive after this means the kill did not reach its run).
+const STOP_WAIT: Duration = Duration::from_secs(8);
+
+/// Puts a running mutant's original back and says it (C31).
+fn restore_said(root: &Path, state: &assay_state::State) {
+    match assay_mutate::restore(root, state) {
+        Ok(Some(m)) => say(&m),
+        Ok(None) => {}
+        Err(e) => say(&e),
+    }
 }
 
 /// The first open task of the work list that needs no bench (C8): what to do instead of waiting or watching.
@@ -1771,7 +1842,7 @@ fn status(dir: &Path) -> i32 {
         return UNKNOWN;
     };
     if t.lines().any(|l| l.starts_with("END ")) {
-        for l in t.lines().filter(|l| ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION"].iter().any(|p| l.starts_with(p))) {
+        for l in t.lines().filter(|l| ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION", "STOPPED"].iter().any(|p| l.starts_with(p))) {
             say(&l.chars().take(400).collect::<String>());
         }
     } else {
@@ -1975,6 +2046,7 @@ fn main() {
         Some("start") => start(&dir, &args[1..]),
         Some("body") if args.len() >= 3 => body(Path::new(&args[1]), &args[2], &args[3..]),
         Some("status") => status(&dir),
+        Some("stop") => stop(&dir),
         // C30: a verdict is asked by test AND tree, never read in a log.
         Some("result") => result(&dir, &args[1..]),
         Some("next") => next(&dir),

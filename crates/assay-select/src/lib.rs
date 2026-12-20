@@ -328,6 +328,164 @@ pub fn result_of(text: &str, step: &str, test: &str, tree: &str) -> Option<Strin
 mod tests {
     use super::*;
 
+    /// Deterministic generator (xorshift64*): the same seed replays the same cases, zero dependency.
+    struct Gen(u64);
+    impl Gen {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// The brute-force oracle of `by_crates`, written the other way round: for EACH crate, walk ITS dependencies
+    /// (never the reverse graph) and ask whether one of them, or itself, owns a changed path with an effect.
+    fn by_crates_oracle(changed: &[String], crates: &[Crate], no_effect: &[String]) -> Choice {
+        let owner = |f: &str| crates.iter().filter(|c| f.starts_with(&format!("{}/", c.dir))).max_by_key(|c| c.dir.len()).map(|c| c.dir.clone());
+        let mut owners = BTreeSet::new();
+        for f in changed.iter().filter(|f| !no_effect.iter().any(|m| matches(m, f))) {
+            match owner(f) {
+                Some(o) => {
+                    owners.insert(o);
+                }
+                None => return Choice::All,
+            }
+        }
+        let reaches = |start: &Crate| {
+            let mut seen = BTreeSet::new();
+            let mut todo = vec![start.dir.clone()];
+            while let Some(d) = todo.pop() {
+                if owners.contains(&d) {
+                    return true;
+                }
+                if seen.insert(d.clone()) {
+                    todo.extend(crates.iter().filter(|c| c.dir == d).flat_map(|c| c.depends_on.clone()));
+                }
+            }
+            false
+        };
+        Choice::These(crates.iter().filter(|c| reaches(c)).map(|c| c.name.clone()).collect())
+    }
+
+    /// The same proof for the header selection: 20,000 random test sets and changes against a brute force that
+    /// asks, test by test, « does one changed path with an effect reach me? ».
+    #[test]
+    fn coverage_selection_equals_the_brute_force_on_twenty_thousand_random_cases() {
+        let mut g = Gen(0xD1B5_4A32_D192_ED03);
+        let (all_if, no_effect, word) = (vec!["tests/run.sh".to_string()], vec!["*.md".to_string()], "all");
+        let paths = ["src/a.rs", "src/b/c.rs", "src/b/d.css", "doc/x.md", "tests/run.sh", "tools/t.sh", "Cargo.lock"];
+        let covers = ["src", "src/b", "*.css", "src/a.rs", "tools", "all"];
+        let (mut all, mut some, mut none) = (0, 0, 0);
+        for case in 0..20_000 {
+            let tests: Vec<Covered> = (0..1 + g.below(6))
+                .map(|i| Covered {
+                    name: format!("t{i}"),
+                    file: format!("tests/t{i}.sh"),
+                    covers: (0..g.below(3)).map(|_| covers[g.below(covers.len())].to_string()).collect(),
+                })
+                .collect();
+            let changed: Vec<String> = (0..g.below(4))
+                .map(|_| if g.below(5) == 0 { tests[g.below(tests.len())].file.clone() } else { paths[g.below(paths.len())].to_string() })
+                .collect();
+            let effect: Vec<&String> = changed.iter().filter(|f| !no_effect.iter().any(|m| matches(m, f))).collect();
+            let want = if effect.iter().any(|f| all_if.iter().any(|m| matches(m, f))) {
+                Choice::All
+            } else {
+                let reached = |t: &Covered| {
+                    effect.iter().any(|f| {
+                        if tests.iter().any(|o| &o.file == *f) {
+                            return &t.file == *f;
+                        }
+                        t.covers.iter().any(|c| c != word && matches(c, f))
+                    }) || (!effect.is_empty() && t.covers.iter().any(|c| c == word))
+                };
+                let mut v: Vec<String> = tests.iter().filter(|t| reached(t)).map(|t| t.name.clone()).collect();
+                v.sort();
+                Choice::These(v)
+            };
+            let got = by_coverage(&changed, &tests, &all_if, &no_effect, word);
+            assert_eq!(got, want, "case {case}: {changed:?} {tests:?}");
+            match got {
+                Choice::All => all += 1,
+                Choice::These(t) if t.is_empty() => none += 1,
+                Choice::These(_) => some += 1,
+            }
+        }
+        assert!(all > 1000 && some > 1000 && none > 1000, "all {all}, some {some}, none {none}");
+    }
+
+    /// Reference scenarios (`scenarios.txt`) replayed against this repository's REAL manifests: a change plays
+    /// exactly its listed crates. A dependency added between crates widens a line: red until the line is rewritten
+    /// with its reason. Sabotage seen red: a line given one crate less.
+    #[test]
+    fn a_change_plays_exactly_its_reference_tests() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut crates = Vec::new();
+        for e in std::fs::read_dir(root.join("crates")).unwrap().flatten() {
+            if let Ok(t) = std::fs::read_to_string(e.path().join("Cargo.toml")) {
+                crates.push(read_manifest(&format!("crates/{}", e.file_name().to_string_lossy()), &t));
+            }
+        }
+        assert!(crates.len() > 5, "the manifests were read");
+        let no_effect = vec!["*.md".to_string()];
+        let mut lines = 0;
+        for l in include_str!("../scenarios.txt").lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let (path, want) = l.split_once(" => ").unwrap();
+            let got = match by_crates(&[path.to_string()], &crates, &no_effect) {
+                Choice::All => "all".to_string(),
+                Choice::These(t) if t.is_empty() => "none".to_string(),
+                Choice::These(mut t) => {
+                    t.sort();
+                    t.join(" ")
+                }
+            };
+            assert_eq!(got, want, "a change to {path}");
+            lines += 1;
+        }
+        assert!(lines >= 8, "every scenario line was replayed");
+    }
+
+    /// Operator 2026-12-20: « prove we never lose time, and never regress ». 20,000 random workspaces and changes:
+    /// the selection equals the brute force, so it never skips a test that can go red (safety) and never runs one
+    /// that cannot (time). Nested crate folders, shared folders, root files and no-effect files are all drawn.
+    #[test]
+    fn crate_selection_equals_the_brute_force_on_twenty_thousand_random_cases() {
+        let mut g = Gen(0x9E37_79B9_7F4A_7C15);
+        let no_effect = vec!["*.md".to_string()];
+        let (mut all, mut some, mut none) = (0, 0, 0);
+        for case in 0..20_000 {
+            let n = 1 + g.below(10);
+            let mut crates: Vec<Crate> = Vec::new();
+            for i in 0..n {
+                // A crate nested in an earlier one (`crates/c1/sub2`) half the time it can be.
+                let dir = if i > 0 && g.below(3) == 0 { format!("{}/sub{i}", crates[g.below(i)].dir) } else { format!("crates/c{i}") };
+                let depends_on = (0..i).filter(|_| g.below(3) == 0).map(|k| crates[k].dir.clone()).collect();
+                crates.push(Crate { name: format!("k{i}"), dir, depends_on });
+            }
+            let changed: Vec<String> = (0..g.below(4))
+                .map(|_| match g.below(6) {
+                    0 => "Cargo.lock".to_string(),
+                    1 => format!("{}/README.md", crates[g.below(n)].dir),
+                    2 => "crates/elsewhere.rs".to_string(),
+                    _ => format!("{}/src/f{}.rs", crates[g.below(n)].dir, g.below(3)),
+                })
+                .collect();
+            let got = by_crates(&changed, &crates, &no_effect);
+            assert_eq!(got, by_crates_oracle(&changed, &crates, &no_effect), "case {case}: {changed:?} {crates:?}");
+            match got {
+                Choice::All => all += 1,
+                Choice::These(t) if t.is_empty() => none += 1,
+                Choice::These(_) => some += 1,
+            }
+        }
+        // Anti-vacuity: every kind of answer was drawn many times.
+        assert!(all > 1000 && some > 1000 && none > 1000, "all {all}, some {some}, none {none}");
+    }
+
     /// C30. Sabotages seen red: the tree dropped from the key (an old result answers), a replayed test kept twice
     /// (unbounded store), another step's line overwritten.
     #[test]

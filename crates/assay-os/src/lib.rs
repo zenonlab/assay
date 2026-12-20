@@ -197,6 +197,49 @@ pub fn try_lock(path: &Path) -> Result<Option<Lock>, String> {
     }
 }
 
+/// Is the lock on `path` held by a LIVE process? Some(true) held, Some(false) free (its holder is dead or gone: the
+/// kernel released it), None unreadable. The ONE reading of a holder (C11 front, C31 detached body), never a
+/// `match` on `try_lock` copied at each caller. Asking takes the lock for an instant when free, and gives it back.
+pub fn held(path: &Path) -> Option<bool> {
+    match try_lock(path) {
+        Ok(None) => Some(true),
+        Ok(Some(_)) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Waits at most `within` for the lock on `path` to be released (its holder ended: the kernel releases it at death),
+/// then gives it back. true = released, false = still held at the limit or unreadable. The wait is the kernel's, on a
+/// thread, bounded by the limit: never a polling loop, never an endless wait.
+pub fn released_within(path: &Path, within: Duration) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = path.to_path_buf();
+    std::thread::spawn(move || {
+        // Taken then given back BEFORE answering: whoever asks next finds it free.
+        let ok = lock(&p).is_ok();
+        let _ = tx.send(ok);
+    });
+    rx.recv_timeout(within).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_is_held_while_its_holder_lives_and_free_after() {
+        let p = std::env::temp_dir().join(format!("assay-held-{}.lock", std::process::id()));
+        assert_eq!(held(&p), Some(false), "nobody holds it");
+        let holder = lock(&p).unwrap();
+        assert_eq!(held(&p), Some(true));
+        assert!(!released_within(&p, Duration::from_millis(200)), "still held at the limit: never « released »");
+        drop(holder);
+        assert!(released_within(&p, Duration::from_secs(5)), "released once its holder is gone");
+        assert_eq!(held(&p.join("no-such-dir").join("x.lock")), None, "unreadable is never « free »");
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
 /// Same lock, WAITING for the holder to release it (or to die: the kernel releases it then).
 pub fn lock(path: &Path) -> Result<Lock, String> {
     let f = OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(|e| format!("REFUSED: lock {} ({e})", path.display()))?;
@@ -216,6 +259,65 @@ pub fn terminate(pid: u32) -> Result<(), String> {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("cannot end process {pid} (code {:?})", s.code())),
         Err(e) => Err(format!("cannot end process {pid} ({e})")),
+    }
+}
+
+/// Makes `c` the root of its own process tree, so `terminate_tree` can end it WITH every program it starts (cargo,
+/// each test binary): Unix its own process group, Windows nothing (`taskkill /T` follows the parent links).
+pub fn own_tree(c: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    let _ = c;
+}
+
+/// Ends process `pid` and every program it started (C31). `pid` MUST be a process started through `own_tree`
+/// (Unix: the leader of its group) and read under the same proof as `terminate`. Ending the root alone would leave
+/// its children running (a test binary holding the build lock, a shell holding the log).
+pub fn terminate_tree(pid: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    let s = Command::new("kill").args(["-TERM", "--", &format!("-{pid}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(windows)]
+    let s = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    match s {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("cannot end process tree {pid} (code {:?})", s.code())),
+        Err(e) => Err(format!("cannot end process tree {pid} ({e})")),
+    }
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    /// A child that started a grandchild: ending the TREE ends both. The grandchild holds the output pipe, so the read
+    /// ends only when it is gone too. Red with the root alone ended (`terminate`): the read waits for the grandchild.
+    #[test]
+    fn ending_a_tree_ends_the_programs_its_root_started() {
+        #[cfg(unix)]
+        let mut c = { let mut c = Command::new("sh"); c.args(["-c", "sleep 30 & echo up; wait"]); c };
+        #[cfg(windows)]
+        let mut c = { let mut c = Command::new("cmd"); c.args(["/c", "ping -n 30 127.0.0.1"]); c };
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        own_tree(&mut c);
+        let mut child = c.spawn().unwrap();
+        let mut out = child.stdout.take().unwrap();
+        // The grandchild exists once the first bytes arrive (Unix: `echo` after the background one; Windows: ping's
+        // own first line): no delay guessed.
+        let mut first = [0u8; 1];
+        assert_eq!(std::io::Read::read(&mut out, &mut first).unwrap(), 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut out, &mut v);
+            let _ = tx.send(());
+        });
+        terminate_tree(child.id()).unwrap();
+        let _ = child.wait();
+        // Bounded: 10 s declared, the grandchild would hold the pipe for about 30 s.
+        assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok(), "a program the root started is still running");
     }
 }
 
