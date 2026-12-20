@@ -16,8 +16,9 @@
 
 mod agent;
 mod init;
+#[cfg(test)]
+mod old_bench;
 mod plan;
-mod probe;
 mod settings;
 
 use std::path::{Path, PathBuf};
@@ -757,7 +758,7 @@ fn report(b: &Bench) {
 
 /// Is a full suite due, from the state files: `full-running` (an EMPTY file = none running, like the
 /// original's `-s`) and `full` (`<commit> <end> <duration>` of the last one). One reader for the bench
-/// and for `assay probe full`, so the differential test judges the code the bench runs.
+/// decided by `plan::full_suite_due` (proven against the original bench in old_bench.rs).
 pub(crate) fn full_due(st: &assay_state::State, commit: &str, now: u64, ratio: u64) -> bool {
     let last = st.read(assay_state::name::FULL);
     let last = last.as_deref().and_then(|l| {
@@ -1449,12 +1450,6 @@ fn first_ranked(b: &Bench) -> Result<Vec<String>, String> {
     })
 }
 
-/// The mutation offered by the lines added from `base` to the bench's tree (`only_first`: first-ranked
-/// files only). One function for the bench and for `assay probe mutate`.
-fn mutation_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Option<assay_mutate::Mutation> {
-    plan_on(b, first, base, only_first)?.hunks.into_iter().next()?.into_iter().next()
-}
-
 /// Every mutant the lines added from `base` to the bench's tree offer (`only_first`: first-ranked files only).
 fn plan_on(b: &Bench, first: &[String], base: &str, only_first: bool) -> Option<assay_mutate::Plan> {
     let rank = |f: &str| if first.iter().any(|p| assay_select::matches(p, f)) { 0 } else { 1 };
@@ -1615,7 +1610,7 @@ fn background(dir: &Path, step: &str) -> i32 {
             break;
         }
     }
-    if b.state.exists(assay_state::name::FRONT) || (!moved && !b.state.lines(assay_state::name::QUEUED).is_empty()) {
+    if !plan::queue_done(b.state.exists(assay_state::name::FRONT), moved, b.state.lines(assay_state::name::QUEUED).len()) {
         return GREEN;
     }
     if let Some(r) = b.state.read(assay_state::name::FULL_RUNNING) {
@@ -2068,7 +2063,6 @@ fn main() {
                 REFUSED
             }
         },
-        Some("probe") => probe::probe(&args[1..]),
         // The coding-agent hooks (C24): one payload on stdin, the harness's answer on stdout, always exit 0.
         Some("agent") => agent::agent(&args[1..]),
         // The shared gates (English, machine paths, personal data) on the tracked files: 0 clean, 1 findings, 2 cannot measure.

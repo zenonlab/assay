@@ -290,6 +290,14 @@ pub fn queue_stops(verdicts: usize, exit: Exit) -> bool {
     verdicts == 0 && exit == Exit::Unknown
 }
 
+/// C11/C12: a background run reaches its end (the running full suite ends, the idle wait may start) only
+/// when no bench took over and no test still waits. WARNING: never « queue empty » while tests wait: the
+/// full suite would be declared finished and the hardware switched off with tests left (52 waiting, 30/11/2026).
+/// A tree that moved keeps its tests queued for the next bench, yet ends the suite (mixed, C12).
+pub fn queue_done(front: bool, moved: bool, waiting: usize) -> bool {
+    !front && (moved || waiting == 0)
+}
+
 pub fn front_marker(marker: bool, holder: Option<bool>) -> FrontMarker {
     if !marker {
         return FrontMarker::Absent;
@@ -724,6 +732,15 @@ mod tests {
         assert!(queue_stops(0, Exit::Unknown), "no verdict and unreachable: the queue stops, tests kept");
         assert!(!queue_stops(1, Exit::Unknown), "verdicts printed are judged");
         assert!(!queue_stops(0, Exit::Red), "a red runner is a red test, never a silent stop");
+    }
+
+    #[test]
+    fn the_queue_is_never_done_while_tests_wait_or_a_bench_took_over() {
+        assert!(queue_done(false, false, 0), "nothing waits: the queue is done");
+        assert!(!queue_done(false, false, 3), "tests wait: never « queue empty », the full suite goes on");
+        assert!(!queue_done(true, false, 0), "a bench took over: it resumes the queue, nothing ends here");
+        assert!(!queue_done(true, true, 3), "a bench took over even on a moved tree");
+        assert!(queue_done(false, true, 3), "a moved tree keeps its tests queued and ends the suite, mixed");
     }
 
     #[test]

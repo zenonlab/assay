@@ -153,8 +153,10 @@ C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END
 C19 A queue with nothing to play runs no preparation (no deployment for nothing); a preparation whose
     target is unreachable (`unknown-code`) = unknown, never green; the same code means unknown for every step kind,
     batch included (one decision, `plan::exit_of`; 2026-12-15 a batch step ignored it and ended the bench red).
-C20 Every decision has an `assay probe` (choose, record, quota, full, mutate): a project's former bench is
-    fed the same inputs and compared decision by decision (differential proof of zero regression).
+C20 The bench a project used before assay keeps its rules: each one (foreground choice, queue memory,
+    quota, full suite due, sabotaged line) is ported as-is into `crates/assay/src/old_bench.rs` and compared with
+    assay on 20,000 drawn cases, every kind of answer drawn more than 1,000 times; a gap is declared in its header,
+    never hidden. Test: `the_foreground_choice_equals_the_original_queue_on_twenty_thousand_cases` and its four siblings.
 C21 `assay gates`: the SHARED gates, one verdict for every project, on every file of the repository it runs in
     (tracked and new, not ignored): English, no machine path, no real e-mail (RFC 2606 domains pass), no fleet IP
     (100.64/10), no phone number (E.164 `+` 8 to 15 digits, or national `0[1-9]` + 8 digits, a whole word; never a

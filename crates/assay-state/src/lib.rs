@@ -93,12 +93,8 @@ pub mod name {
     pub const MUTATION_WHERE: Name = Name(Cow::Borrowed("mutation-where"));
     /// C14: the bench's own copy where mutants play (a folder; its index beside it, `mutants.index`).
     pub const MUTANTS: Name = Name(Cow::Borrowed("mutants"));
-    /// Inputs of `assay probe choose`, written by another bench to prove parity.
     /// `assay between` (C28): the probe seen after the last test, the "before" of the next one.
     pub const PROBE: Name = Name(Cow::Borrowed("probe"));
-    pub const PRIORITY: Name = Name(Cow::Borrowed("priority"));
-    pub const SELECTION: Name = Name(Cow::Borrowed("selection"));
-    pub const TESTS: Name = Name(Cow::Borrowed("tests"));
     pub const PLAYED_TMP: Name = Name(Cow::Borrowed("played.tmp"));
     pub const QUEUED: Name = Name(Cow::Borrowed("queued"));
     pub const QUEUED_RED: Name = Name(Cow::Borrowed("queued-red"));
@@ -111,7 +107,7 @@ pub mod name {
     /// C30: the result store, one line per test keyed by the tree it judged (`assay_select::results_after`).
     pub const RESULTS: Name = Name(Cow::Borrowed("results"));
     pub const TEST_MARKS: Name = Name(Cow::Borrowed("test-marks"));
-    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOCK, BODY_LOG, BODY_PID, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PRIORITY, SELECTION, TESTS, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOCK, BODY_LOG, BODY_PID, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.
