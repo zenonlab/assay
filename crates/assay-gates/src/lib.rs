@@ -35,6 +35,7 @@ pub mod heavy;
 pub mod personal;
 pub mod powershell;
 pub mod scan;
+pub mod yieldwake;
 
 /// Private terms found in `text` (whole words; case, diacritics and separators folded).
 pub fn private_words<'a>(text: &str, terms: &'a [String]) -> Vec<&'a str> {

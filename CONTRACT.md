@@ -185,8 +185,11 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     `ps-function-dashdash`: a bare `--` (outside quotes) among the arguments of a Verb-Noun command, after an
     assignment or a call operator too, is red (PowerShell eats it as that command's end of parameters; `'--'` is
     passed); a program (`x.exe -- y`) and a call through a variable (`& $f`, not seen: known) are not judged. Both
-    skip here-string bodies (known).
-    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `the_repository_passes_its_own_gates`).
+    skip here-string bodies (known). Gate `yield-wake`: a Rust file that reads `asked_to_yield` and never names a
+    ledger wake (`LedgerWake`, `wait_ledger_change`) is red: a job asked to give way is woken by the kernel, never
+    seen only at a fixed turn (judged per file, comments never count; a file that wakes in one loop and polls in
+    another passes: known).
+    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `the_repository_passes_its_own_gates`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
     bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
 C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] [--jscpd-limits] <path>...`: copied blocks between
