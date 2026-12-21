@@ -115,7 +115,9 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     frozen `wait|done <id> <ms>` lines of admit, re-read once a second); its measured time leaves the waits out. Tests:
     `assay_os::tests::a_wait_the_door_reports_is_taken_off_the_limit`, `…a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them`.
 C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,
-    test `a_selector_is_told_the_mutated_file_only_during_a_mutation`) ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
+    test `a_selector_is_told_the_mutated_file_only_during_a_mutation`; before any mutant, the UNMUTATED BASELINE:
+    each file's judging tests play once on the original code, red or unbuilt there = the run is refused by name and
+    no proof is written, test `a_mutant_is_judged_only_by_tests_green_without_it`) ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
     SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
     `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's
     list (chain swaps refused on binding lines; a symbol only where an operand ends before it, so `move || x` or
@@ -292,6 +294,18 @@ C30 THE RESULT STORE: every verdict (foreground and background queue, one write 
     the verdict on that tree, or « not played on <tree> » (exit 3). The tree is required and a result of another
     tree never answers, so a stale verdict cannot be read by construction; never grep a log for a verdict.
     Bounded: one line per test. Test: `a_result_is_asked_by_test_and_tree_and_another_tree_never_answers`.
+    SHARED STATE (C4, C10, C30): the foreground bench, its queue and `flaky-fixed` all read, change and write the
+    memory (`durations`, `queued`, `queued-red`, `red-keys`, `flaky`), the result store, `test-marks`, `budgets`
+    and the once-only `repaired` mark (C9). Each
+    read-change-write holds `state.lock` from its read to its write (`with_memory`, `write_results`,
+    `write_test_marks`), never across a command, never two at once in one process; a write goes through a temporary
+    of the writing process only (`<name>.writing-<pid>`), one a killed writer left is swept after an hour. Model
+    `spec/Memory.tla` (TLC: a red the queue recorded is never written away); `MemoryNoLock.cfg` MUST fail. Tests:
+    `the_memory_is_rewritten_only_under_the_state_lock`,
+    `a_write_uses_this_processs_own_temporary_and_only_stale_ones_are_swept`. Not under `state.lock`: the probe of
+    `assay between` (C28), read before a test's repairs and written after them; a foreground test may run while the
+    queue's last test ends (C11), so a project whose tests share the state a probe reads MUST serialise its
+    `between` calls itself (a Linux desktop project: the lock its routes hold, test, probe and `between` included).
 
 C31 STOP: `assay stop` ends the detached bench (`assay start`) with every program it started (Unix: its own process
     group, Windows: `taskkill /T`), puts a running mutant's original back (`assay_mutate::restore`), and writes

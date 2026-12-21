@@ -175,6 +175,19 @@ pub fn regressed(mem: &Memory, outcomes: &[Outcome], percent: u64) -> Vec<String
 }
 
 impl Memory {
+    /// C4: a pass has nothing to replay only when its selection is empty AND neither queue holds a test; one
+    /// waiting test (unknown or red) is enough to play.
+    pub fn nothing_to_replay(&self, selection: &[String]) -> bool {
+        selection.is_empty() && self.queued.is_empty() && self.queued_red.is_empty()
+    }
+
+    /// C4: a test the runner gave no verdict for goes back to the END of the queue, once (never lost, never green,
+    /// never twice).
+    pub fn queue_back(&mut self, test: &str) {
+        self.queued.retain(|x| x != test);
+        self.queued.push(test.to_string());
+    }
+
     /// Last green durations of a test.
     pub fn measured(&self, test: &str) -> Vec<u64> {
         self.durations
@@ -316,6 +329,23 @@ pub fn room_words(words: &[String]) -> Result<(RoomFacts, RoomAsk), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_replays_while_anything_waits_and_a_test_without_verdict_goes_back_once() {
+        let names = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let mut m = Memory::default();
+        assert!(m.nothing_to_replay(&[]));
+        assert!(!m.nothing_to_replay(&names(&["a"])), "a selected test plays");
+        m.queued_red = names(&["r"]);
+        assert!(!m.nothing_to_replay(&[]), "a red waiting in the queue plays");
+        m.queued_red.clear();
+        m.queued = names(&["a", "b", "c"]);
+        assert!(!m.nothing_to_replay(&[]), "an unknown waiting in the queue plays");
+        m.queue_back("a");
+        assert_eq!(m.queued, names(&["b", "c", "a"]), "moved to the end, the others kept");
+        m.queue_back("d");
+        assert_eq!(m.queued, names(&["b", "c", "a", "d"]));
+    }
 
     fn v(t: &[&str]) -> Vec<String> {
         t.iter().map(|s| s.to_string()).collect()

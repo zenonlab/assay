@@ -30,6 +30,29 @@ pub fn mutant_fate(code: i32, outcomes: &[Outcome]) -> Fate {
     }
 }
 
+/// C14: the files whose judging tests play on the original code first, one per distinct file, in hunk order; a
+/// hunk already seen red against this base is not replayed, so its file needs no baseline for it.
+pub fn baseline_files(hunks: &[(String, bool)]) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for (file, already_red) in hunks {
+        if !already_red && !files.contains(file) {
+            files.push(file.clone());
+        }
+    }
+    files
+}
+
+/// C14, the unmutated baseline of one file: the tests that judge its mutants, played on the ORIGINAL code. Red
+/// there (or unbuilt) = no mutant of that file can be judged, so the run is refused by name and no proof is written.
+/// ⚠️ NEVER skip it: 2026-12-21, a test red on the original code « saw » every mutant of its file, proof written.
+pub fn baseline_refusal(file: &str, fate: Option<Fate>) -> Option<String> {
+    match fate {
+        Some(Fate::Killed) => Some(format!("MUTATION REFUSED: the tests that judge {file} are RED on the original code (unmutated baseline): a mutant they turn red proves nothing. Make them green, then run again.")),
+        Some(Fate::Unbuilt) => Some(format!("MUTATION REFUSED: {file} does not build unmutated (baseline): no mutant of it can be judged.")),
+        _ => None,
+    }
+}
+
 /// C14, after one mutant: (record it in the killed ledger, stop trying this hunk's lines). Only an unbuilt
 /// mutant moves on to the hunk's next line; only a killed one is never replayed.
 pub fn after_mutant(fate: Fate) -> (bool, bool) {
@@ -668,6 +691,18 @@ pub fn marks_to_write(code: i32, outcomes: &[Outcome], untouched: &[String], que
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_mutant_is_judged_only_by_tests_green_without_it() {
+        assert!(baseline_refusal("a.rs", Some(Fate::Killed)).is_some_and(|r| r.contains("a.rs") && r.contains("RED on the original")));
+        assert!(baseline_refusal("a.rs", Some(Fate::Unbuilt)).is_some_and(|r| r.contains("does not build")));
+        assert_eq!(baseline_refusal("a.rs", Some(Fate::Survived)), None, "green on the original: its mutants are judged");
+        assert_eq!(baseline_refusal("a.rs", None), None);
+        let h = |f: &str, red: bool| (f.to_string(), red);
+        assert_eq!(baseline_files(&[h("a.rs", false), h("a.rs", false), h("b.rs", true), h("c.rs", false), h("b.rs", false)]), vec!["a.rs", "c.rs", "b.rs"], "one per file, a hunk already red needs none");
+        assert!(baseline_files(&[h("a.rs", true)]).is_empty());
+    }
+
     /// C14: a selector judging a mutant is told the broken FILE, and only then. Sabotages: the line kept in the
     /// path, the variable set outside a mutation, an empty name passed.
     #[test]

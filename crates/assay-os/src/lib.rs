@@ -350,7 +350,7 @@ pub fn keep_own_std_handles_from_children() {
 /// Waits for `child` to end WITHOUT collecting it: its number stays its own (Unix: a zombie, `waitid` with `WNOWAIT`;
 /// Windows: the handle `Child` holds stays open until it is dropped). The caller then does what must happen while
 /// the number cannot name another program (C31: `body.pid` removed), and only then collects it with `wait`.
-/// WARNING: NE JAMAIS remplacer par `child.wait()` sous Unix : it collects the run, and its number may be given to a
+/// WARNING: NEVER replace with `child.wait()` on Unix: it collects the run, and its number may be given to a
 /// stranger that `assay stop` would end (spec/Stop.tla, StopOldOrder.cfg).
 pub fn wait_keeping_number(child: &mut Child) -> Result<(), String> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]

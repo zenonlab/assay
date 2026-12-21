@@ -69,6 +69,9 @@ pub mod name {
     /// Held by `assay stop` while it reads and ends the run, and by the body while it removes `BODY_PID` BEFORE it
     /// collects the run (C31, spec/Stop.tla): the number stop reads is the run's own until it is ended.
     pub const STOP_LOCK: Name = Name(Cow::Borrowed("stop.lock"));
+    /// Held from the read to the write of every read-change-write of a shared state file (C4, C10, C30,
+    /// spec/Memory.tla): the bench, its queue and `flaky-fixed` never write away each other's writes.
+    pub const STATE_LOCK: Name = Name(Cow::Borrowed("state.lock"));
     /// C13: each step's budget as last accepted, lines `<step> <ms> <proof>`: a higher budget needs a NEW proof.
     pub const BUDGETS: Name = Name(Cow::Borrowed("budgets"));
     pub const CHANGED_TMP: Name = Name(Cow::Borrowed("changed.tmp"));
@@ -110,7 +113,7 @@ pub mod name {
     /// C30: the result store, one line per test keyed by the tree it judged (`assay_select::results_after`).
     pub const RESULTS: Name = Name(Cow::Borrowed("results"));
     pub const TEST_MARKS: Name = Name(Cow::Borrowed("test-marks"));
-    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, STATE_LOCK, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.
@@ -122,6 +125,15 @@ impl State {
     pub fn new(dir: impl Into<PathBuf>) -> io::Result<State> {
         let dir = dir.into();
         fs::create_dir_all(&dir)?;
+        // Space declared: a temporary a killed writer left is removed here, never kept for ever.
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(0, |d| d.as_secs());
+                if stale_temporary(&e.file_name().to_string_lossy(), age) {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
         Ok(State { dir })
     }
 
@@ -181,10 +193,29 @@ pub fn read_lines(path: &Path) -> Vec<String> {
 }
 
 /// Writes `text` to a sibling file, then renames it over `path`: never a half-written file.
+/// The temporary is THIS process's own (`<name>.writing-<pid>`): two processes writing one file never write
+/// into one temporary (a torn or mixed file). NEVER go back to a shared name. A temporary a killed writer
+/// left is swept by `State::new` (`stale_temporary`).
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = path.with_extension("writing");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path)
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!("{name}{TEMPORARY}{}", std::process::id()));
+    let r = fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, path));
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// The mark of a temporary `write_atomic` writes.
+pub const TEMPORARY: &str = ".writing-";
+
+/// A temporary left by a writer killed between its write and its rename: older than `STALE_TEMPORARY_S`.
+/// DECLARED time: no event says a writer died mid-write; a state write lasts milliseconds, never an hour.
+pub const STALE_TEMPORARY_S: u64 = 3600;
+
+pub fn stale_temporary(file_name: &str, age_s: u64) -> bool {
+    // `.writing` alone: the common name of an assay older than 2026-12-21.
+    (file_name.contains(TEMPORARY) || file_name.ends_with(".writing")) && age_s >= STALE_TEMPORARY_S
 }
 
 /// First whitespace-separated field of a state line (the test name, by convention).
@@ -195,6 +226,25 @@ pub fn key(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two processes writing one file never share a temporary, and a killed writer's temporary is swept only once
+    /// stale. Sabotage: a common temporary name, a sweep that takes a fresh temporary.
+    #[test]
+    fn a_write_uses_this_processs_own_temporary_and_only_stale_ones_are_swept() {
+        let d = std::env::temp_dir().join(format!("assay-tmpname-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let st = State::new(&d).unwrap();
+        st.write(name::RESULTS, "x").unwrap();
+        let left: Vec<String> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["results".to_string()], "the temporary was renamed into place");
+        let own = format!("results{TEMPORARY}{}", std::process::id());
+        assert!(own.ends_with(&std::process::id().to_string()), "the temporary names its writer");
+        assert!(!stale_temporary(&own, STALE_TEMPORARY_S - 1), "a fresh temporary is a writer at work");
+        assert!(stale_temporary(&own, STALE_TEMPORARY_S), "a stale one was left by a killed writer");
+        assert!(stale_temporary("results.writing", STALE_TEMPORARY_S), "an older assay's temporary too");
+        assert!(!stale_temporary("results", STALE_TEMPORARY_S * 10), "never a state file");
+        let _ = fs::remove_dir_all(&d);
+    }
 
     const QUEUE: Name = Name(Cow::Borrowed("queue"));
     const CRLF: Name = Name(Cow::Borrowed("crlf"));

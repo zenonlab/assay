@@ -121,8 +121,12 @@ fn load(dir: &Path) -> Result<(PathBuf, State, Settings), String> {
     let state = State::new(common.join("assay")).map_err(|e| e.to_string())?;
     // C13: a raised budget is refused without its new Pareto proof, BEFORE any test (C17).
     let steps: Vec<(&str, u64, Option<&str>)> = s.steps.iter().map(|st| (st.name.as_str(), st.budget_ms, st.budget_revised.as_deref())).collect();
-    if let Some(budgets) = plan::budgets_after(&state.lines(assay_state::name::BUDGETS), &steps)? {
-        state.write_lines(assay_state::name::BUDGETS, &budgets).map_err(|e| e.to_string())?;
+    {
+        // spec/Memory.tla: every assay process reads and rewrites `budgets` here, under state.lock.
+        let _held = assay_os::lock(&state.path(assay_state::name::STATE_LOCK))?;
+        if let Some(budgets) = plan::budgets_after(&state.lines(assay_state::name::BUDGETS), &steps)? {
+            state.write_lines(assay_state::name::BUDGETS, &budgets).map_err(|e| e.to_string())?;
+        }
     }
     Ok((root, state, s))
 }
@@ -146,6 +150,19 @@ fn memory(st: &State) -> Memory {
         red_keys: st.lines(assay_state::name::RED_KEYS),
         flaky: st.lines(assay_state::name::FLAKY),
     }
+}
+
+/// C4, C10, C30 (spec/Memory.tla): THE read-change-write of the bench's memory. `state.lock` is held from the read
+/// to the write, so another process's write (the queue recording a red, the bench re-queuing, `flaky-fixed`) is
+/// never written away. NEVER call `save` anywhere else (test `the_memory_is_rewritten_only_under_the_state_lock`),
+/// ni lancer une commande ou appeler `write_results`/`write_test_marks` dans `change` : one state lock per
+/// process, a second flock of the same process waits for ever on Linux.
+fn with_memory<T>(st: &State, change: impl FnOnce(&mut Memory) -> T) -> Result<T, String> {
+    let _held = assay_os::lock(&st.path(assay_state::name::STATE_LOCK))?;
+    let mut m = memory(st);
+    let out = change(&mut m);
+    save(st, &m)?;
+    Ok(out)
 }
 
 fn save(st: &State, m: &Memory) -> Result<(), String> {
@@ -428,6 +445,8 @@ fn write_test_marks(b: &Bench, st: &StepSettings, tests: &[String], now_green: &
     if !st.per_test_marks {
         return Ok(());
     }
+    // spec/Memory.tla: read and written under state.lock, never inside `with_memory`.
+    let _held = assay_os::lock(&b.state.path(assay_state::name::STATE_LOCK))?;
     let text = b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default();
     let after = assay_select::marks_after(&text, &st.name, tests, now_green, now_red, &b.tree);
     b.state.write(assay_state::name::TEST_MARKS, after.trim_end()).map_err(|e| e.to_string())
@@ -440,6 +459,8 @@ fn write_results(b: &Bench, step: &str, outcomes: &[Outcome]) -> Result<(), Stri
         .iter()
         .map(|o| (o.test.clone(), match o.verdict { Verdict::Green => "green", Verdict::Red => "red", Verdict::Unknown => "unknown" }, o.millis))
         .collect();
+    // spec/Memory.tla: the foreground and the queue both write here; read and written under state.lock.
+    let _held = assay_os::lock(&b.state.path(assay_state::name::STATE_LOCK))?;
     let text = b.state.read(assay_state::name::RESULTS).unwrap_or_default();
     let after = assay_select::results_after(&text, step, &played, &b.tree);
     b.state.write(assay_state::name::RESULTS, after.trim_end()).map_err(|e| e.to_string())
@@ -696,8 +717,8 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     } else {
         vec![]
     };
-    let mut mem = memory(&b.state);
-    if selection.is_empty() && mem.queued.is_empty() && mem.queued_red.is_empty() {
+    let snapshot = memory(&b.state);
+    if snapshot.nothing_to_replay(&selection) {
         say("nothing to replay");
         write_test_marks(b, st, &names_of(&tests), &untouched, &[])?;
         b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
@@ -722,6 +743,9 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
             return Ok(Some(UNKNOWN));
         }
     }
+    // spec/Memory.tla: the queue is read again and rewritten under state.lock, AFTER the preparation; the snapshot
+    // above may be stale (the queue recorded a test meanwhile). NEVER write `snapshot`.
+    let (front, allowed_ms, waiting) = with_memory(&b.state, |mem| {
     let mut allowed_ms = st.budget_ms;
     let front: Vec<String> = match front_kind {
         Front::Named(_) | Front::Auto(_) => selection.clone(),
@@ -748,10 +772,11 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
             front
         }
     };
-    save(&b.state, &mem)?;
+    (front, allowed_ms, mem.queued.len())
+    })?;
     say(&format!("foreground: {}", front.join(" ")));
-    if !mem.queued.is_empty() {
-        say(&format!("background queue: {} tests (played detached, one at a time; a red replays first next bench)", mem.queued.len()));
+    if waiting > 0 {
+        say(&format!("background queue: {waiting} tests (played detached, one at a time; a red replays first next bench)"));
     }
     let line = plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args);
     b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
@@ -806,12 +831,13 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
         }
         _ => {}
     }
-    let mut mem = memory(&b.state);
-    // C13: read against the PAST estimates, before this run joins them.
-    let over = assay_queue::over_estimate(&mem, &outcomes, 3);
-    let regressed = st.regress_percent.map(|p| assay_queue::regressed(&mem, &outcomes, p)).unwrap_or_default();
-    mem.record(&outcomes, &b.key, &date(), b.s.red_message_chars);
-    save(&b.state, &mem)?;
+    let (over, regressed, mem) = with_memory(&b.state, |mem| {
+        // C13: read against the PAST estimates, before this run joins them.
+        let over = assay_queue::over_estimate(mem, &outcomes, 3);
+        let regressed = st.regress_percent.map(|p| assay_queue::regressed(mem, &outcomes, p)).unwrap_or_default();
+        mem.record(&outcomes, &b.key, &date(), b.s.red_message_chars);
+        (over, regressed, mem.clone())
+    })?;
     write_results(b, &st.name, &outcomes)?;
     if let Some((green, red)) = plan::marks_to_write(code, &outcomes, &untouched, &mem.queued, &mem.queued_red) {
         write_test_marks(b, st, &names_of(&tests), &green, &red)?;
@@ -940,13 +966,13 @@ fn finish(b: &mut Bench, code: i32) -> i32 {
         if !commit.is_empty() && full_due(&b.state, &commit, assay_os::now(), b.s.quota.ratio) {
             if let Some(st) = b.s.step(&step).cloned() {
                 if let Ok(all) = universe(b, &st) {
-                    let mut m = memory(&b.state);
-                    for (c, _) in all {
-                        if !m.queued.contains(&c.name) {
-                            m.queued.push(c.name);
+                    let _ = with_memory(&b.state, |m| {
+                        for (c, _) in all {
+                            if !m.queued.contains(&c.name) {
+                                m.queued.push(c.name);
+                            }
                         }
-                    }
-                    let _ = save(&b.state, &m);
+                    });
                     let _ = b.state.write(assay_state::name::FULL_RUNNING, &format!("{commit} {}", assay_os::now()));
                     let _ = b.state.remove(assay_state::name::FULL_MIXED);
                     say(&format!("full suite of tree {} queued in the background (never waited for)", &commit[..7.min(commit.len())]));
@@ -1016,7 +1042,7 @@ fn end_idle(state: &assay_state::State) {
 
 /// C11 (spec/Front.tla): a stale `front` is removed only while THIS process holds `front.lock` (non-blocking): a bench
 /// writes its marker only under that lock, so the marker removed is never a live bench's. Lock busy = a bench took
-/// the front since it was read: false, the queue yields. NE JAMAIS retirer le marqueur sans ce verrou (FrontOldRemove.cfg).
+/// the front since it was read: false, the queue yields. NEVER remove the marker without this lock (FrontOldRemove.cfg).
 fn remove_stale_front(state: &assay_state::State) -> bool {
     match assay_os::try_lock(&state.path(assay_state::name::FRONT_LOCK)) {
         Ok(Some(_held)) => {
@@ -1114,7 +1140,11 @@ fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<String>) -> Resu
             let decision = assay_quota::repair(!queued.is_empty(), b.state.read(assay_state::name::RED_KEY).as_deref(), &b.key, proof, queued.iter().any(|t| repaired.contains(t)));
             if mutate.is_none() && decision.is_ok() {
                 front = Front::Repair;
+                // spec/Memory.tla: the queue's `save` rewrites `repaired` too; written under state.lock, or the
+                // once-only repair mark could be written away and a second repair let through (C9).
+                let held = assay_os::lock(&b.state.path(assay_state::name::STATE_LOCK))?;
                 b.state.write_lines(assay_state::name::REPAIRED, &queued).map_err(|e| e.to_string())?;
+                drop(held);
                 say(&format!("REPAIR: quota empty, measured fix of {}: ONLY these reds replay, ONCE; only a GREEN run is charged", queued.join(" ")));
             } else {
                 match decision {
@@ -1197,6 +1227,23 @@ fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Option<String>,
     let describe = |m: &assay_mutate::Mutation| format!("{}:{} {} => {}", m.file, m.line, m.from, m.to);
     let (mut red, mut blind, mut unbuilt) = (vec![], vec![], vec![]);
     say(&format!("AUTOMATIC MUTATION: {} hunks, one mutant each", p.hunks.len()));
+    // C14: a mutant is seen red only by tests GREEN without it (the unmutated baseline of cargo-mutants): each file's
+    // judging tests play once on the original first (same selection as its mutants: `b.mutation` names the file, the
+    // code is NOT swapped). ⚠️ NEVER remove it: a test red on the original « saw » every mutant (2026-12-21).
+    let hunk_files: Vec<(String, bool)> = p.hunks.iter().filter_map(|h| Some((h.first()?.file.clone(), h.iter().any(|m| killed.contains(&assay_mutate::identity(m)))))).collect();
+    for file in plan::baseline_files(&hunk_files) {
+        say(&format!("\n=== unmutated baseline of {file} (its mutants' tests, on the original code)"));
+        b.mutation = Some(format!("{file}: unmutated baseline"));
+        b.mutation_base = Some(before.clone());
+        b.fate = None;
+        b.mutant_tests.clear();
+        play(b, chosen, &Front::Auto(before.clone()))?;
+        if let Some(refusal) = plan::baseline_refusal(&file, b.fate) {
+            b.mutation = None;
+            say(&format!("\n{refusal}"));
+            return Ok(REFUSED);
+        }
+    }
     for h in &p.hunks {
         if let Some(m) = h.iter().find(|m| killed.contains(&assay_mutate::identity(m))) {
             say(&format!("already seen red against this base: {}", describe(m)));
@@ -1738,15 +1785,17 @@ fn background(dir: &Path, step: &str) -> i32 {
             journal(&b, &format!("queue stopped before {t}"), &r.output);
             return GREEN;
         }
-        let mut mem = memory(&b.state);
         // A runner that printed nothing for this test: unknown, back to the queue (never lost, never green).
         let played = if outcomes.is_empty() { vec![Outcome { test: t.clone(), verdict: Verdict::Unknown, millis: 0, message: String::new() }] } else { outcomes };
-        mem.record(&played, &b.key, &date(), b.s.red_message_chars);
-        if !outcomes_have(&played, &t) {
-            mem.queued.retain(|x| x != &t);
-            mem.queued.push(t.clone());
+        // spec/Memory.tla: recorded under state.lock, never over a memory read before the test.
+        if let Err(e) = with_memory(&b.state, |mem| {
+            mem.record(&played, &b.key, &date(), b.s.red_message_chars);
+            if !outcomes_have(&played, &t) {
+                mem.queue_back(&t);
+            }
+        }) {
+            journal(&b, &format!("memory not written after {t}: {e}"), "");
         }
-        let _ = save(&b.state, &mem);
         if let Err(e) = write_results(&b, &st.name, &played) {
             journal(&b, &format!("result store not written after {t}: {e}"), "");
         }
@@ -1821,16 +1870,19 @@ fn flaky_fixed(dir: &Path, test: &str, cause: &str) -> i32 {
             return REFUSED;
         }
     };
-    let mut m = memory(&state);
-    match m.flaky_fixed(test, cause) {
-        Ok(line) => {
-            let _ = save(&state, &m);
-            let p = state.path(assay_state::name::FLAKY_JOURNAL);
-            let mut t = std::fs::read_to_string(&p).unwrap_or_default();
-            t.push_str(&format!("{} {line}\n", date()));
-            let keep: Vec<&str> = t.lines().collect();
-            let keep = keep[keep.len().saturating_sub(500)..].join("\n");
-            let _ = assay_state::write_atomic(&p, &format!("{keep}\n"));
+    let cleared = with_memory(&state, |m| {
+        let line = m.flaky_fixed(test, cause)?;
+        let p = state.path(assay_state::name::FLAKY_JOURNAL);
+        let mut t = std::fs::read_to_string(&p).unwrap_or_default();
+        t.push_str(&format!("{} {line}\n", date()));
+        let keep: Vec<&str> = t.lines().collect();
+        let keep = keep[keep.len().saturating_sub(500)..].join("\n");
+        let _ = assay_state::write_atomic(&p, &format!("{keep}\n"));
+        Ok::<(), String>(())
+    })
+    .and_then(|r| r);
+    match cleared {
+        Ok(()) => {
             say(&format!("flaky {test} cleared; cause kept in the state journal"));
             GREEN
         }
@@ -1899,7 +1951,7 @@ fn body(dir: &Path, log: &str, args: &[String]) -> i32 {
                 let _ = st.write(assay_state::name::BODY_PID, &child.id().to_string());
             }
             // C31 (spec/Stop.tla): the run ends but keeps its number; its pid leaves `body.pid` under `stop.lock`;
-            // only then is it collected. NE JAMAIS collecter d'abord : `assay stop` could end a stranger.
+            // only then is it collected. NEVER collect first: `assay stop` could end a stranger.
             let _ = assay_os::wait_keeping_number(&mut child);
             if let Some(st) = &state {
                 forget_run(st);
@@ -2343,7 +2395,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bench, background, foreground_overrun, front_holder, remove_stale_front, init_on, between_on, copies_files, glob_component, hold, selector_refusal};
+    use super::{Bench, background, foreground_overrun, front_holder, remove_stale_front, with_memory, init_on, between_on, copies_files, glob_component, hold, selector_refusal};
 
     /// C3 `assay select` played on this very repository: a change in one crate selects the crates that can see it,
     /// on one line; an unknown step is refused by name. Seen red (2026-12-21): the tree never measured, every
@@ -2406,11 +2458,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// C11 played for real: the front lock held by a live bench says « held », released (the bench ended or died:
-    /// the kernel frees it) says « free ». Sabotage: reading `front` alone kept the queue yielding to a dead bench.
+    /// spec/Memory.tla, MemoryNoLock.cfg: the memory is changed while state.lock is held, and only then; every other
+    /// read-change-write of shared state holds it too. Sabotage: `with_memory` without the lock, a `save` outside it.
     #[test]
+    fn the_memory_is_rewritten_only_under_the_state_lock() {
+        let d = std::env::temp_dir().join(format!("assay-memlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let st = assay_state::State::new(&d).unwrap();
+        let lock = st.path(assay_state::name::STATE_LOCK);
+        let busy = with_memory(&st, |m| {
+            m.queued.push("t".into());
+            matches!(assay_os::try_lock(&lock), Ok(None))
+        })
+        .unwrap();
+        assert!(busy, "state.lock is held while the memory changes");
+        assert_eq!(st.lines(assay_state::name::QUEUED), vec!["t".to_string()], "the change is written");
+        let src = include_str!("main.rs");
+        let code = &src[..src.find("mod tests {").unwrap()];
+        assert_eq!(code.matches("save(").count() - code.matches("fn save(").count(), 1, "the memory is saved only inside with_memory");
+        for f in ["fn write_results", "fn write_test_marks", "fn with_memory"] {
+            let body = &code[code.find(f).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            assert!(body.contains("STATE_LOCK"), "{f} holds state.lock");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// spec/Front.tla, FrontOldRemove.cfg: a marker read as stale is removed only under front.lock; a bench that took
     /// the lock meanwhile keeps its marker. Sabotage: removing without the lock.
+    #[test]
     fn a_stale_front_is_removed_only_under_its_lock() {
         let d = std::env::temp_dir().join(format!("assay-stale-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -2431,6 +2507,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// C11 played for real: the front lock held by a live bench says « held », released (the bench ended or died:
+    /// the kernel frees it) says « free ». Sabotage: reading `front` alone kept the queue yielding to a dead bench.
     #[test]
     fn the_front_is_held_only_while_a_live_bench_holds_its_kernel_lock() {
         let d = std::env::temp_dir().join(format!("assay-front-{}", std::process::id()));
