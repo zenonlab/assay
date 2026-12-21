@@ -564,7 +564,7 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
         Choice::All => None,
     };
     say(&format!("selection: {}", names.as_ref().map(|n| n.join(" ")).unwrap_or_else(|| "all".into())));
-    let line = plan::command_line(&st.run, names.as_deref(), &st.test_arg, &st.all_args);
+    let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, names.as_deref(), &st.test_arg, &st.all_args));
     let start = Instant::now();
     let r = shell(b, &line, st.limit_ms)?;
     let ms = start.elapsed().as_millis() as u64;
@@ -632,7 +632,7 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
         return Ok(None);
     }
     let start = Instant::now();
-    let r = shell(b, &st.run, st.limit_ms)?;
+    let r = shell(b, &plan::remote_line(st.remote.as_deref(), &st.run), st.limit_ms)?;
     let ms = start.elapsed().as_millis() as u64;
     if unreachable(st, &r) {
         return Ok(Some(UNKNOWN));
@@ -778,7 +778,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     if waiting > 0 {
         say(&format!("background queue: {waiting} tests (played detached, one at a time; a red replays first next bench)"));
     }
-    let line = plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args);
+    let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args));
     b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
     let start = Instant::now();
     let r = shell_queue(b, st, &line)?;
@@ -1468,7 +1468,7 @@ fn judge_run(b: &mut Bench, st: &StepSettings, outcomes: Vec<Outcome>) -> Result
     }
     // The proof: the first slowed test, ALONE. One test replayed, only when a contagion is seen.
     let first = slowed[0].clone();
-    let line = plan::command_line(&st.run, Some(std::slice::from_ref(&first)), &st.test_arg, &st.all_args);
+    let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(std::slice::from_ref(&first)), &st.test_arg, &st.all_args));
     let alone = shell_queue(b, st, &line).ok().and_then(|r| plan::green_millis(&plan::outcomes(&r.output), &first));
     let proof = alone.map(|ms| assay_findings::proven(ms, typ(&first), &p));
     let (l, r) = assay_findings::contagion_line(&p, &culprit, &slowed, proof);
@@ -1769,7 +1769,7 @@ fn background(dir: &Path, step: &str) -> i32 {
             return GREEN;
         }
         let _ = b.state.write(assay_state::name::LAST_RUN, &date());
-        let line = plan::command_line(&st.run, Some(std::slice::from_ref(&t)), &st.test_arg, &st.all_args);
+        let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(std::slice::from_ref(&t)), &st.test_arg, &st.all_args));
         let r = match shell_queue(&b, &st, &line) {
             Ok(r) => r,
             Err(e) => {

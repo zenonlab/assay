@@ -350,6 +350,27 @@ pub fn command_line(run: &str, names: Option<&[String]>, arg: &str, all: &str) -
     run.replace("{tests}", &tests)
 }
 
+/// The word of `remote` that receives a step's command line.
+pub const REMOTE_RUN: &str = "{run}";
+
+/// C36: WHERE a step's command runs. `remote '<template>'` (absent = here) replaces `{run}` by the command line
+/// as ONE shell word (single quotes, a quote inside written `'\''`): `ssh host cd /dir '&&' {run}` hands the remote
+/// shell the exact line, so its output (`assay: <test> green ...`) comes back on stdout and the verdicts are written
+/// HERE by the same code as a local run. WARNING: the line is quoted for the LOCAL shell only, never twice: ssh joins
+/// its words and the remote shell reads them once. Sending the tree is the step's `before` (it runs here).
+pub fn remote_line(remote: Option<&str>, line: &str) -> String {
+    match remote {
+        None => line.to_string(),
+        Some(t) => t.replace(REMOTE_RUN, &format!("'{}'", line.replace('\'', r"'\''"))),
+    }
+}
+
+/// C36: a `remote` template without `{run}` would run something else than the step: refused by name, before any test.
+pub fn remote_refusal(step: &str, template: &str) -> Option<String> {
+    (!template.contains(REMOTE_RUN))
+        .then(|| format!("REFUSED: step {step}: `remote` must hold {REMOTE_RUN} (where the step's command line goes)"))
+}
+
 /// Lines kept to SAY why a step went red: the red word, panics, errors. None of them (a runner killed
 /// by its own budget, a crash without a word) ⇒ the last 5 lines: a red is never shown empty.
 /// The verdict line of a mutation the step could not build. WARNING: it MUST carry the mutation and the
@@ -1156,5 +1177,44 @@ mod stop_outcome_tests {
         assert_eq!(stop_outcome(Ok(()), true), Ok(()));
         assert!(stop_outcome(Err("code 255".into()), false).unwrap_err().contains("code 255"));
         assert!(stop_outcome(Ok(()), false).unwrap_err().contains("still running"));
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    /// Reads ONE shell word as a POSIX shell does: '...' literal, a backslash outside quotes takes the next character.
+    fn one_word(s: &str) -> String {
+        let (mut out, mut quoted, mut chars) = (String::new(), false, s.chars());
+        while let Some(c) = chars.next() {
+            match (c, quoted) {
+                ('\'', _) => quoted = !quoted,
+                ('\\', false) => out.extend(chars.next()),
+                (c, _) => out.push(c),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_remote_step_hands_its_exact_line_as_one_word_and_a_template_without_run_is_refused() {
+        let line = r#"sh run.sh 'a b' "c" it's $HOME; echo \done"#;
+        assert_eq!(remote_line(None, line), line, "no `remote`: the line runs here, untouched");
+        let sent = remote_line(Some("ssh host cd /x '&&' {run}"), line);
+        let word = sent.strip_prefix("ssh host cd /x '&&' ").expect("the template is kept around the line");
+        assert_eq!(one_word(word), line, "the remote shell receives the exact line, quotes and $ included");
+        assert!(remote_refusal("vm", "ssh host cd /x").unwrap().contains("{run}"));
+        assert_eq!(remote_refusal("vm", "ssh host {run}"), None);
+    }
+
+    /// The real shell, not a model of it: the line run through `sh -c {run}` says what it says run directly.
+    #[cfg(unix)]
+    #[test]
+    fn a_line_sent_through_a_shell_template_prints_what_it_prints_here() {
+        let line = r#"printf '%s|' 'a b' "it's" '$x'"#;
+        let run = |l: &str| std::process::Command::new("sh").arg("-c").arg(l).output().unwrap().stdout;
+        assert_eq!(run(&remote_line(Some("sh -c {run}"), line)), run(line));
+        assert_eq!(run(line), b"a b|it's|$x|");
     }
 }

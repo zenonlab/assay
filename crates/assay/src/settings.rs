@@ -86,6 +86,9 @@ pub struct StepSettings {
     /// C1 `marks-bases N` (queue step, default `assay_select::MAX_BASES`, 0 refused): at most N selector calls per
     /// pass; past them the smaller groups replay whole. Lower = cheaper selection, more replays.
     pub marks_bases: usize,
+    /// C36 `remote '<template>'`: WHERE the step's command runs (`{run}` = the command line as one shell word,
+    /// `plan::remote_line`); absent = here. Refused without `{run}` (`plan::remote_refusal`).
+    pub remote: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -250,6 +253,13 @@ fn step(s: &Step) -> Result<StepSettings, String> {
             (None, _) | (Some("step"), _) => false,
             (Some("test"), _) => return Err(format!("REFUSED: step {}: `marks test` is for a queue step (one test = one mark)", s.name)),
             (Some(o), _) => return Err(format!("REFUSED: step {}: `marks {o}`: the values are `test` (default) or `step`", s.name)),
+        },
+        remote: match opt(s, "remote") {
+            None => None,
+            Some(t) => match crate::plan::remote_refusal(&s.name, &t) {
+                Some(refusal) => return Err(refusal),
+                None => Some(t),
+            },
         },
         // C1: at most this many selector calls per pass at the `marks test` level (default MAX_BASES).
         marks_bases: match (s.has("marks-bases"), &kind) {

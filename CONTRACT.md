@@ -375,6 +375,18 @@ C35 LANES: a launcher playing tests on N copies at once asks `assay lane` its de
     then too long, then green), `slowest <tag>` (longest gap between timed lines). Pure (`assay_queue::lane`).
     Tests: `a_play_is_green_only_when_everything_says_so`, `only_a_long_failed_play_is_suspected_frozen`,
     `the_slowest_step_is_the_longest_gap_between_timed_lines`, `the_lane_command_answers_each_question_or_refuses_by_name`.
+C36 REMOTE: a step says WHERE its command runs. `remote '<template>'` (absent = here) replaces `{run}` by the
+    command line (prepare, batch and queue alike) as ONE shell word, so `ssh <host> cd <dir> '&&' {run}` hands the
+    remote shell the exact line; its stdout comes back and the verdicts are written HERE by the same code as a local
+    run (results, marks, durations, queue). The line is quoted for the local shell only (ssh joins its words, the
+    remote shell reads them once). Sending the tree is the step's `before`, which runs here; the remote machine plays
+    the tree it was sent, never a folder of its own. A template without `{run}` = REFUSED before any test. The
+    environment assay gives a step (`ASSAY_LANES`, `ASSAY_TREE`) stays here: a template that needs it names it.
+    A remote machine that cannot run the step (no KVM for a step that boots a machine) exits with the step's
+    `unknown-code`: unknown, never green, never red (`plan::exit_of`, one decision for every kind).
+    Pure (`plan::remote_line`, `plan::remote_refusal`). Tests:
+    `a_remote_step_hands_its_exact_line_as_one_word_and_a_template_without_run_is_refused`,
+    `a_line_sent_through_a_shell_template_prints_what_it_prints_here` (Unix).
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

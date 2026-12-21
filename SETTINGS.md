@@ -97,6 +97,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `only-with` | Steps that must run in the same bench for this one to run. |
 | `mutation` | `judge`: this batch step also judges a mutation; `red-word` in its output = seen. |
 | `red-word` | The word of a red line, recalled before the verdict. |
+| `remote` | C36: WHERE the command runs: a template holding `{run}` (the command line as one shell word), e.g. `ssh build@host cd /srv/x '&&' {run}`; absent = here. The tree is sent by `before`; verdicts are written here. |
 
 A queue's runner prints `assay: <test> green|red|unknown <ms>` per test played, and `assay-red: <test> <message>`
 for the first red line of a test (recalled before the verdict, kept with a flaky test).
