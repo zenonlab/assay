@@ -38,3 +38,17 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
           TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" sh spec/check.sh
+  # A remote runner for a step that boots a virtual machine (BACKLOG: `where github`) needs KVM. GitHub calls nested
+  # virtualization "not officially supported"; this job MEASURES it on the standard Linux runner at every run, never
+  # assumed: the device, then QEMU started with `-accel kvm` (paused by -S, so a live process after 5 s = KVM works).
+  kvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          ls -l /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 > /dev/null
+          set +e; timeout 5 qemu-system-x86_64 -accel kvm -M q35 -m 64 -display none -S; code=$?; set -e
+          test "$code" = 124 && echo "KVM: usable" || { echo "KVM: refused (qemu exit $code)"; exit 1; }
