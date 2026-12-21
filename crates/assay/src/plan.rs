@@ -371,6 +371,41 @@ pub fn remote_refusal(step: &str, template: &str) -> Option<String> {
         .then(|| format!("REFUSED: step {step}: `remote` must hold {REMOTE_RUN} (where the step's command line goes)"))
 }
 
+/// C36: WHICH runs of a step go through `remote`. `All` (default): every run. `Background`: the detached queue only,
+/// so a remote machine that needs minutes to get ready never holds the foreground (it stays here, in its budget).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteFor {
+    All,
+    Background,
+}
+
+/// C36: the step's two templates, decided ONCE when `assay.conf` is read: (foreground runs, detached queue).
+/// WARNING: the split lives here, never as a flag at each call site: five `true`/`false` written in main.rs were
+/// blind to the mutation (2026-12-21); the foreground reads `remote`, the queue `remote_background`, nothing else.
+pub fn remote_split(remote: Option<String>, remote_for: RemoteFor) -> (Option<String>, Option<String>) {
+    match remote_for {
+        RemoteFor::All => (remote.clone(), remote),
+        RemoteFor::Background => (None, remote),
+    }
+}
+
+/// C36: `remote-for all|background` read. Refused by name: another value, `remote-for` without `remote` (it would
+/// say where nothing goes), `background` on a step that has no queue (it would never go anywhere).
+pub fn remote_for_of(step: &str, value: Option<&str>, has_remote: bool, queue: bool) -> Result<RemoteFor, String> {
+    let r = match value {
+        None | Some("all") => RemoteFor::All,
+        Some("background") => RemoteFor::Background,
+        Some(o) => return Err(format!("REFUSED: step {step}: `remote-for {o}`: the values are `all` (default) or `background`")),
+    };
+    if value.is_some() && !has_remote {
+        return Err(format!("REFUSED: step {step}: `remote-for` without `remote` (there is nowhere to send the runs)"));
+    }
+    if r == RemoteFor::Background && !queue {
+        return Err(format!("REFUSED: step {step}: `remote-for background` is for a queue step (only it has a background)"));
+    }
+    Ok(r)
+}
+
 /// Lines kept to SAY why a step went red: the red word, panics, errors. None of them (a runner killed
 /// by its own budget, a crash without a word) ⇒ the last 5 lines: a red is never shown empty.
 /// The verdict line of a mutation the step could not build. WARNING: it MUST carry the mutation and the
@@ -1206,6 +1241,20 @@ mod remote_tests {
         assert_eq!(one_word(word), line, "the remote shell receives the exact line, quotes and $ included");
         assert!(remote_refusal("vm", "ssh host cd /x").unwrap().contains("{run}"));
         assert_eq!(remote_refusal("vm", "ssh host {run}"), None);
+    }
+
+    #[test]
+    fn a_background_only_remote_never_takes_a_foreground_run_and_is_refused_where_it_means_nothing() {
+        let t = Some("sh far.sh {run}".to_string());
+        assert_eq!(remote_split(t.clone(), RemoteFor::All), (t.clone(), t.clone()), "all: every run leaves");
+        assert_eq!(remote_split(t.clone(), RemoteFor::Background), (None, t), "the foreground stays, the queue leaves");
+        assert_eq!(remote_split(None, RemoteFor::All), (None, None), "no template: nothing leaves");
+        assert_eq!(remote_for_of("vm", None, false, true), Ok(RemoteFor::All));
+        assert_eq!(remote_for_of("vm", Some("all"), true, false), Ok(RemoteFor::All));
+        assert_eq!(remote_for_of("vm", Some("background"), true, true), Ok(RemoteFor::Background));
+        assert!(remote_for_of("vm", Some("front"), true, true).unwrap_err().contains("`remote-for front`"));
+        assert!(remote_for_of("vm", Some("all"), false, true).unwrap_err().contains("without `remote`"));
+        assert!(remote_for_of("rust", Some("background"), true, false).unwrap_err().contains("queue step"));
     }
 
     /// The real shell, not a model of it: the line run through `sh -c {run}` says what it says run directly.

@@ -1769,7 +1769,7 @@ fn background(dir: &Path, step: &str) -> i32 {
             return GREEN;
         }
         let _ = b.state.write(assay_state::name::LAST_RUN, &date());
-        let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(std::slice::from_ref(&t)), &st.test_arg, &st.all_args));
+        let line = plan::remote_line(st.remote_background.as_deref(), &plan::command_line(&st.run, Some(std::slice::from_ref(&t)), &st.test_arg, &st.all_args));
         let r = match shell_queue(&b, &st, &line) {
             Ok(r) => r,
             Err(e) => {

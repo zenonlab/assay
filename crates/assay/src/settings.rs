@@ -86,9 +86,12 @@ pub struct StepSettings {
     /// C1 `marks-bases N` (queue step, default `assay_select::MAX_BASES`, 0 refused): at most N selector calls per
     /// pass; past them the smaller groups replay whole. Lower = cheaper selection, more replays.
     pub marks_bases: usize,
-    /// C36 `remote '<template>'`: WHERE the step's command runs (`{run}` = the command line as one shell word,
-    /// `plan::remote_line`); absent = here. Refused without `{run}` (`plan::remote_refusal`).
+    /// C36 `remote '<template>'`: WHERE the step's FOREGROUND runs go (`{run}` = the command line as one shell
+    /// word, `plan::remote_line`); absent = here. Refused without `{run}` (`plan::remote_refusal`). `None` under
+    /// `remote-for background` (`plan::remote_split`): the foreground reads THIS field only.
     pub remote: Option<String>,
+    /// C36: where the DETACHED QUEUE's runs go: `remote`, under `remote-for all` (default) or `background`.
+    pub remote_background: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -185,6 +188,15 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         .into_iter()
         .map(|(n, v)| v.parse().map(|ms| (n.clone(), ms)).map_err(|_| format!("REFUSED: step {}: exception {n} is not a whole number", s.name)))
         .collect::<Result<_, _>>()?;
+    let remote_for = crate::plan::remote_for_of(&s.name, opt(s, "remote-for").as_deref(), s.has("remote"), matches!(kind, Kind::Queue))?;
+    let remote = match opt(s, "remote") {
+        None => None,
+        Some(t) => match crate::plan::remote_refusal(&s.name, &t) {
+            Some(refusal) => return Err(refusal),
+            None => Some(t),
+        },
+    };
+    let (remote, remote_background) = crate::plan::remote_split(remote, remote_for);
     Ok(StepSettings {
         name: s.name.clone(),
         select: select.clone(),
@@ -254,13 +266,8 @@ fn step(s: &Step) -> Result<StepSettings, String> {
             (Some("test"), _) => return Err(format!("REFUSED: step {}: `marks test` is for a queue step (one test = one mark)", s.name)),
             (Some(o), _) => return Err(format!("REFUSED: step {}: `marks {o}`: the values are `test` (default) or `step`", s.name)),
         },
-        remote: match opt(s, "remote") {
-            None => None,
-            Some(t) => match crate::plan::remote_refusal(&s.name, &t) {
-                Some(refusal) => return Err(refusal),
-                None => Some(t),
-            },
-        },
+        remote,
+        remote_background,
         // C1: at most this many selector calls per pass at the `marks test` level (default MAX_BASES).
         marks_bases: match (s.has("marks-bases"), &kind) {
             (false, _) => assay_select::MAX_BASES,

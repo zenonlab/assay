@@ -384,7 +384,10 @@ C36 REMOTE: a step says WHERE its command runs. `remote '<template>'` (absent = 
     environment assay gives a step (`ASSAY_LANES`, `ASSAY_TREE`) stays here: a template that needs it names it.
     A remote machine that cannot run the step (no KVM for a step that boots a machine) exits with the step's
     `unknown-code`: unknown, never green, never red (`plan::exit_of`, one decision for every kind).
-    Pure (`plan::remote_line`, `plan::remote_refusal`). Tests:
+    `remote-for background` (queue step only; `all` = default): the detached queue alone leaves, the foreground stays
+    here in its budget (a remote machine may need minutes to get ready). Refused: another value, without `remote`.
+    Pure (`plan::remote_line`, `plan::remote_refusal`, `plan::remote_split`, `plan::remote_for_of`). Tests:
+    `a_background_only_remote_never_takes_a_foreground_run_and_is_refused_where_it_means_nothing`,
     `a_remote_step_hands_its_exact_line_as_one_word_and_a_template_without_run_is_refused`,
     `a_line_sent_through_a_shell_template_prints_what_it_prints_here` (Unix).
 
