@@ -56,19 +56,21 @@ pub struct Covered {
 
 /// Selection by covered paths. `all_if`: paths that rerun everything (the runner, the shared helper);
 /// `no_effect`: paths that run nothing; `all_word`: the header word meaning "the whole repository".
-/// A changed test file selects itself. A test covering `all_word` is selected as soon as a path with an
+/// A changed test file selects itself, even when `all_if` matches it. A test covering `all_word` is selected as soon as a path with an
 /// effect changed.
 pub fn by_coverage(changed: &[String], tests: &[Covered], all_if: &[String], no_effect: &[String], all_word: &str) -> Choice {
     let mut chosen = BTreeSet::new();
     let mut effect = false;
     for f in changed.iter().filter(|f| !any_of(no_effect, f)) {
         effect = true;
-        if any_of(all_if, f) {
-            return Choice::All;
-        }
+        // A changed test file selects ITSELF, even inside an `all_if` folder (the shared helper's folder): its own
+        // change reaches nobody else. Checked BEFORE `all_if`, or editing one test would replay every test.
         if let Some(t) = tests.iter().find(|t| &t.file == f) {
             chosen.insert(t.name.clone());
             continue;
+        }
+        if any_of(all_if, f) {
+            return Choice::All;
         }
         for t in tests.iter().filter(|t| t.covers.iter().any(|c| c != all_word && matches(c, f))) {
             chosen.insert(t.name.clone());
@@ -78,6 +80,19 @@ pub fn by_coverage(changed: &[String], tests: &[Covered], all_if: &[String], no_
         chosen.extend(tests.iter().filter(|t| t.covers.iter().any(|c| c == all_word)).map(|t| t.name.clone()));
     }
     Choice::These(chosen.into_iter().collect())
+}
+
+/// The changed paths a selector reads: one per line, `\r` and surrounding blanks dropped, empty lines skipped.
+pub fn paths_of(input: &str) -> Vec<String> {
+    input.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+/// A choice on one line: the all-word, or the names joined by one space (empty = nothing to play).
+pub fn choice_line(c: &Choice, all_word: &str) -> String {
+    match c {
+        Choice::All => all_word.to_string(),
+        Choice::These(t) => t.join(" "),
+    }
 }
 
 /// Words following `tag` on every header line that starts with it (`# covers: a b`).
@@ -376,7 +391,8 @@ mod tests {
     #[test]
     fn coverage_selection_equals_the_brute_force_on_twenty_thousand_random_cases() {
         let mut g = Gen(0xD1B5_4A32_D192_ED03);
-        let (all_if, no_effect, word) = (vec!["tests/run.sh".to_string()], vec!["*.md".to_string()], "all");
+        // `all_if` also matches every test file: a changed test must still select only itself.
+        let (all_if, no_effect, word) = (vec!["tests/*".to_string()], vec!["*.md".to_string()], "all");
         let paths = ["src/a.rs", "src/b/c.rs", "src/b/d.css", "doc/x.md", "tests/run.sh", "tools/t.sh", "Cargo.lock"];
         let covers = ["src", "src/b", "*.css", "src/a.rs", "tools", "all"];
         let (mut all, mut some, mut none) = (0, 0, 0);
@@ -392,7 +408,8 @@ mod tests {
                 .map(|_| if g.below(5) == 0 { tests[g.below(tests.len())].file.clone() } else { paths[g.below(paths.len())].to_string() })
                 .collect();
             let effect: Vec<&String> = changed.iter().filter(|f| !no_effect.iter().any(|m| matches(m, f))).collect();
-            let want = if effect.iter().any(|f| all_if.iter().any(|m| matches(m, f))) {
+            let is_test = |f: &String| tests.iter().any(|o| &o.file == f);
+            let want = if effect.iter().any(|f| !is_test(f) && all_if.iter().any(|m| matches(m, f))) {
                 Choice::All
             } else {
                 let reached = |t: &Covered| {
@@ -640,5 +657,14 @@ mod tests {
         assert_eq!(by_crates(&v(&["crates/alone/src/lib.rs"]), &crates, &neutral), Choice::These(v(&["alone"])));
         assert_eq!(by_crates(&v(&["Cargo.lock"]), &crates, &neutral), Choice::All, "outside every crate: all");
         assert_eq!(by_crates(&v(&["crates/cli/NOTES.md"]), &crates, &neutral), Choice::These(vec![]));
+    }
+
+    #[test]
+    fn given_paths_are_read_line_by_line_and_a_choice_prints_on_one_line() {
+        assert_eq!(paths_of("a.sh\r\n\n  b/c.rs \n"), vec!["a.sh".to_string(), "b/c.rs".to_string()]);
+        assert!(paths_of("\n \n").is_empty());
+        assert_eq!(choice_line(&Choice::All, "tout"), "tout");
+        assert_eq!(choice_line(&Choice::These(vec!["12-x".into(), "7-y".into()]), "tout"), "12-x 7-y");
+        assert_eq!(choice_line(&Choice::These(vec![]), "tout"), "");
     }
 }

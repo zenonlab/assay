@@ -367,3 +367,22 @@ fn red_message_chars(c: &assay_config::Config) -> Result<usize, String> {
         n => Ok(n as usize),
     }
 }
+
+impl Settings {
+    /// The step named `name`, or none: the ONE lookup of a step by name (C17), never a `find` copied at each command.
+    pub fn step(&self, name: &str) -> Option<&StepSettings> {
+        self.steps.iter().find(|x| x.name == name)
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    /// A step is found by its exact name only. Sabotage: `==` turned to `!=` hands the other step.
+    #[test]
+    fn a_step_is_found_by_its_exact_name_and_only_it() {
+        let s = super::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
+        assert_eq!(s.step("build").map(|x| x.name.as_str()), Some("build"));
+        assert_eq!(s.step("test").map(|x| x.name.as_str()), Some("test"));
+        assert!(s.step("tes").is_none() && s.step("").is_none(), "a near name is no step");
+    }
+}

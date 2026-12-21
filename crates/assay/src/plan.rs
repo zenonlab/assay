@@ -1004,6 +1004,29 @@ mod result_args_tests {
     }
 }
 
+/// C3 `assay select <step>`: exactly one word, the step; the changed paths come on stdin, never as arguments (a
+/// path list on a command line has no end a shell keeps).
+pub fn select_args(a: &[String]) -> Option<&str> {
+    match a {
+        [step] => Some(step.as_str()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod select_args_tests {
+    use super::select_args;
+
+    /// Sabotage: any count of words accepted, or the step taken from the wrong place.
+    #[test]
+    fn a_selection_names_one_step_or_is_refused() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert_eq!(select_args(&v(&["statique"])), Some("statique"));
+        assert_eq!(select_args(&v(&[])), None, "no step: refused");
+        assert_eq!(select_args(&v(&["statique", "a.sh"])), None, "paths come on stdin, never as arguments");
+    }
+}
+
 /// C31: which detached bench `assay stop` ends. `held`: the body's kernel lock (Some(true) held, Some(false) free,
 /// None unreadable); `pid`: the run it wrote UNDER that lock. Ok(None) = nothing running; a pid is trusted only while
 /// the lock is held (a free lock means its writer is dead and the number may be anyone's now).

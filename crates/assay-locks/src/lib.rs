@@ -369,7 +369,10 @@ fn segments(code: &str) -> Vec<String> {
         } else if c == '\'' && !dq {
             sq = !sq;
         }
-        let cut = !dq && !sq && matches!(c, ';' | '|' | '&' | '{' | '(' | ')' | '}');
+        // WARNING: the `&` of a redirection (`8>&-`, `2>&1`, `<&3`, `&>f`) is never a cut: cutting there hid every
+        // `exec N>&-` release, the lock stayed held to the end of the script (public CI red, 2026-12-21).
+        let redirection = c == '&' && (i > 0 && matches!(v[i - 1], '>' | '<') || v.get(i + 1) == Some(&'>'));
+        let cut = !dq && !sq && !redirection && matches!(c, ';' | '|' | '&' | '{' | '(' | ')' | '}');
         if cut {
             if !cur.trim().is_empty() {
                 out.push(std::mem::take(&mut cur));
@@ -756,6 +759,16 @@ mod tests {
     fn a_shared_lock_never_covers_an_exclusive_act() {
         assert_eq!(run("exec 8> \"$Z/.verrou\"\nflock -w 5 -s 8\nrm -rf \"$Z\"\ncargo build\n"), vec![("R2", 3)]);
         assert!(run("exec 8> \"$Z/.verrou\"\nflock -w 5 -x 8\nrm -rf \"$Z\"\ncargo build\n").is_empty());
+    }
+
+    /// The `&` of a redirection stays inside its command; a background `&` and `&&` still cut. Sabotage: `&` cut
+    /// everywhere (the original), `exec 8>&-` never released anything.
+    #[test]
+    fn a_redirection_ampersand_never_cuts_a_command() {
+        let s = |c: &str| segments(c).iter().map(|x| x.trim().to_string()).collect::<Vec<String>>();
+        assert_eq!(s("exec 8>&-; x"), vec!["exec 8>&-", "x"]);
+        assert_eq!(s("a 2>&1 && b &>f"), vec!["a 2>&1", "b &>f"]);
+        assert_eq!(s("a <&3 & b"), vec!["a <&3", "b"]);
     }
 
     #[test]

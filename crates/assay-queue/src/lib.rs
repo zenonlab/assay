@@ -234,6 +234,83 @@ impl Memory {
     }
 }
 
+/// What the machine says when a build asks the bench for room (C33). Read by the project's script (its service
+/// manager), never guessed: the shared resource is up, a foreground bench is live, that live bench has already
+/// started the resource (it needs it: never taken away), the background queue runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomFacts {
+    pub resource_up: bool,
+    pub live_bench: bool,
+    pub started_by_live: bool,
+    pub queue_running: bool,
+}
+
+/// Who asks: `bench` = the bench's own build (a live bench that has not started the resource yet may lose an idle
+/// one left by an earlier bench), `short` = memory is short (only then is anything stopped).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomAsk {
+    pub bench: bool,
+    pub short: bool,
+}
+
+/// What the script does, in this order. `StopResource` is done only under the resource's own lock, taken without
+/// waiting by the script: a player holding it keeps the resource (I/O, never decided here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomAct {
+    StopQueue,
+    StopResource,
+}
+
+impl RoomAct {
+    /// The word `assay make-room` prints for the script (one act per line, in order).
+    pub fn word(self) -> &'static str {
+        match self {
+            RoomAct::StopQueue => "stop-queue",
+            RoomAct::StopResource => "stop-resource",
+        }
+    }
+}
+
+/// MAKE ROOM (C33): a resource that is down frees nothing; a live bench keeps the resource it started (its queue
+/// yields when memory is short and the ask is its own); the queue yields only when memory is short; otherwise the
+/// idle resource is stopped. WARNING: never stop a resource a live bench has started (its placements are lost,
+/// bench UNKNOWN: paid three times on 07/12/2026).
+pub fn make_room(f: RoomFacts, a: RoomAsk) -> Vec<RoomAct> {
+    if !f.resource_up {
+        return vec![];
+    }
+    if f.live_bench && (!a.bench || !a.short || f.started_by_live) {
+        return if a.bench && a.short && f.queue_running { vec![RoomAct::StopQueue] } else { vec![] };
+    }
+    let mut acts = vec![];
+    if f.queue_running {
+        if !a.short {
+            return acts;
+        }
+        acts.push(RoomAct::StopQueue);
+    }
+    acts.push(RoomAct::StopResource);
+    acts
+}
+
+/// `assay make-room` words: facts and ask as present words (`up live started queue bench short`), any other word
+/// refused by name.
+pub fn room_words(words: &[String]) -> Result<(RoomFacts, RoomAsk), String> {
+    let (mut f, mut a) = (RoomFacts::default(), RoomAsk::default());
+    for w in words {
+        match w.as_str() {
+            "up" => f.resource_up = true,
+            "live" => f.live_bench = true,
+            "started" => f.started_by_live = true,
+            "queue" => f.queue_running = true,
+            "bench" => a.bench = true,
+            "short" => a.short = true,
+            other => return Err(format!("REFUSED: make-room knows up, live, started, queue, bench, short, not \"{other}\"")),
+        }
+    }
+    Ok((f, a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +540,56 @@ mod tests {
         assert!(m.flaky_fixed("z", "the wait was too short").is_err());
         assert_eq!(m.flaky_fixed("a", "the wait was too short").unwrap(), "a k d msg ; cause: the wait was too short");
         assert!(m.flaky.is_empty());
+    }
+
+    /// C33 against the original shell policy, written as its own truth table (each of the 64 cases).
+    #[test]
+    fn make_room_equals_the_original_idle_stop_policy_on_every_case() {
+        let (mut none, mut queue, mut res, mut both) = (0, 0, 0, 0);
+        for n in 0..64u32 {
+            let b = |i: u32| n & (1 << i) != 0;
+            let f = RoomFacts { resource_up: b(0), live_bench: b(1), started_by_live: b(2), queue_running: b(3) };
+            let a = RoomAsk { bench: b(4), short: b(5) };
+            // The original script, step by step: `systemctl is-active arch-apercu || exit 0`, then the live bench
+            // branch, then the queue branch, then the stop under the lock.
+            let want: Vec<RoomAct> = if !f.resource_up {
+                vec![]
+            } else if f.live_bench && !(a.bench && a.short && !f.started_by_live) {
+                if a.bench && a.short && f.queue_running { vec![RoomAct::StopQueue] } else { vec![] }
+            } else if f.queue_running && !a.short {
+                vec![]
+            } else if f.queue_running {
+                vec![RoomAct::StopQueue, RoomAct::StopResource]
+            } else {
+                vec![RoomAct::StopResource]
+            };
+            let got = make_room(f, a);
+            assert_eq!(got, want, "case {n}: {f:?} {a:?}");
+            match got.as_slice() {
+                [] => none += 1,
+                [RoomAct::StopQueue] => queue += 1,
+                [RoomAct::StopResource] => res += 1,
+                _ => both += 1,
+            }
+        }
+        assert!(none > 0 && queue > 0 && res > 0 && both > 0, "{none} {queue} {res} {both}");
+    }
+
+    #[test]
+    fn a_live_bench_keeps_the_resource_it_started_and_only_its_queue_yields() {
+        let live = RoomFacts { resource_up: true, live_bench: true, started_by_live: true, queue_running: true };
+        assert_eq!(make_room(live, RoomAsk { bench: true, short: true }), vec![RoomAct::StopQueue]);
+        assert_eq!(make_room(live, RoomAsk { bench: false, short: true }), vec![]);
+        // Before its start step, the resource is an earlier bench's, idle: stopped for the bench's own build.
+        let before = RoomFacts { started_by_live: false, queue_running: false, ..live };
+        assert_eq!(make_room(before, RoomAsk { bench: true, short: true }), vec![RoomAct::StopResource]);
+        assert_eq!(make_room(RoomFacts::default(), RoomAsk { bench: true, short: true }), vec![]);
+        let idle = RoomFacts { resource_up: true, ..RoomFacts::default() };
+        assert_eq!(make_room(idle, RoomAsk::default()), vec![RoomAct::StopResource]);
+        let queued = RoomFacts { queue_running: true, ..idle };
+        assert_eq!(make_room(queued, RoomAsk::default()), vec![]);
+        assert_eq!(room_words(&v(&["up", "short"])), Ok((idle, RoomAsk { bench: false, short: true })));
+        assert!(room_words(&v(&["up", "later"])).unwrap_err().contains("\"later\""));
+        assert_eq!((RoomAct::StopQueue.word(), RoomAct::StopResource.word()), ("stop-queue", "stop-resource"));
     }
 }

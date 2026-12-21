@@ -39,7 +39,10 @@ C2  Code key = the tree WITHOUT the paths declared neutral (bench lists, docs): 
     never a "fix" (neither for flaky detection nor for repair).
 C3  PURE selection per step from the changed paths: by covered paths in test headers (path, directory,
     pattern `*.css`, the project's "all" word); by the Cargo crate graph (touched crate + its dependents);
-    when in doubt, EVERYTHING; paths without effect (`*.md`) run nothing.
+    when in doubt, EVERYTHING; paths without effect (`*.md`) run nothing. A changed test file selects only
+    itself, even inside a path that selects everything (the shared helper's folder). `assay select <step>` gives
+    the step's choice for paths read on stdin, on one line (names, or the all word): a pre-commit asks the bench's
+    own selector, never a copy of it (test `given_paths_are_read_line_by_line_and_a_choice_prints_on_one_line`).
     The crate selection equals a brute-force oracle on 20,000 random workspaces (it never skips a test that
     can go red, never plays one that cannot), and this repository's own reference scenarios
     (`crates/assay-select/scenarios.txt`) replay against its real manifests: a widened line is red until
@@ -312,6 +315,16 @@ C32 LOCK DISCIPLINE: `assay locks [<script>...]` judges the shell scripts of a p
     `a_shared_lock_never_covers_an_exclusive_act`, `a_release_that_leaves_never_changes_the_path_that_goes_on`,
     `every_wait_ends_and_every_lock_is_declared`, `a_needs_lock_region_is_held_inside_and_judged_at_each_call`,
     `two_locks_in_opposite_orders_are_a_deadlock`, `declarations_refuse_what_they_cannot_mean`.
+C33 MAKE ROOM: when a build asks the bench for room, `assay make-room <words>` decides what to stop; the project's
+    script reads the facts from its service manager and does the acts. Words: `up` (the shared resource runs), `live`
+    (a foreground bench is live), `started` (that live bench already started the resource), `queue` (the background
+    queue runs), `bench` (the ask is the bench's own build), `short` (memory is short); any other word is refused by
+    name. Output, in order: `stop-queue`, `stop-resource`. A resource that is down frees nothing; a live bench keeps
+    a resource it started (only its queue yields, when memory is short and the ask is its own); the queue yields
+    only when memory is short; otherwise the idle resource is stopped, by the script under the resource's own lock
+    taken without waiting. A pure function (`assay_queue::make_room`), equal to the original shell policy on all 64
+    cases. Tests: `make_room_equals_the_original_idle_stop_policy_on_every_case`,
+    `a_live_bench_keeps_the_resource_it_started_and_only_its_queue_yields`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

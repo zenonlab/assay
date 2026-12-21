@@ -45,6 +45,12 @@ exclusive is needed), a lock on an undeclared file, two locks taken in opposite 
 a lock in a repository without `.assay-locks` is red (C32, C21 of
 [CONTRACT.md](CONTRACT.md)).
 
+## Selection and room, asked by a project's scripts
+`assay select <step>` reads changed paths on stdin and prints the step's choice on one line: a pre-commit asks
+the bench's own selector, never a copy of it (C3). `assay make-room <facts>` answers what to stop when a build
+needs memory (`stop-queue`, `stop-resource`) from facts the project's script read (`up live started queue bench
+short`): the script does the acts, the decision is assay's (C33).
+
 ## Coding-agent hooks
 `assay agent <pre|post|post-failure|stop|start> --harness claude|codex|gemini`, wired as the harness's hooks
 (pre/post tool use on its shell tool, stop, session start). It refuses a test run again on code that has not

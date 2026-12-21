@@ -240,6 +240,11 @@ fn selector_refusal(step: &str, r: &assay_os::Ran, limit_ms: u64) -> String {
 
 fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, String> {
     let Some(paths) = changed(b, base) else { return Ok(Choice::All) };
+    select_paths(b, st, paths, base)
+}
+
+/// The step's selector on given paths: a bench pass (paths from git) and `assay select` (paths on stdin) share it.
+fn select_paths(b: &Bench, st: &StepSettings, paths: Vec<String>, base: Option<&str>) -> Result<Choice, String> {
     match &st.select {
         Select::Always => Ok(Choice::All),
         Select::Covers => Ok(assay_select::by_coverage(&paths, &covered(b, st)?.into_iter().map(|c| c.0).collect::<Vec<_>>(), &st.all_if, &st.no_effect, &st.all_word)),
@@ -253,6 +258,37 @@ fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, St
                 return Err(selector_refusal(&st.name, &r, st.limit_ms));
             }
             Ok(assay_select::by_command(&r.output, &st.all_word))
+        }
+    }
+}
+
+/// `assay select <step>`: the step's choice for the paths given on stdin (a pre-commit asks it of its staged paths),
+/// one line: the names, or the all-word. The bench's own selector, never a copy kept by the project (C3).
+fn select_cmd(dir: &Path, step: &str) -> i32 {
+    let (root, state, s) = match load(dir) {
+        Ok(x) => x,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let Some(st) = s.step(step).cloned() else {
+        say(&format!("REFUSED: unknown step {step}"));
+        return REFUSED;
+    };
+    let mut input = String::new();
+    if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input) {
+        say(&format!("REFUSED: changed paths not read ({e})"));
+        return REFUSED;
+    }
+    match select_paths(&Bench::new(root, state, s), &st, assay_select::paths_of(&input), None) {
+        Ok(c) => {
+            say(&assay_select::choice_line(&c, &st.all_word));
+            GREEN
+        }
+        Err(e) => {
+            say(&e);
+            REFUSED
         }
     }
 }
@@ -793,7 +829,7 @@ fn finish(b: &mut Bench, code: i32) -> i32 {
         // suite of a commit ran). `background` re-measures the tree after each test (C12).
         let commit = b.tree.clone();
         if !commit.is_empty() && full_due(&b.state, &commit, assay_os::now(), b.s.quota.ratio) {
-            if let Some(st) = b.s.steps.iter().find(|s| s.name == step).cloned() {
+            if let Some(st) = b.s.step(&step).cloned() {
                 if let Ok(all) = universe(b, &st) {
                     let mut m = memory(&b.state);
                     for (c, _) in all {
@@ -1360,7 +1396,7 @@ fn between_on(dir: &Path, step: &str, test: &str, input: &str) -> i32 {
             return REFUSED;
         }
     };
-    let Some(st) = s.steps.iter().find(|x| x.name == step).cloned() else {
+    let Some(st) = s.step(step).cloned() else {
         say(&format!("REFUSED: unknown step {step}"));
         return REFUSED;
     };
@@ -1503,7 +1539,7 @@ fn background(dir: &Path, step: &str) -> i32 {
             return REFUSED;
         }
     };
-    let Some(st) = s.steps.iter().find(|x| x.name == step).cloned() else { return REFUSED };
+    let Some(st) = s.step(step).cloned() else { return REFUSED };
     let Ok(Some(lock)) = assay_os::try_lock(&state.path(assay_state::name::BACKGROUND_LOCK)) else { return GREEN };
     let mut b = Bench::new(root, state, s);
     if measure(&mut b).is_err() {
@@ -2108,6 +2144,27 @@ fn main() {
         Some("gates") => gates(&dir, &args[1..]),
         Some("copies") => copies(&dir, &args[1..]),
         Some("locks") => locks(&dir, &args[1..]),
+        // C3: a step's choice for given paths (a pre-commit), the selector of the bench itself.
+        Some("select") => match plan::select_args(&args[1..]) {
+            Some(step) => select_cmd(&dir, step),
+            None => {
+                say("REFUSED: the form is `assay select <step>`, changed paths on stdin");
+                REFUSED
+            }
+        },
+        // C33: a build asks for room; the project's script gives the facts it read, assay answers the acts in order.
+        Some("make-room") => match assay_queue::room_words(&args[1..]) {
+            Ok((facts, ask)) => {
+                for act in assay_queue::make_room(facts, ask) {
+                    println!("{}", act.word());
+                }
+                GREEN
+            }
+            Err(e) => {
+                say(&e);
+                REFUSED
+            }
+        },
         Some("check") => match load(&dir) {
             Ok(_) => {
                 say("assay.conf read whole: OK");
