@@ -1004,11 +1004,13 @@ mod result_args_tests {
     }
 }
 
-/// C3 `assay select <step>`: exactly one word, the step; the changed paths come on stdin, never as arguments (a
-/// path list on a command line has no end a shell keeps).
-pub fn select_args(a: &[String]) -> Option<&str> {
+/// C3 `assay select <step> [--tree <tree>]`: the step, and the tree whose headers and manifests to read (absent: the
+/// folder's tree, measured); the changed paths come on stdin, never as arguments (a path list on a command line has
+/// no end a shell keeps).
+pub fn select_args(a: &[String]) -> Option<(&str, Option<&str>)> {
     match a {
-        [step] => Some(step.as_str()),
+        [step] => Some((step.as_str(), None)),
+        [step, flag, tree] if flag == "--tree" => Some((step.as_str(), Some(tree.as_str()))),
         _ => None,
     }
 }
@@ -1021,7 +1023,9 @@ mod select_args_tests {
     #[test]
     fn a_selection_names_one_step_or_is_refused() {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-        assert_eq!(select_args(&v(&["statique"])), Some("statique"));
+        assert_eq!(select_args(&v(&["statique"])), Some(("statique", None)));
+        assert_eq!(select_args(&v(&["statique", "--tree", "HEAD"])), Some(("statique", Some("HEAD"))));
+        assert_eq!(select_args(&v(&["statique", "--free", "HEAD"])), None, "only --tree names the tree");
         assert_eq!(select_args(&v(&[])), None, "no step: refused");
         assert_eq!(select_args(&v(&["statique", "a.sh"])), None, "paths come on stdin, never as arguments");
     }

@@ -265,13 +265,13 @@ fn select_paths(b: &Bench, st: &StepSettings, paths: Vec<String>, base: Option<&
 
 /// `assay select <step>`: the step's choice for the paths given on stdin (a pre-commit asks it of its staged paths),
 /// one line: the names, or the all-word. The bench's own selector, never a copy kept by the project (C3).
-fn select_cmd(dir: &Path, step: &str) -> i32 {
+fn select_cmd(dir: &Path, step: &str, tree: Option<&str>) -> i32 {
     let mut input = String::new();
     if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input) {
         say(&format!("REFUSED: changed paths not read ({e})"));
         return REFUSED;
     }
-    match select_on(dir, step, &input) {
+    match select_on(dir, step, tree, &input) {
         Ok(line) => {
             say(&line);
             GREEN
@@ -283,14 +283,18 @@ fn select_cmd(dir: &Path, step: &str) -> i32 {
     }
 }
 
-/// The line `assay select` prints. WARNING: the selector reads test headers and manifests IN THE TREE of the
-/// folder, so the tree is measured first (`measure`); an empty tree made every selection fail at `git ls-tree`
-/// (2026-12-21, the pre-commit of a project refused every commit).
-fn select_on(dir: &Path, step: &str, input: &str) -> Result<String, String> {
+/// The line `assay select` prints. WARNING: the selector reads test headers and manifests IN A TREE: the one given
+/// (`--tree`: a check that reads HEAD only, 2.2 s saved per call in a mirror whose index caches nothing), else the
+/// folder's tree, measured first (`measure`); an empty tree made every selection fail at `git ls-tree` (2026-12-21,
+/// the pre-commit of a project refused every commit).
+fn select_on(dir: &Path, step: &str, tree: Option<&str>, input: &str) -> Result<String, String> {
     let (root, state, s) = load(dir)?;
     let st = s.step(step).cloned().ok_or_else(|| format!("REFUSED: unknown step {step}"))?;
     let mut b = Bench::new(root, state, s);
-    measure(&mut b)?;
+    match tree {
+        Some(t) => b.tree = t.to_string(),
+        None => measure(&mut b)?,
+    }
     Ok(assay_select::choice_line(&select_paths(&b, &st, assay_select::paths_of(input), None)?, &st.all_word))
 }
 
@@ -2147,9 +2151,9 @@ fn main() {
         Some("locks") => locks(&dir, &args[1..]),
         // C3: a step's choice for given paths (a pre-commit), the selector of the bench itself.
         Some("select") => match plan::select_args(&args[1..]) {
-            Some(step) => select_cmd(&dir, step),
+            Some((step, tree)) => select_cmd(&dir, step, tree),
             None => {
-                say("REFUSED: the form is `assay select <step>`, changed paths on stdin");
+                say("REFUSED: the form is `assay select <step> [--tree <tree>]`, changed paths on stdin");
                 REFUSED
             }
         },
@@ -2194,11 +2198,21 @@ mod tests {
     #[test]
     fn a_selection_for_given_paths_reads_the_measured_tree() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let line = super::select_on(dir, "test", "crates/assay-os/src/lib.rs\n").expect("selection");
+        let line = super::select_on(dir, "test", None, "crates/assay-os/src/lib.rs\n").expect("selection");
         let names: Vec<&str> = line.split(' ').collect();
         assert!(names.contains(&"assay-os") && names.contains(&"assay"), "{line}");
         assert!(!names.contains(&"assay-config"), "a crate that cannot see the change stays out: {line}");
-        assert!(super::select_on(dir, "nope", "").unwrap_err().contains("unknown step nope"));
+        assert!(super::select_on(dir, "nope", None, "").unwrap_err().contains("unknown step nope"));
+    }
+
+    /// C3 `assay select <step> --tree <tree>`: the headers and manifests of THAT tree are read, nothing measured; an
+    /// unknown tree is refused by name. Sabotage: the given tree ignored (the folder measured, 2.2 s in a mirror).
+    #[test]
+    fn a_selection_in_a_given_tree_reads_that_tree() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let given = super::select_on(dir, "test", Some("HEAD"), "crates/assay-os/src/lib.rs\n").expect("given tree");
+        assert!(given.split(' ').any(|n| n == "assay-os") && !given.split(' ').any(|n| n == "assay-config"), "a given tree is read: {given}");
+        assert!(super::select_on(dir, "test", Some("no-such-tree"), "x\n").is_err(), "an unknown tree is refused by name");
     }
 
     /// C11 played for real: the front lock held by a live bench says « held », released (the bench ended or died:
