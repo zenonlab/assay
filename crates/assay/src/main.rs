@@ -182,9 +182,11 @@ fn changed(b: &Bench, base: Option<&str>) -> Option<Vec<String>> {
 /// The test files of a step, with their header.
 fn covered(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Option<u64>)>, String> {
     let files = assay_git::files(&b.root, &b.tree)?;
+    let picked: Vec<String> = files.iter().filter(|(p, _)| st.tests.iter().any(|t| assay_select::matches(t, p))).map(|(p, _)| p.clone()).collect();
+    // One read for every header (`show_all`), never one git process per test file.
+    let texts = assay_git::show_all(&b.root, &b.tree, &picked)?;
     let mut out = Vec::new();
-    for (p, _) in files.iter().filter(|(p, _)| st.tests.iter().any(|t| assay_select::matches(t, p))) {
-        let text = assay_git::show(&b.root, &b.tree, p).unwrap_or_default();
+    for (p, text) in picked.iter().zip(texts) {
         let name = Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let ceiling = if st.ceiling_tag.is_empty() { None } else { assay_select::header_seconds(&text, &st.ceiling_tag) };
         out.push((Covered { name, file: p.clone(), covers: assay_select::header_words(&text, &st.covers_tag) }, ceiling));
@@ -207,13 +209,12 @@ fn universe(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Option<u64>)>,
 
 fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
     let files = assay_git::files(&b.root, &b.tree)?;
-    Ok(files
+    let picked: Vec<String> = files.iter().filter(|(p, _)| st.manifests.iter().any(|m| assay_select::matches(m, p))).map(|(p, _)| p.clone()).collect();
+    let texts = assay_git::show_all(&b.root, &b.tree, &picked)?;
+    Ok(picked
         .iter()
-        .filter(|(p, _)| st.manifests.iter().any(|m| assay_select::matches(m, p)))
-        .map(|(p, _)| {
-            let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-            assay_select::read_manifest(dir, &assay_git::show(&b.root, &b.tree, p).unwrap_or_default())
-        })
+        .zip(texts)
+        .map(|(p, text)| assay_select::read_manifest(p.rsplit_once('/').map(|(d, _)| d).unwrap_or(""), &text))
         .collect())
 }
 

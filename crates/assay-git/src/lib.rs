@@ -99,6 +99,49 @@ pub fn show(root: &Path, tree: &str, path: &str) -> Result<String, String> {
     output(c, "show")
 }
 
+/// Content of each of `paths` in a tree, in order, read by ONE `git cat-file --batch`; a path absent from the tree
+/// reads empty. WARNING: never one `show` per file in a loop: one process costs ~20 ms on Windows, 186 test headers
+/// made `assay select` take 4.3 s and a pre-commit pass its 10 s (2026-12-21). Text trimmed at the end like `show`.
+pub fn show_all(root: &Path, tree: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    use std::io::{Read, Write};
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut c = git(root);
+    c.args(["cat-file", "--batch"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    let mut child = c.spawn().map_err(|e| format!("REFUSED: git not found for cat-file ({e})"))?;
+    let asked: String = paths.iter().map(|p| format!("{tree}:{p}\n")).collect();
+    let mut input = child.stdin.take().ok_or("REFUSED: git cat-file: no input")?;
+    // Written from its own thread: git answers while it reads, a full output pipe would block a single writer.
+    let writer = std::thread::spawn(move || input.write_all(asked.as_bytes()));
+    let mut out = Vec::new();
+    child.stdout.take().ok_or("REFUSED: git cat-file: no output")?.read_to_end(&mut out).map_err(|e| format!("REFUSED: git cat-file read ({e})"))?;
+    let _ = writer.join();
+    if !child.wait().map_err(|e| format!("REFUSED: git cat-file ({e})"))?.success() {
+        return Err("REFUSED: git cat-file failed".into());
+    }
+    parse_batch(&out, paths.len())
+}
+
+/// The answers of `git cat-file --batch`: `<oid> <type> <size>` then the bytes and a newline, or `<name> missing`.
+fn parse_batch(out: &[u8], n: usize) -> Result<Vec<String>, String> {
+    let (mut at, mut texts) = (0, Vec::with_capacity(n));
+    while texts.len() < n {
+        let end = out[at..].iter().position(|&b| b == b'\n').map(|k| at + k).ok_or("REFUSED: git cat-file: answer cut short")?;
+        let head = String::from_utf8_lossy(&out[at..end]).to_string();
+        at = end + 1;
+        if head.ends_with(" missing") || head.ends_with(" ambiguous") {
+            texts.push(String::new());
+            continue;
+        }
+        let size: usize = head.rsplit(' ').next().and_then(|s| s.parse().ok()).ok_or_else(|| format!("REFUSED: git cat-file: unread answer {head}"))?;
+        let body = out.get(at..at + size).ok_or("REFUSED: git cat-file: content cut short")?;
+        texts.push(String::from_utf8_lossy(body).trim_end().to_string());
+        at += size + 1;
+    }
+    Ok(texts)
+}
+
 /// Current commit (`HEAD`).
 pub fn head(root: &Path) -> Result<String, String> {
     let mut c = git(root);
@@ -289,6 +332,26 @@ mod tests {
         assert_eq!(std::fs::read_to_string(copy.join("c.txt")).unwrap(), "c1");
         assert_eq!(tree(&copy, &tmp).unwrap(), t2, "the copy measures as the very tree");
         assert!(live.join("c.txt").exists() && !live.join("b.txt").exists(), "the working folder is untouched");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// One batch reads what one `show` per file read, in order, an absent path empty. Sabotage: the size or the
+    /// newline after a content miscounted shifts every later answer.
+    #[test]
+    fn one_batch_reads_what_one_show_per_file_read() {
+        let d = std::env::temp_dir().join(format!("assay-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("t")).unwrap();
+        assert!(git(&d).args(["init", "-q"]).output().unwrap().status.success());
+        std::fs::write(d.join("t/a.sh"), "# covers: x\nline two\n\n").unwrap();
+        std::fs::write(d.join("b.toml"), "[package]\nname = \"b\"").unwrap();
+        let t = tree(&d, &throwaway_index(&d.join(".git"))).unwrap();
+        let p = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        let got = show_all(&d, &t, &p(&["t/a.sh", "gone.txt", "b.toml"])).unwrap();
+        assert_eq!(got, vec![show(&d, &t, "t/a.sh").unwrap(), String::new(), show(&d, &t, "b.toml").unwrap()]);
+        assert_eq!(got[0], "# covers: x\nline two");
+        assert!(show_all(&d, &t, &[]).unwrap().is_empty());
+        assert!(parse_batch(b"abc blob 5\nab", 1).is_err(), "a content cut short is refused, never read as empty");
         let _ = std::fs::remove_dir_all(&d);
     }
 
