@@ -182,9 +182,10 @@ fn changed(b: &Bench, base: Option<&str>) -> Option<Vec<String>> {
 /// The test files of a step, with their header.
 fn covered(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Option<u64>)>, String> {
     let files = assay_git::files(&b.root, &b.tree)?;
-    let picked: Vec<String> = files.iter().filter(|(p, _)| st.tests.iter().any(|t| assay_select::matches(t, p))).map(|(p, _)| p.clone()).collect();
-    // One read for every header (`show_all`), never one git process per test file.
-    let texts = assay_git::show_all(&b.root, &b.tree, &picked)?;
+    let (picked, ids): (Vec<String>, Vec<String>) = files.into_iter().filter(|(p, _)| st.tests.iter().any(|t| assay_select::matches(t, p))).unzip();
+    // One read for every header, by object id (`show_objects`): never one git process per test file, never a
+    // `<tree>:<path>` name that walks the tree again for each.
+    let texts = assay_git::show_objects(&b.root, &ids)?;
     let mut out = Vec::new();
     for (p, text) in picked.iter().zip(texts) {
         let name = Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -209,8 +210,8 @@ fn universe(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Option<u64>)>,
 
 fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
     let files = assay_git::files(&b.root, &b.tree)?;
-    let picked: Vec<String> = files.iter().filter(|(p, _)| st.manifests.iter().any(|m| assay_select::matches(m, p))).map(|(p, _)| p.clone()).collect();
-    let texts = assay_git::show_all(&b.root, &b.tree, &picked)?;
+    let (picked, ids): (Vec<String>, Vec<String>) = files.into_iter().filter(|(p, _)| st.manifests.iter().any(|m| assay_select::matches(m, p))).unzip();
+    let texts = assay_git::show_objects(&b.root, &ids)?;
     Ok(picked
         .iter()
         .zip(texts)

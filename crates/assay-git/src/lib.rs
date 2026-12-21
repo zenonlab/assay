@@ -103,14 +103,24 @@ pub fn show(root: &Path, tree: &str, path: &str) -> Result<String, String> {
 /// reads empty. WARNING: never one `show` per file in a loop: one process costs ~20 ms on Windows, 186 test headers
 /// made `assay select` take 4.3 s and a pre-commit pass its 10 s (2026-12-21). Text trimmed at the end like `show`.
 pub fn show_all(root: &Path, tree: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    cat_batch(root, paths.iter().map(|p| format!("{tree}:{p}\n")).collect(), paths.len())
+}
+
+/// Content of each object of `ids` (as `files` gives them), in order, by ONE `git cat-file --batch`. WARNING: when
+/// the ids are known, ask by id, never `show_all`: a `<tree>:<path>` name walks the tree again for each file, 1.8 s
+/// for 186 headers through a mirrored Windows drive against 0.2 s by id (2026-12-21, a pre-commit past its 10 s).
+pub fn show_objects(root: &Path, ids: &[String]) -> Result<Vec<String>, String> {
+    cat_batch(root, ids.iter().map(|o| format!("{o}\n")).collect(), ids.len())
+}
+
+fn cat_batch(root: &Path, asked: String, n: usize) -> Result<Vec<String>, String> {
     use std::io::{Read, Write};
-    if paths.is_empty() {
+    if n == 0 {
         return Ok(vec![]);
     }
     let mut c = git(root);
     c.args(["cat-file", "--batch"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
     let mut child = c.spawn().map_err(|e| format!("REFUSED: git not found for cat-file ({e})"))?;
-    let asked: String = paths.iter().map(|p| format!("{tree}:{p}\n")).collect();
     let mut input = child.stdin.take().ok_or("REFUSED: git cat-file: no input")?;
     // Written from its own thread: git answers while it reads, a full output pipe would block a single writer.
     let writer = std::thread::spawn(move || input.write_all(asked.as_bytes()));
@@ -120,7 +130,7 @@ pub fn show_all(root: &Path, tree: &str, paths: &[String]) -> Result<Vec<String>
     if !child.wait().map_err(|e| format!("REFUSED: git cat-file ({e})"))?.success() {
         return Err("REFUSED: git cat-file failed".into());
     }
-    parse_batch(&out, paths.len())
+    parse_batch(&out, n)
 }
 
 /// The answers of `git cat-file --batch`: `<oid> <type> <size>` then the bytes and a newline, or `<name> missing`.
@@ -352,6 +362,25 @@ mod tests {
         assert_eq!(got[0], "# covers: x\nline two");
         assert!(show_all(&d, &t, &[]).unwrap().is_empty());
         assert!(parse_batch(b"abc blob 5\nab", 1).is_err(), "a content cut short is refused, never read as empty");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Sabotage (2026-12-21): a `<tree>:<path>` name walks the tree again per file, 1.8 s against 0.2 s by id.
+    #[test]
+    fn asking_by_object_id_reads_what_asking_by_path_reads() {
+        let d = std::env::temp_dir().join(format!("assay-byid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("t")).unwrap();
+        assert!(git(&d).args(["init", "-q"]).output().unwrap().status.success());
+        std::fs::write(d.join("t/a.sh"), "# covers: x\nline two\n\n").unwrap();
+        std::fs::write(d.join("b.toml"), "[package]\nname = \"b\"").unwrap();
+        let t = tree(&d, &throwaway_index(&d.join(".git"))).unwrap();
+        let (paths, ids): (Vec<String>, Vec<String>) = files(&d, &t).unwrap().into_iter().unzip();
+        let by_id = show_objects(&d, &ids).unwrap();
+        assert_eq!(by_id, show_all(&d, &t, &paths).unwrap(), "asked by id, the same texts in the same order");
+        assert_eq!(by_id.len(), 2);
+        assert!(by_id.iter().all(|x| !x.is_empty()));
+        assert!(show_objects(&d, &[]).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 
