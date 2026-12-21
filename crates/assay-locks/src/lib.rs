@@ -627,6 +627,15 @@ pub fn judge(decls: &Decls, scripts: &[(String, String)]) -> Vec<Finding> {
                 let mut line_held = st.held.clone();
                 for seg in segments(code) {
                     for (n, p) in opens(&seg) {
+                        // `exec N> FILE` on an fd that holds a lock closes the old open file: the lock goes with it.
+                        if seg.contains("exec") {
+                            if let Some(old) = st.fds.get(&n).cloned() {
+                                line_held.remove(&old);
+                                if !leave {
+                                    st.held.remove(&old);
+                                }
+                            }
+                        }
                         match decls.paths.get(&p) {
                             Some(r) => {
                                 st.fds.insert(n, r.clone());
@@ -769,6 +778,14 @@ mod tests {
         assert_eq!(s("exec 8>&-; x"), vec!["exec 8>&-", "x"]);
         assert_eq!(s("a 2>&1 && b &>f"), vec!["a 2>&1", "b &>f"]);
         assert_eq!(s("a <&3 & b"), vec!["a <&3", "b"]);
+    }
+
+    /// The shell closes the old open file when `exec N>` reopens fd N: its lock is gone. Sabotage: the reopen kept
+    /// the lock (CI red 2026-12-21, drawn script `flock -x 8` then `exec 8> "$Z/.verrou"` then `rm -rf "$Z"`).
+    #[test]
+    fn reopening_a_locked_fd_lets_its_lock_go() {
+        let t = "exec 8> \"$Z/.verrou\"\nflock -w 5 -x 8 || exit 3\nexec 8> \"$Z/.verrou\"\nrm -rf \"$Z\"\n";
+        assert_eq!(run(t), vec![("R2", 4)]);
     }
 
     #[test]
