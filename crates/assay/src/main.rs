@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use assay_queue::{Memory, Request};
+use assay_select::rules::Facts as _;
 use assay_select::{Choice, Covered, Crate};
 use assay_state::{Outcome, State, Verdict};
 use settings::{Kind, Select, Settings, StepSettings};
@@ -261,18 +262,106 @@ fn select_paths(b: &Bench, st: &StepSettings, paths: Vec<String>, base: Option<&
             }
             Ok(assay_select::by_command(&r.output, &st.all_word))
         }
+        Select::Rules(file) => by_rules(b, st, file, &paths, base),
+    }
+}
+
+/// C34: the step's rules file, read from the bench's tree, decided by `assay_select::rules` (pure); this glue only
+/// reads what a rule asks (texts in one batch, diffs, the project's coverage and freshness commands).
+fn by_rules(b: &Bench, st: &StepSettings, file: &str, paths: &[String], base: Option<&str>) -> Result<Choice, String> {
+    let (r, facts, units, owner) = rules_ready(b, st, file, base)?;
+    Ok(assay_select::rules::decide(&r, &units, paths, &st.all_word, owner.as_deref(), &facts))
+}
+
+type Ready<'a> = (assay_select::rules::Rules, TreeFacts<'a>, std::collections::BTreeSet<String>, Option<String>);
+
+/// What every case of a rules step shares: the rules, the tree's files, the units, the mutated file's owner.
+fn rules_ready<'a>(b: &'a Bench, st: &'a StepSettings, file: &str, base: Option<&'a str>) -> Result<Ready<'a>, String> {
+    use assay_select::rules;
+    let r = rules::parse_rules(&assay_git::show(&b.root, &b.tree, file).map_err(|e| format!("REFUSED: rules file {file} not read ({e})"))?)?;
+    let files = assay_git::files(&b.root, &b.tree)?;
+    let ids = files.iter().cloned().collect();
+    let facts = TreeFacts { b, st, base, files, ids, coverage: r.coverage.clone(), check: r.fresh.as_ref().map(|f| f.1.clone()), tests: Default::default() };
+    let units = match &r.units_from {
+        Some((pre, suf, from)) => {
+            let texts = facts.texts(from).ok_or_else(|| format!("REFUSED: rules file {file}: the unit files {from:?} not read"))?;
+            rules::units_in(&texts.into_iter().flatten().collect::<Vec<_>>(), pre, suf, &r.not_units)
+        }
+        None => Default::default(),
+    };
+    let mutated = plan::mutation_env(b.mutation.as_deref()).map(|(_, f)| f);
+    let owner = match (&r.owner_format, mutated) {
+        (Some(_), Some(f)) => {
+            let manifests: Vec<String> = facts.files.iter().map(|x| x.0.clone()).filter(|p| rules::is_manifest(p)).collect();
+            let texts = facts.texts(&manifests).ok_or("REFUSED: the Cargo manifests not read")?;
+            let pairs: Vec<(String, String)> = manifests.iter().zip(texts).map(|(p, t)| (p.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string(), t.unwrap_or_default())).collect();
+            rules::owner(&f, &pairs, &|p| facts.ids.contains_key(p), &|p| facts.texts(&[p.to_string()]).and_then(|mut v| v.pop()).flatten().unwrap_or_default())
+        }
+        _ => None,
+    };
+    Ok((r, facts, units, owner))
+}
+
+struct TreeFacts<'a> {
+    b: &'a Bench,
+    st: &'a StepSettings,
+    base: Option<&'a str>,
+    files: Vec<(String, String)>,
+    /// Path ⇒ object id: one lookup per asked text, never a scan of the tree.
+    ids: std::collections::BTreeMap<String, String>,
+    coverage: Option<String>,
+    check: Option<String>,
+    /// The step's tests, read once (headers of every test file) and only if a rule asks.
+    tests: std::cell::OnceCell<Option<Vec<(String, Vec<String>, String)>>>,
+}
+
+impl TreeFacts<'_> {
+    fn command(&self, line: &str) -> Option<String> {
+        let line = line.replace("{root}", &self.b.root.display().to_string()).replace("{tree}", &self.b.tree);
+        let env = vec![("ASSAY_BASE".to_string(), self.base.unwrap_or_default().to_string())];
+        shell_with(self.b, &line, self.st.limit_ms, env).ok().filter(|r| r.ok()).map(|r| r.output)
+    }
+}
+
+impl assay_select::rules::Facts for TreeFacts<'_> {
+    fn coverage(&self) -> Option<String> {
+        // Outside a pass (`assay select`: no base) the project's coverage command never runs: it reads the state a
+        // pass owns, and a query must not write it. `None` = everything, like a selector given no tree.
+        self.base.filter(|b| !b.is_empty())?;
+        self.command(self.coverage.as_deref()?)
+    }
+    fn texts(&self, paths: &[String]) -> Option<Vec<Option<String>>> {
+        let ids: Vec<Option<&String>> = paths.iter().map(|p| self.ids.get(p)).collect();
+        let found: Vec<String> = ids.iter().flatten().map(|s| s.to_string()).collect();
+        let mut texts = assay_git::show_objects(&self.b.root, &found).ok()?.into_iter();
+        Some(ids.iter().map(|i| i.and_then(|_| texts.next())).collect())
+    }
+    fn hunks(&self, path: &str) -> Option<Vec<(usize, usize)>> {
+        assay_git::hunks(&self.b.root, self.base.filter(|x| !x.is_empty())?, &self.b.tree, path).ok()
+    }
+    fn files(&self) -> Vec<String> {
+        self.files.iter().map(|f| f.0.clone()).collect()
+    }
+    fn tests(&self) -> Option<Vec<(String, Vec<String>, String)>> {
+        self.tests.get_or_init(|| covered(self.b, self.st).ok().map(|v| v.into_iter().map(|(c, _)| (c.name, c.covers, c.file)).collect())).clone()
+    }
+    fn steps(&self) -> Vec<String> {
+        self.b.steps.split_whitespace().map(str::to_string).collect()
+    }
+    fn fresh(&self) -> bool {
+        self.check.as_deref().is_some_and(|c| self.command(c).is_some())
     }
 }
 
 /// `assay select <step>`: the step's choice for the paths given on stdin (a pre-commit asks it of its staged paths),
 /// one line: the names, or the all-word. The bench's own selector, never a copy kept by the project (C3).
-fn select_cmd(dir: &Path, step: &str, tree: Option<&str>) -> i32 {
+fn select_cmd(dir: &Path, sa: &plan::SelectArgs) -> i32 {
     let mut input = String::new();
     if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input) {
         say(&format!("REFUSED: changed paths not read ({e})"));
         return REFUSED;
     }
-    match select_on(dir, step, tree, &input) {
+    match select_on(dir, sa, &input) {
         Ok(line) => {
             say(&line);
             GREEN
@@ -288,15 +377,29 @@ fn select_cmd(dir: &Path, step: &str, tree: Option<&str>) -> i32 {
 /// (`--tree`: a check that reads HEAD only, 2.2 s saved per call in a mirror whose index caches nothing), else the
 /// folder's tree, measured first (`measure`); an empty tree made every selection fail at `git ls-tree` (2026-12-21,
 /// the pre-commit of a project refused every commit).
-fn select_on(dir: &Path, step: &str, tree: Option<&str>, input: &str) -> Result<String, String> {
+fn select_on(dir: &Path, sa: &plan::SelectArgs, input: &str) -> Result<String, String> {
     let (root, state, s) = load(dir)?;
-    let st = s.step(step).cloned().ok_or_else(|| format!("REFUSED: unknown step {step}"))?;
+    let st = s.step(sa.step).cloned().ok_or_else(|| format!("REFUSED: unknown step {}", sa.step))?;
     let mut b = Bench::new(root, state, s);
-    match tree {
+    b.mutation = sa.mutated.map(str::to_string);
+    let each = sa.each;
+    match sa.tree {
         Some(t) => b.tree = t.to_string(),
         None => measure(&mut b)?,
     }
-    Ok(assay_select::choice_line(&select_paths(&b, &st, assay_select::paths_of(input), None)?, &st.all_word))
+    if !each {
+        return Ok(assay_select::choice_line(&select_paths(&b, &st, assay_select::paths_of(input), None)?, &st.all_word));
+    }
+    let cases = plan::cases_of(input);
+    let lines: Vec<String> = match &st.select {
+        // The rules and the tree read ONCE for every case.
+        Select::Rules(file) => {
+            let (r, facts, units, owner) = rules_ready(&b, &st, file, None)?;
+            cases.iter().map(|c| assay_select::choice_line(&assay_select::rules::decide(&r, &units, c, &st.all_word, owner.as_deref(), &facts), &st.all_word)).collect()
+        }
+        _ => cases.into_iter().map(|c| select_paths(&b, &st, c, None).map(|x| assay_select::choice_line(&x, &st.all_word))).collect::<Result<_, _>>()?,
+    };
+    Ok(lines.join("\n"))
 }
 
 fn names_of(tests: &[(Covered, Option<u64>)]) -> Vec<String> {
@@ -2152,9 +2255,9 @@ fn main() {
         Some("locks") => locks(&dir, &args[1..]),
         // C3: a step's choice for given paths (a pre-commit), the selector of the bench itself.
         Some("select") => match plan::select_args(&args[1..]) {
-            Some((step, tree)) => select_cmd(&dir, step, tree),
+            Some(sa) => select_cmd(&dir, &sa),
             None => {
-                say("REFUSED: the form is `assay select <step> [--tree <tree>]`, changed paths on stdin");
+                say("REFUSED: the form is `assay select <step> [--tree <tree>] [--mutated <file>] [--each]`, changed paths on stdin");
                 REFUSED
             }
         },
@@ -2171,6 +2274,23 @@ fn main() {
                 REFUSED
             }
         },
+        // C35: a launcher playing tests on copies asks its verdicts here, never keeps its own copy of the rules.
+        Some("lane") => {
+            let mut stdin = String::new();
+            if assay_queue::lane::reads_input(&args[1..]) {
+                let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut stdin);
+            }
+            match assay_queue::lane::command(&args[1..], &stdin) {
+                Ok((text, code)) => {
+                    print!("{text}");
+                    code
+                }
+                Err(e) => {
+                    say(&e);
+                    REFUSED
+                }
+            }
+        }
         Some("check") => match load(&dir) {
             Ok(_) => {
                 say("assay.conf read whole: OK");
@@ -2199,11 +2319,11 @@ mod tests {
     #[test]
     fn a_selection_for_given_paths_reads_the_measured_tree() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let line = super::select_on(dir, "test", None, "crates/assay-os/src/lib.rs\n").expect("selection");
+        let line = super::select_on(dir, &crate::plan::SelectArgs { step: "test", ..Default::default() }, "crates/assay-os/src/lib.rs\n").expect("selection");
         let names: Vec<&str> = line.split(' ').collect();
         assert!(names.contains(&"assay-os") && names.contains(&"assay"), "{line}");
         assert!(!names.contains(&"assay-config"), "a crate that cannot see the change stays out: {line}");
-        assert!(super::select_on(dir, "nope", None, "").unwrap_err().contains("unknown step nope"));
+        assert!(super::select_on(dir, &crate::plan::SelectArgs { step: "nope", ..Default::default() }, "").unwrap_err().contains("unknown step nope"));
     }
 
     /// C3 `assay select <step> --tree <tree>`: the headers and manifests of THAT tree are read, nothing measured; an
@@ -2211,9 +2331,47 @@ mod tests {
     #[test]
     fn a_selection_in_a_given_tree_reads_that_tree() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let given = super::select_on(dir, "test", Some("HEAD"), "crates/assay-os/src/lib.rs\n").expect("given tree");
+        let given = super::select_on(dir, &crate::plan::SelectArgs { step: "test", tree: Some("HEAD"), ..Default::default() }, "crates/assay-os/src/lib.rs\n").expect("given tree");
         assert!(given.split(' ').any(|n| n == "assay-os") && !given.split(' ').any(|n| n == "assay-config"), "a given tree is read: {given}");
-        assert!(super::select_on(dir, "test", Some("no-such-tree"), "x\n").is_err(), "an unknown tree is refused by name");
+        assert!(super::select_on(dir, &crate::plan::SelectArgs { step: "test", tree: Some("no-such-tree"), ..Default::default() }, "x\n").is_err(), "an unknown tree is refused by name");
+    }
+
+    /// C34 played for real on a throwaway project: a `select rules` step reads its rules, units, headers and Cargo
+    /// manifests in the measured tree; `--each` answers one line per case; `--mutated` gives the owner's package; a
+    /// rules file that is not in the tree is refused by name. Sabotage: the cases joined into one selection.
+    #[test]
+    fn a_rules_step_selects_each_case_and_a_mutant_by_its_owner() {
+        let d = std::env::temp_dir().join(format!("assay-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for dir in ["k/src/bar", "t", ".git"] {
+            std::fs::create_dir_all(d.join(dir)).unwrap();
+        }
+        assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
+        let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
+        let step = |name: &str, rules: &str| format!("step {name}\nkind queue\nselect rules {rules}\ntests t/*.sh\ncovers-tag '# covers:'\nceiling-tag '# ceiling:'\nall-word tout\nrun echo {{tests}}\nbudget 1000\nreserve 0\nceiling 1000\nlimit 20000\n");
+        let conf = format!("shell {shell}\nratio 30\nfull 1\nquota off\ndetach native\nwork-list todo\nwork-item -\nfirst-rank-budgets 4\nfindings state=off contagion=off mute=off stale=off\n{}{}", step("v", "r.txt"), step("w", "nope.txt"));
+        for (p, text) in [
+            ("assay.conf", conf.as_str()),
+            ("r.txt", "units k_ :: p.rs\nunit-format -p k-{}\nowner-format -p {}\npath *.md skip\npath k/src/{unit}/* covers\npath k/src/* all\ndefault covers\n"),
+            ("p.rs", "k_bar:: k_dock::"),
+            ("t/01-a.sh", "# covers: k/src/bar\n# ceiling: 1\n"),
+            ("t/02-b.sh", "# covers: tout\n# ceiling: 1\n"),
+            ("k/Cargo.toml", "[package]\nname = \"k\"\n[lib]\npath = \"src/lib.rs\"\n"),
+            ("k/src/lib.rs", "mod deep;\n"),
+            ("k/src/deep.rs", ""),
+            ("k/src/bar/x.rs", ""),
+        ] {
+            std::fs::write(d.join(p), text).unwrap();
+        }
+        assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["add", "-A"]).status().unwrap().success());
+        let sa = |step, mutated, each| crate::plan::SelectArgs { step, tree: None, mutated, each };
+        let each = super::select_on(&d, &sa("v", None, true), "k/src/bar/x.rs\nREADME.md\nk/src/zz/x.rs\tk/src/bar/x.rs\n").expect("each");
+        assert_eq!(each, "01-a 02-b\n\ntout", "one answer line per case");
+        assert_eq!(super::select_on(&d, &sa("v", None, false), "k/src/bar/x.rs\nREADME.md\n").unwrap(), "01-a 02-b");
+        assert_eq!(super::select_on(&d, &sa("v", Some("k/src/deep.rs"), false), "k/src/zz/x.rs\n").unwrap(), "-p k", "a mutant: its owner's package");
+        assert_eq!(super::select_on(&d, &sa("v", Some("t/01-a.sh"), false), "README.md\n").unwrap(), "", "no owner: the rules");
+        assert!(super::select_on(&d, &sa("w", None, false), "x\n").unwrap_err().contains("rules file nope.txt not read"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// C11 played for real: the front lock held by a live bench says « held », released (the bench ended or died:

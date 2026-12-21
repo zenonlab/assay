@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod rules;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
     All,
@@ -20,8 +22,8 @@ pub fn matches(pattern: &str, path: &str) -> bool {
     let (mut i, mut j, mut star, mut mark) = (0usize, 0usize, None, 0usize);
     let glob = loop {
         if j < s.len() {
-            if i < p.len() && (p[i] == '?' || p[i] == s[j]) {
-                i += 1;
+            if let Some(next) = (i < p.len() && p[i] != '*').then(|| one(&p, i, s[j])).flatten() {
+                i = next;
                 j += 1;
             } else if i < p.len() && p[i] == '*' {
                 star = Some(i);
@@ -40,6 +42,36 @@ pub fn matches(pattern: &str, path: &str) -> bool {
     };
     let dir = pattern.trim_end_matches('/');
     glob || (path.starts_with(dir) && path[dir.len()..].starts_with('/'))
+}
+
+/// One pattern character against `c`: `?`, a class `[0-9]` / `[!a-z]` / `[^x]` (a `[` without its `]` is a plain
+/// character), or itself. The pattern index after it, or `None`.
+fn one(p: &[char], i: usize, c: char) -> Option<usize> {
+    match p[i] {
+        '?' => Some(i + 1),
+        '[' => match p[i + 1..].iter().skip(1).position(|&x| x == ']').map(|k| i + 2 + k) {
+            Some(end) => {
+                let (neg, set) = match p[i + 1] {
+                    '!' | '^' => (true, &p[i + 2..end]),
+                    _ => (false, &p[i + 1..end]),
+                };
+                let mut hit = false;
+                let mut k = 0;
+                while k < set.len() {
+                    if k + 2 < set.len() && set[k + 1] == '-' {
+                        hit |= set[k] <= c && c <= set[k + 2];
+                        k += 3;
+                    } else {
+                        hit |= set[k] == c;
+                        k += 1;
+                    }
+                }
+                (hit != neg).then_some(end + 1)
+            }
+            None => (c == '[').then_some(i + 1),
+        },
+        x => (x == c).then_some(i + 1),
+    }
 }
 
 fn any_of(patterns: &[String], path: &str) -> bool {

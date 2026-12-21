@@ -46,8 +46,8 @@ a lock in a repository without `.assay-locks` is red (C32, C21 of
 [CONTRACT.md](CONTRACT.md)).
 
 ## Selection and room, asked by a project's scripts
-`assay select <step> [--tree <tree>]` reads changed paths on stdin and prints the step's choice on one line: a pre-commit asks
-the bench's own selector, never a copy of it (C3). `assay make-room <facts>` answers what to stop when a build
+`assay select <step> [--tree <tree>] [--mutated <file>] [--each]` reads changed paths on stdin and prints the step's choice on one line: a pre-commit asks
+the bench's own selector, never a copy of it (C3). `assay lane count|frozen|verdict|slowest` gives a launcher playing tests on copies its decisions (C35); `assay make-room <facts>` answers what to stop when a build
 needs memory (`stop-queue`, `stop-resource`) from facts the project's script read (`up live started queue bench
 short`): the script does the acts, the decision is assay's (C33).
 

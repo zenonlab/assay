@@ -99,6 +99,25 @@ pub fn show(root: &Path, tree: &str, path: &str) -> Result<String, String> {
     output(c, "show")
 }
 
+/// The changed line ranges of `path` from tree `base` to tree `tree`: `(start, count)` on the new side, as git's
+/// `-U0` hunks say them (`count` 0 = a deletion at `start`).
+pub fn hunks(root: &Path, base: &str, tree: &str, path: &str) -> Result<Vec<(usize, usize)>, String> {
+    let mut c = git(root);
+    c.args(["diff", "-U0", "--no-color", "--no-ext-diff", base, tree, "--", path]);
+    Ok(parse_hunks(&output(c, "diff")?))
+}
+
+/// `@@ -a,b +c,d @@` ⇒ `(c, d)`, `d` absent = 1.
+fn parse_hunks(text: &str) -> Vec<(usize, usize)> {
+    text.lines()
+        .filter_map(|l| {
+            let new = l.strip_prefix("@@ -")?.split_once(" +")?.1.split_once(" @@")?.0;
+            let (s, n) = new.split_once(',').unwrap_or((new, "1"));
+            Some((s.parse().ok()?, n.parse().ok()?))
+        })
+        .collect()
+}
+
 /// Content of each of `paths` in a tree, in order, read by ONE `git cat-file --batch`; a path absent from the tree
 /// reads empty. WARNING: never one `show` per file in a loop: one process costs ~20 ms on Windows, 186 test headers
 /// made `assay select` take 4.3 s and a pre-commit pass its 10 s (2026-12-21). Text trimmed at the end like `show`.
@@ -362,6 +381,22 @@ mod tests {
         assert_eq!(got[0], "# covers: x\nline two");
         assert!(show_all(&d, &t, &[]).unwrap().is_empty());
         assert!(parse_batch(b"abc blob 5\nab", 1).is_err(), "a content cut short is refused, never read as empty");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_diff_gives_the_changed_ranges_of_the_new_side() {
+        assert_eq!(parse_hunks("diff --git a/x b/x\n@@ -1,2 +1,3 @@ f\n+a\n@@ -9 +10 @@\n@@ -20,4 +21,0 @@\n"), vec![(1, 3), (10, 1), (21, 0)]);
+        assert!(parse_hunks("no hunk\n@@ broken @@\n").is_empty());
+        let d = std::env::temp_dir().join(format!("assay-hunks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(git(&d).args(["init", "-q"]).output().unwrap().status.success());
+        std::fs::write(d.join("f.sh"), "a\nb\nc\n").unwrap();
+        let t1 = tree(&d, &throwaway_index(&d.join(".git"))).unwrap();
+        std::fs::write(d.join("f.sh"), "a\nB\nc\nd\n").unwrap();
+        let t2 = tree(&d, &throwaway_index(&d.join(".git"))).unwrap();
+        assert_eq!(hunks(&d, &t1, &t2, "f.sh").unwrap(), vec![(2, 1), (4, 1)]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

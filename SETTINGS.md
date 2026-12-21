@@ -75,7 +75,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | Setting | Value |
 |---|---|
 | `kind` | `batch` (one command, exit code = verdict), `queue` (one test at a time, foreground within the budget, the rest in the background, charged to the quota) or `prepare` (runs when its fingerprint changes). |
-| `select` | `covers` (test headers), `crates` (Cargo graph), `always`, or `command <line>`: changed paths on stdin, test names or `all-word` on stdout. |
+| `select` | `covers` (test headers), `crates` (Cargo graph), `always`, `command <line>` (changed paths on stdin, test names or `all-word` on stdout), or `rules <file>` (C34: the rules file of the project, read from the bench's tree; grammar in `crates/assay-select/src/rules.rs`, `all-word` required). |
 | `tests` | Path patterns of the step's test files. |
 | `manifests` | `select crates`: patterns of the Cargo manifests. |
 | `covers-tag`, `ceiling-tag` | Header prefixes of a test file: the paths it covers, its ceiling in seconds. |

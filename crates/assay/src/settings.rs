@@ -25,6 +25,8 @@ pub enum Select {
     Crates,
     /// The project's own selector: changed paths on stdin, names or `all` on stdout.
     Command(String),
+    /// C34: the project's rules file (`select rules <file>`, read from the bench's tree), decided by assay.
+    Rules(String),
     Always,
 }
 
@@ -164,7 +166,8 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         (_, Ok("crates")) => Select::Crates,
         (_, Ok("always")) => Select::Always,
         (_, Ok(c)) if c.starts_with("command ") => Select::Command(c["command ".len()..].trim().to_string()),
-        (_, Ok(c)) => return Err(format!("REFUSED: step {}: select \"{c}\" is not covers, crates, always or command <line>", s.name)),
+        (_, Ok(c)) if c.starts_with("rules ") => Select::Rules(c["rules ".len()..].trim().to_string()),
+        (_, Ok(c)) => return Err(format!("REFUSED: step {}: select \"{c}\" is not covers, crates, always, command <line> or rules <file>", s.name)),
         (_, Err(e)) => return Err(e),
     };
     let needs = |k: &str| s.text(k).map(str::to_string);
@@ -187,7 +190,7 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         covers_tag: if covers { word("covers-tag")? } else { String::new() },
         ceiling_tag: if kind == Kind::Queue && covers { word("ceiling-tag")? } else { String::new() },
         // The project's "everything" word: in test headers (covers) AND in a selector's answer (command).
-        all_word: if covers || matches!(select, Select::Command(_)) { word("all-word")? } else { String::new() },
+        all_word: if covers || matches!(select, Select::Command(_) | Select::Rules(_)) { word("all-word")? } else { String::new() },
         all_if: s.words("all-if"),
         no_effect: s.words("no-effect"),
         run: needs("run")?,
@@ -384,5 +387,13 @@ mod step_tests {
         assert_eq!(s.step("build").map(|x| x.name.as_str()), Some("build"));
         assert_eq!(s.step("test").map(|x| x.name.as_str()), Some("test"));
         assert!(s.step("tes").is_none() && s.step("").is_none(), "a near name is no step");
+    }
+
+    /// A rules step without a covers tag still reads its all-word (its answer may be it). Sabotage: `||` turned `&&`.
+    #[test]
+    fn a_rules_step_reads_its_all_word_without_a_covers_tag() {
+        let text = include_str!("../../../assay.conf").replacen("select crates\n", "select rules r.txt\nall-word tout\n", 1);
+        let s = super::read(&assay_config::parse(&text).unwrap()).unwrap();
+        assert_eq!(s.step("build").map(|x| x.all_word.as_str()), Some("tout"));
     }
 }

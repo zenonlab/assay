@@ -40,7 +40,7 @@ C2  Code key = the tree WITHOUT the paths declared neutral (bench lists, docs): 
 C3  PURE selection per step from the changed paths: by covered paths in test headers (path, directory,
     pattern `*.css`, the project's "all" word); by the Cargo crate graph (touched crate + its dependents);
     when in doubt, EVERYTHING; paths without effect (`*.md`) run nothing. A changed test file selects only
-    itself, even inside a path that selects everything (the shared helper's folder). `assay select <step> [--tree <tree>]` gives
+    itself, even inside a path that selects everything (the shared helper's folder). `assay select <step> [--tree <tree>] [--mutated <file>] [--each]` gives
     the step's choice for paths read on stdin, on one line (names, or the all word): a pre-commit asks the bench's
     own selector, never a copy of it (test `given_paths_are_read_line_by_line_and_a_choice_prints_on_one_line`); headers and manifests are read in the given tree, else in the folder's tree, measured first (test `a_selection_for_given_paths_reads_the_measured_tree`).
     The crate selection equals a brute-force oracle on 20,000 random workspaces (it never skips a test that
@@ -325,6 +325,32 @@ C33 MAKE ROOM: when a build asks the bench for room, `assay make-room <words>` d
     taken without waiting. A pure function (`assay_queue::make_room`), equal to the original shell policy on all 64
     cases. Tests: `make_room_equals_the_original_idle_stop_policy_on_every_case`,
     `a_live_bench_keeps_the_resource_it_started_and_only_its_queue_yields`.
+
+C34 RULES: a step's `select rules <file>` decides its selection from the project's rules file, read from the
+    bench's tree (never a selector script of the project). Each changed path meets the FIRST `path` rule whose
+    pattern matches (`{unit}` = one segment that must be a unit read by `units`), else `default` (none = all).
+    Actions: skip, all, unit, covers (test headers), covers-as, test (itself), smoke (plus every all-word test),
+    coverage (the project's coverage command; failed or the all-word = everything), callers sh|slint (declarations
+    around the changed lines, from git's `-U0` hunks; no base or a line outside every declaration = everything).
+    During a mutation, `owner-format` names the Cargo package owning the mutated file (exact root, longest module
+    folder, then the module tree), unless the rules `skip` the mutated path (a package outside the workspace:
+    cargo refuses `-p` on it). An empty selection with a `fresh-when` step in the pass runs `fresh-check`;
+    failed = `fresh-select`. A line not understood = REFUSED; a tree or a text that cannot be read = everything.
+    Outside a pass (`assay select`, no base) neither the coverage command nor the freshness check runs (they read
+    state a pass owns): everything, like a selector given no tree. `assay select <step> --each` answers one line per
+    input line (paths split by tabs), the tree and the rules read once; `--mutated <file>` gives a mutant's selection.
+    Pure (`assay_select::rules`, I/O through `Facts`; texts read in one batch). Tests also
+    `a_rules_step_selects_each_case_and_a_mutant_by_its_owner`, `a_selection_names_one_step_or_is_refused`. Tests: `a_rust_step_selects_the_touched_units_or_everything`,
+    `a_vm_step_selects_by_headers_coverage_callers_and_smoke`, `a_rules_file_refuses_what_it_does_not_understand`,
+    `a_rust_file_is_owned_by_the_package_whose_module_tree_holds_it`, `a_diff_gives_the_changed_ranges_of_the_new_side`.
+
+C35 LANES: a launcher playing tests on N copies at once asks `assay lane` its decisions, never keeps a copy:
+    `count` (lanes asked, at least 1, never more than the tests), `frozen` (failed or over its ceiling, not unknown,
+    long enough: read the copy's journal and replay once), `verdict` (the judge's code first: 1 = red, 2 = skip the
+    rest, other = red named; unknown wins; codes 1 and 124 name themselves, 255 = connection lost, any other = named;
+    then too long, then green), `slowest <tag>` (longest gap between timed lines). Pure (`assay_queue::lane`).
+    Tests: `a_play_is_green_only_when_everything_says_so`, `only_a_long_failed_play_is_suspected_frozen`,
+    `the_slowest_step_is_the_longest_gap_between_timed_lines`, `the_lane_command_answers_each_question_or_refuses_by_name`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

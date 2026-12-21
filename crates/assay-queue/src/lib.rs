@@ -8,6 +8,8 @@
 
 use std::collections::HashSet;
 
+pub mod lane;
+
 use assay_state::{Outcome, Verdict, key};
 
 /// Longest a red message is kept by DEFAULT, in characters (assay.conf `red-message-chars`): the WHOLE evidence of a red, so a flaky test keeps the cause its

@@ -1006,13 +1006,46 @@ mod result_args_tests {
 
 /// C3 `assay select <step> [--tree <tree>]`: the step, and the tree whose headers and manifests to read (absent: the
 /// folder's tree, measured); the changed paths come on stdin, never as arguments (a path list on a command line has
-/// no end a shell keeps).
-pub fn select_args(a: &[String]) -> Option<(&str, Option<&str>)> {
-    match a {
-        [step] => Some((step.as_str(), None)),
-        [step, flag, tree] if flag == "--tree" => Some((step.as_str(), Some(tree.as_str()))),
-        _ => None,
+/// no end a shell keeps). `--each`: every input line is its own case, its paths separated by tabs, one answer line
+/// per input line (C34: a project proves its rules on thousands of cases with ONE read of the tree). `--mutated
+/// <file>`: the selection a mutant of that file gets (C14). Each flag at most once, any order; anything else refused.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SelectArgs<'a> {
+    pub step: &'a str,
+    pub tree: Option<&'a str>,
+    pub mutated: Option<&'a str>,
+    pub each: bool,
+}
+
+pub fn select_args(a: &[String]) -> Option<SelectArgs<'_>> {
+    let (step, mut rest) = a.split_first()?;
+    if step.starts_with("--") {
+        return None;
     }
+    let mut s = SelectArgs { step, ..Default::default() };
+    while let Some((flag, more)) = rest.split_first() {
+        rest = match (flag.as_str(), more) {
+            ("--each", m) if !s.each => {
+                s.each = true;
+                m
+            }
+            ("--tree", [v, m @ ..]) if s.tree.is_none() => {
+                s.tree = Some(v);
+                m
+            }
+            ("--mutated", [v, m @ ..]) if s.mutated.is_none() => {
+                s.mutated = Some(v);
+                m
+            }
+            _ => return None,
+        };
+    }
+    Some(s)
+}
+
+/// `--each`: one case per input line (blank = a case with no path), paths split by tabs.
+pub fn cases_of(input: &str) -> Vec<Vec<String>> {
+    input.lines().map(|l| l.split('\t').map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect()).collect()
 }
 
 #[cfg(test)]
@@ -1023,8 +1056,16 @@ mod select_args_tests {
     #[test]
     fn a_selection_names_one_step_or_is_refused() {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-        assert_eq!(select_args(&v(&["statique"])), Some(("statique", None)));
-        assert_eq!(select_args(&v(&["statique", "--tree", "HEAD"])), Some(("statique", Some("HEAD"))));
+        let s = |step, tree, mutated, each| Some(super::SelectArgs { step, tree, mutated, each });
+        assert_eq!(select_args(&v(&["statique"])), s("statique", None, None, false));
+        assert_eq!(select_args(&v(&["statique", "--tree", "HEAD"])), s("statique", Some("HEAD"), None, false));
+        assert_eq!(select_args(&v(&["vm", "--each"])), s("vm", None, None, true));
+        assert_eq!(select_args(&v(&["vm", "--each", "--tree", "t", "--mutated", "a.rs"])), s("vm", Some("t"), Some("a.rs"), true));
+        assert_eq!(select_args(&v(&["vm", "--tree", "t", "--tree", "u"])), None, "a flag twice");
+        assert_eq!(select_args(&v(&["vm", "--each", "--each"])), None, "a flag twice");
+        assert_eq!(select_args(&v(&["vm", "--mutated"])), None, "a flag without its value");
+        assert_eq!(select_args(&v(&["--each"])), None, "a flag is no step");
+        assert_eq!(super::cases_of("a\tb\n\nc \n"), vec![vec!["a".to_string(), "b".to_string()], vec![], vec!["c".to_string()]]);
         assert_eq!(select_args(&v(&["statique", "--free", "HEAD"])), None, "only --tree names the tree");
         assert_eq!(select_args(&v(&[])), None, "no step: refused");
         assert_eq!(select_args(&v(&["statique", "a.sh"])), None, "paths come on stdin, never as arguments");
