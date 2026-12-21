@@ -7,9 +7,9 @@ name: test
 on:
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/test.yml"]
+    paths: ["crates/**", "spec/**", "Cargo.toml", "Cargo.lock", ".github/workflows/test.yml"]
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", ".github/workflows/test.yml"]
+    paths: ["crates/**", "spec/**", "Cargo.toml", "Cargo.lock", ".github/workflows/test.yml"]
   workflow_dispatch:
 concurrency:
   group: test-${{ github.ref }}
@@ -27,3 +27,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — pinned 2026-12-04
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --workspace --locked -q
+  # The concurrency protocols (CONTRACT C11, C31) checked by TLC: each model green, each counter-model (one rule of
+  # today removed) red. Pinned release, checked by its sha256.
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5 — pinned 2026-12-04
+      - run: |
+          curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+          TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" sh spec/check.sh

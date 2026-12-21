@@ -347,6 +347,48 @@ pub fn keep_own_std_handles_from_children() {
     }
 }
 
+/// Waits for `child` to end WITHOUT collecting it: its number stays its own (Unix: a zombie, `waitid` with `WNOWAIT`;
+/// Windows: the handle `Child` holds stays open until it is dropped). The caller then does what must happen while
+/// the number cannot name another program (C31: `body.pid` removed), and only then collects it with `wait`.
+/// WARNING: NE JAMAIS remplacer par `child.wait()` sous Unix : it collects the run, and its number may be given to a
+/// stranger that `assay stop` would end (spec/Stop.tla, StopOldOrder.cfg).
+pub fn wait_keeping_number(child: &mut Child) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        unsafe extern "C" {
+            fn waitid(idtype: i32, id: u32, infop: *mut u64, options: i32) -> i32;
+        }
+        const P_PID: i32 = 1;
+        const WEXITED: i32 = 4;
+        #[cfg(target_os = "linux")]
+        const WNOWAIT: i32 = 0x0100_0000;
+        #[cfg(target_os = "macos")]
+        const WNOWAIT: i32 = 0x20;
+        // siginfo_t is 128 bytes on Linux and 104 on macOS: 256 bytes, 8-aligned, hold either.
+        let mut info = [0u64; 32];
+        loop {
+            // SAFETY: waitid writes at most sizeof(siginfo_t) bytes into `info`, which is larger.
+            let r = unsafe { waitid(P_PID, child.id(), info.as_mut_ptr(), WEXITED | WNOWAIT) };
+            if r == 0 {
+                return Ok(());
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(format!("waitid {} ({e})", child.id()));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        child.wait().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = child;
+        Err("REFUSED: waiting without collecting is written for Linux, macOS and Windows only".into())
+    }
+}
+
 /// Starts `program args` DETACHED from this terminal and this process (it outlives both), output to
 /// `log`. Returns its PID.
 pub fn detach(program: &Path, args: &[String], dir: &Path, log: &Path) -> Result<u32, String> {
@@ -473,6 +515,20 @@ mod tests {
 
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// C31 (spec/Stop.tla): an ended run keeps its number until it is collected. Sabotage: collecting in place.
+    #[test]
+    fn an_ended_run_keeps_its_number_until_it_is_collected() {
+        let _s = serial();
+        #[cfg(unix)]
+        let mut c = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
+        #[cfg(windows)]
+        let mut c = Command::new("cmd").args(["/C", "exit 3"]).spawn().unwrap();
+        wait_keeping_number(&mut c).unwrap();
+        #[cfg(unix)]
+        assert!(Command::new("kill").args(["-0", &c.id().to_string()]).status().unwrap().success(), "a zombie: the number is still the run's");
+        assert_eq!(c.wait().unwrap().code(), Some(3), "collected afterwards, with its own code");
     }
 
     /// Sabotage: a timed-out run, or one without a code, counted green.

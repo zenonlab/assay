@@ -78,6 +78,11 @@ C11 Background queue: one test at a time, one background run (kernel lock), yiel
     the next bench, a running full suite ended mixed (C12); "queue empty" is never said while tests wait; timestamped,
     capped journal. A run that only waits to switch the hardware off (idle) holds a kernel lock and is
     ended by the next bench (never left holding the detached slot); a background that cannot start says so.
+    A foreground bench writes `front` only while it holds `front.lock`; the queue removes a `front` whose lock is free
+    only while IT holds `front.lock` (busy = a bench took the front since it was read: the queue yields). Model
+    `spec/Front.tla` (TLC: no live bench ever loses its marker, the queue always ends); `FrontOldRemove.cfg` (removal
+    without the lock) and `FrontMarkerFirst.cfg` (marker before the lock) MUST fail. Test
+    `a_stale_front_is_removed_only_under_its_lock`.
     It yields only to a LIVE bench: the foreground holds a kernel lock while its `front` marker exists, a
     marker whose lock is free is a dead bench's leftover, removed and journaled, the queue goes on. Every
     stop (yield, runner not started, no verdict, tree moved) is a journal line with its reason, never silent.
@@ -294,7 +299,12 @@ C31 STOP: `assay stop` ends the detached bench (`assay start`) with every progra
     `body.lock` for its whole life and writes its run's pid `body.pid` under it: a pid is ended only while that lock
     is held, never a number left by a dead body. The proof of the stop is the BODY'S END (its lock released, waited
     8 s at most), never the kill's exit code (a child already gone makes `taskkill /T` fail on a dead run). Nothing
-    running = said, exit 0, and a mutant a dead run left is put back. Never a manual kill.
+    running = said, exit 0, and a mutant a dead run left is put back. Never a manual kill. The body waits for its run
+    WITHOUT collecting it (`assay_os::wait_keeping_number`: the number stays the run's), removes `body.pid` under
+    `stop.lock`, and only then collects it; `assay stop` reads and ends the pid under `stop.lock`, released before it
+    waits for the body's end. Model `spec/Stop.tla` (TLC: stop never ends a stranger that reused the number);
+    `StopOldOrder.cfg` (collect, then remove) and `StopNoLock.cfg` MUST fail. Test
+    `an_ended_run_keeps_its_number_until_it_is_collected`.
     Tests: `stop_ends_only_a_run_written_under_a_held_lock`, `ending_a_tree_ends_the_programs_its_root_started`,
     `a_stop_is_proven_by_the_bodys_end_never_by_the_kills_code`.
 C32 LOCK DISCIPLINE: `assay locks [<script>...]` judges the shell scripts of a project (default: every `*.sh` of the

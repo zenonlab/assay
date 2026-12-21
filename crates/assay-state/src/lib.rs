@@ -66,6 +66,9 @@ pub mod name {
     pub const BODY_LOCK: Name = Name(Cow::Borrowed("body.lock"));
     /// The run a detached body started, written under `BODY_LOCK` (C31).
     pub const BODY_PID: Name = Name(Cow::Borrowed("body.pid"));
+    /// Held by `assay stop` while it reads and ends the run, and by the body while it removes `BODY_PID` BEFORE it
+    /// collects the run (C31, spec/Stop.tla): the number stop reads is the run's own until it is ended.
+    pub const STOP_LOCK: Name = Name(Cow::Borrowed("stop.lock"));
     /// C13: each step's budget as last accepted, lines `<step> <ms> <proof>`: a higher budget needs a NEW proof.
     pub const BUDGETS: Name = Name(Cow::Borrowed("budgets"));
     pub const CHANGED_TMP: Name = Name(Cow::Borrowed("changed.tmp"));
@@ -107,7 +110,7 @@ pub mod name {
     /// C30: the result store, one line per test keyed by the tree it judged (`assay_select::results_after`).
     pub const RESULTS: Name = Name(Cow::Borrowed("results"));
     pub const TEST_MARKS: Name = Name(Cow::Borrowed("test-marks"));
-    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOCK, BODY_LOG, BODY_PID, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.

@@ -1014,6 +1014,19 @@ fn end_idle(state: &assay_state::State) {
     }
 }
 
+/// C11 (spec/Front.tla): a stale `front` is removed only while THIS process holds `front.lock` (non-blocking): a bench
+/// writes its marker only under that lock, so the marker removed is never a live bench's. Lock busy = a bench took
+/// the front since it was read: false, the queue yields. NE JAMAIS retirer le marqueur sans ce verrou (FrontOldRemove.cfg).
+fn remove_stale_front(state: &assay_state::State) -> bool {
+    match assay_os::try_lock(&state.path(assay_state::name::FRONT_LOCK)) {
+        Ok(Some(_held)) => {
+            let _ = state.remove(assay_state::name::FRONT);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// C11: is a live foreground bench holding the front? Some(true) its kernel lock is held, Some(false) free (the
 /// holder is dead or gone), None unreadable. Asked of the kernel, never inferred from the `front` file.
 fn front_holder(state: &assay_state::State) -> Option<bool> {
@@ -1674,9 +1687,13 @@ fn background(dir: &Path, step: &str) -> i32 {
                 true
             }
             plan::FrontMarker::Stale => {
-                let _ = b.state.remove(assay_state::name::FRONT);
-                journal(b, "stale front removed: no live bench holds its lock (a bench died before its end); the queue goes on", "");
-                false
+                if remove_stale_front(&b.state) {
+                    journal(b, "stale front removed: no live bench holds its lock (a bench died before its end); the queue goes on", "");
+                    false
+                } else {
+                    journal(b, "queue yielded: a new foreground bench took the front while it was read", "");
+                    true
+                }
             }
             plan::FrontMarker::Unknown => {
                 journal(b, "queue yielded: the front lock cannot be read (never guessed free)", "");
@@ -1881,18 +1898,29 @@ fn body(dir: &Path, log: &str, args: &[String]) -> i32 {
             if let (Some(st), Some(_)) = (&state, &held) {
                 let _ = st.write(assay_state::name::BODY_PID, &child.id().to_string());
             }
+            // C31 (spec/Stop.tla): the run ends but keeps its number; its pid leaves `body.pid` under `stop.lock`;
+            // only then is it collected. NE JAMAIS collecter d'abord : `assay stop` could end a stranger.
+            let _ = assay_os::wait_keeping_number(&mut child);
+            if let Some(st) = &state {
+                forget_run(st);
+            }
             child.wait().ok().and_then(|s| s.code()).unwrap_or(REFUSED)
         }
         Err(_) => REFUSED,
     };
-    if let (Some(st), Some(_)) = (&state, &held) {
-        let _ = st.remove(assay_state::name::BODY_PID);
-    }
     let mut t = std::fs::read_to_string(log).unwrap_or_default();
     t.push_str(&format!("END {code}\n"));
     let _ = std::fs::write(log, t);
     drop(held);
     code
+}
+
+/// C31: the run's pid leaves `body.pid` under `stop.lock`, so a stop reading it is never between the read and the
+/// end while the number changes owner (spec/Stop.tla).
+fn forget_run(st: &assay_state::State) {
+    let guard = assay_os::lock(&st.path(assay_state::name::STOP_LOCK)).ok();
+    let _ = st.remove(assay_state::name::BODY_PID);
+    drop(guard);
 }
 
 /// `assay stop` (C31): ends the detached bench (`assay start`) with every program it started, puts a running
@@ -1906,6 +1934,9 @@ fn stop(dir: &Path) -> i32 {
         }
     };
     let lock = state.path(assay_state::name::BODY_LOCK);
+    // C31 (spec/Stop.tla): the pid is read AND ended under `stop.lock`; released before waiting for the body's end
+    // (the body takes it to forget the run: holding it while waiting would wait for ever).
+    let stop_lock = assay_os::lock(&state.path(assay_state::name::STOP_LOCK)).ok();
     let held = assay_os::held(&lock);
     let pid = match plan::stop_target(held, state.read(assay_state::name::BODY_PID).as_deref()) {
         Ok(Some(p)) => p,
@@ -1921,6 +1952,7 @@ fn stop(dir: &Path) -> i32 {
         }
     };
     let killed = assay_os::terminate_tree(pid);
+    drop(stop_lock);
     // The PROOF is the body's end, never the kill's exit code (2026-12-20: `taskkill /T` said 255 because a child had
     // already exited, the run was dead). The body ends when its run does; its lock is waited for, bounded.
     let ended = assay_os::released_within(&lock, STOP_WAIT);
@@ -2311,7 +2343,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bench, background, foreground_overrun, front_holder, init_on, between_on, copies_files, glob_component, hold, selector_refusal};
+    use super::{Bench, background, foreground_overrun, front_holder, remove_stale_front, init_on, between_on, copies_files, glob_component, hold, selector_refusal};
 
     /// C3 `assay select` played on this very repository: a change in one crate selects the crates that can see it,
     /// on one line; an unknown step is refused by name. Seen red (2026-12-21): the tree never measured, every
@@ -2376,6 +2408,29 @@ mod tests {
 
     /// C11 played for real: the front lock held by a live bench says « held », released (the bench ended or died:
     /// the kernel frees it) says « free ». Sabotage: reading `front` alone kept the queue yielding to a dead bench.
+    #[test]
+    /// spec/Front.tla, FrontOldRemove.cfg: a marker read as stale is removed only under front.lock; a bench that took
+    /// the lock meanwhile keeps its marker. Sabotage: removing without the lock.
+    fn a_stale_front_is_removed_only_under_its_lock() {
+        let d = std::env::temp_dir().join(format!("assay-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let st = assay_state::State::new(&d).unwrap();
+        st.write(assay_state::name::FRONT, "1").unwrap();
+        let held = assay_os::lock(&st.path(assay_state::name::FRONT_LOCK)).unwrap();
+        assert!(!remove_stale_front(&st), "a bench holds the lock: the queue yields");
+        assert!(st.exists(assay_state::name::FRONT), "the live bench keeps its marker");
+        drop(held);
+        // DECLARED time, as below: a forked neighbour may hold a copy of the lock until its exec; 2 s at most.
+        let t = std::time::Instant::now();
+        let mut removed = remove_stale_front(&st);
+        while !removed && t.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::yield_now();
+            removed = remove_stale_front(&st);
+        }
+        assert!(removed && !st.exists(assay_state::name::FRONT), "no holder: the stale marker goes");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_front_is_held_only_while_a_live_bench_holds_its_kernel_lock() {
         let d = std::env::temp_dir().join(format!("assay-front-{}", std::process::id()));
