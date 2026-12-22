@@ -20,7 +20,7 @@ const REPORT_CHUNK: u64 = 64 << 20;
 /// Session reports kept, the newest.
 const REPORTS_MAX: usize = 30;
 /// Causes shown in a report.
-const CAUSES: usize = 8;
+const CAUSES: usize = 4;
 
 fn state() -> Option<PathBuf> {
     let d = assay_os::user_state_dir()?.join("agent");

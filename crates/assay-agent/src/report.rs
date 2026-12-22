@@ -93,6 +93,8 @@ pub struct Report {
     open: BTreeMap<String, Open>,
     waiting: BTreeMap<String, (u64, String)>,
     unpaid: Vec<(String, u64)>,
+    /// The agent's last sign of life (its own line, or a tool's answer): a turn that ends stops the clock there.
+    seen_at: u64,
     tests_since_edit: Vec<String>,
     /// Where each context window went (`window.rs`).
     pub window: Window,
@@ -128,7 +130,8 @@ impl Report {
     /// One transcript line. A line that is not a transcript event is ignored.
     pub fn line(&mut self, l: &str) {
         let window = l.contains("\"usage\"") || l.contains("compact_boundary") || l.contains("hook_additional_context");
-        if !window && !l.contains("tool_") && !l.contains("<task-id>") {
+        let prompt = l.contains("\"type\":\"user\"") && !l.contains("\"tool_result\"");
+        if !window && !prompt && !l.contains("tool_") && !l.contains("<task-id>") {
             return;
         }
         let Ok(v) = parse(l) else { return };
@@ -140,6 +143,14 @@ impl Report {
             }
         }
         let Some(at) = v.str_at("timestamp").and_then(epoch_ms) else { return };
+        // A new prompt: the time since the agent's last line was the HUMAN's (or a night), never the failure's.
+        // ⚠️ NEVER pay up to the next gesture across a prompt (2026-12-22: 15 of the 20 min charged to one refusal
+        // were a 4 h 34 pause, cut at `FAILURE_MAX_MS`).
+        if v.str_at("type") == Some("user") && prompt {
+            self.pay(self.seen_at);
+        } else {
+            self.seen_at = at;
+        }
         if let Some(i) = l.find("<task-id>") {
             let id: String = l[i + 9..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
             if let Some((since, kind)) = self.waiting.remove(&id) {
@@ -161,6 +172,15 @@ impl Report {
         }
     }
 
+    /// Charges each failure not paid yet with the time from its gesture to `until`.
+    fn pay(&mut self, until: u64) {
+        for (class, since) in std::mem::take(&mut self.unpaid) {
+            if let Some(t) = self.failures.get_mut(&class) {
+                t.ms += until.saturating_sub(since).min(FAILURE_MAX_MS);
+            }
+        }
+    }
+
     fn use_(&mut self, b: &Value, at: u64) {
         let tool = b.str_at("name").unwrap_or("").to_string();
         let input = b.get("input");
@@ -173,11 +193,7 @@ impl Report {
         for w in self.waiting.values_mut() {
             w.0 = w.0.max(at);
         }
-        for (class, since) in std::mem::take(&mut self.unpaid) {
-            if let Some(t) = self.failures.get_mut(&class) {
-                t.ms += at.saturating_sub(since).min(FAILURE_MAX_MS);
-            }
-        }
+        self.pay(at);
         let mut replay = false;
         // A shell command that may write (`sed -i`, `>`, a build) changes the code like an Edit does: the
         // SAME rule as `pre`'s refusal (`may_write_first`), so the report never counts a replay the
@@ -283,6 +299,7 @@ impl Report {
             ("open".into(), Value::Object(self.open.iter().map(|(k, o)| (k.clone(), Value::List(vec![num(o.at), Value::Text(o.kind.clone()), Value::Bool(o.replay), Value::Text(o.command.clone())]))).collect())),
             ("waiting".into(), Value::Object(self.waiting.iter().map(|(k, (a, kind))| (k.clone(), Value::List(vec![num(*a), Value::Text(kind.clone())]))).collect())),
             ("unpaid".into(), Value::List(self.unpaid.iter().map(|(c, a)| Value::List(vec![Value::Text(c.clone()), num(*a)])).collect())),
+            ("seen_at".into(), num(self.seen_at)),
             ("tests_since_edit".into(), Value::List(self.tests_since_edit.iter().map(|s| Value::Text(s.clone())).collect())),
             ("window".into(), self.window.to_value()),
         ])
@@ -305,7 +322,7 @@ impl Report {
             Some(Value::List(l)) => l.clone(),
             _ => vec![],
         };
-        let mut r = Report { gestures: n(v.get("gestures")), tool_ms: n(v.get("tool_ms")), failures: map(v.get("failures")), replays: tally(v.get("replays")), waits: map(v.get("waits")), ..Report::default() };
+        let mut r = Report { gestures: n(v.get("gestures")), tool_ms: n(v.get("tool_ms")), failures: map(v.get("failures")), replays: tally(v.get("replays")), waits: map(v.get("waits")), seen_at: n(v.get("seen_at")), ..Report::default() };
         if let Some(Value::Object(e)) = v.get("open") {
             for (k, o) in e {
                 let l = list(Some(o));
@@ -377,6 +394,23 @@ mod tests {
         let out: usize = ["ok", "ok", "ls: No such file or directory", "moved to the background (ID: bz1)"].iter().map(|s| s.chars().count()).sum();
         assert_eq!(r.window.tool_chars, out as u64);
         assert_eq!(Report::from_json(&r.to_json()), r);
+    }
+
+    /// 2026-12-22: a refusal just before the end of a turn was charged with the human's 4 h 34 pause.
+    #[test]
+    fn a_failure_never_pays_for_the_pause_before_the_next_prompt() {
+        let prompt = r#"{"type":"user","timestamp":"2026-12-07T14:00:00Z","message":{"content":"go on"}}"#.to_string();
+        let said = r#"{"type":"assistant","timestamp":"2026-12-07T10:00:11Z","message":{"content":[{"type":"text","text":"done"}],"usage":{"input_tokens":1}}}"#.to_string();
+        let mut r = Report::default();
+        for l in [use_("a", "2026-12-07T10:00:00Z", "Bash", "ls nope"), result("a", "2026-12-07T10:00:01Z", "ls: No such file or directory", true), said] {
+            r.line(&l);
+        }
+        // The turn ended: the state is saved, then read again at the next turn.
+        let mut r = Report::from_json(&r.to_json());
+        for l in [prompt, use_("b", "2026-12-07T14:00:05Z", "Bash", "ls")] {
+            r.line(&l);
+        }
+        assert_eq!(r.failures["missing"].ms, 11_000, "up to the agent's last line, never the human's pause");
     }
 
     #[test]

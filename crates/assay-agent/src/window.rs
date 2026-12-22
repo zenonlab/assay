@@ -128,9 +128,13 @@ impl Window {
         }
     }
 
-    /// The closed windows then the current one, one line each.
+    /// The last closed window then the current one, one line each: this text enters EVERY session start, so an older
+    /// window is counted, never printed (2026-12-22: 6 closed lines, about 700 tokens of each start).
     pub fn text(&self) -> String {
-        let mut out: Vec<String> = self.closed.iter().map(|l| format!("- closed {l}")).collect();
+        let mut out: Vec<String> = self.closed.last().iter().map(|l| format!("- closed {l}")).collect();
+        if self.closed.len() > 1 {
+            out.insert(0, format!("- {} older windows kept, not shown", self.closed.len() - 1));
+        }
         out.push(format!("- current {}", self.line(0, 0)));
         out.join("\n")
     }
@@ -244,5 +248,11 @@ mod tests {
         }
         assert_eq!(w.closed.len(), CLOSED_MAX);
         assert!(w.text().ends_with(&w.line(0, 0)));
+        // The text enters every session start: the newest closed window and the current one, the older ones counted.
+        w.closed.push("the newest".into());
+        assert_eq!(w.text().lines().count(), 3, "{}", w.text());
+        assert!(w.text().starts_with(&format!("- {CLOSED_MAX} older windows kept, not shown\n- closed the newest\n")), "{}", w.text());
+        w.closed.drain(..CLOSED_MAX);
+        assert!(w.text().starts_with("- closed the newest\n- current "), "{}", w.text());
     }
 }
