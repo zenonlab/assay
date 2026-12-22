@@ -1,0 +1,459 @@
+//! `assay stop`, `status`, `gates`, `locks`, `model` and `copies`: the commands around a pass.
+
+use super::*;
+
+/// C31: the run's pid leaves `body.pid` under `stop.lock`, so a stop reading it is never between the read and the
+/// end while the number changes owner (spec/Stop.tla).
+pub(crate) fn forget_run(st: &assay_state::State) {
+    let guard = assay_os::lock(&st.path(assay_state::name::STOP_LOCK)).ok();
+    let _ = st.remove(assay_state::name::BODY_PID);
+    drop(guard);
+}
+
+/// `assay stop` (C31): ends the detached bench (`assay start`) with every program it started, puts a running
+/// mutant's original back, and says so in the bench log. Nothing running = said, exit 0.
+pub(crate) fn stop(dir: &Path) -> i32 {
+    let (root, state, _) = match load(dir) {
+        Ok(x) => x,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let lock = state.path(assay_state::name::BODY_LOCK);
+    // C31 (spec/Stop.tla): the pid is read AND ended under `stop.lock`; released before waiting for the body's end
+    // (the body takes it to forget the run: holding it while waiting would wait for ever).
+    let stop_lock = assay_os::lock(&state.path(assay_state::name::STOP_LOCK)).ok();
+    let held = assay_os::held(&lock);
+    let pid = match plan::stop_target(held, state.read(assay_state::name::BODY_PID).as_deref()) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            // No body alive: a mutant a killed or dead run left behind is put back now, never at the next bench.
+            restore_said(&root, &state);
+            say("no detached bench running");
+            return GREEN;
+        }
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let killed = assay_os::terminate_tree(pid);
+    drop(stop_lock);
+    // The PROOF is the body's end, never the kill's exit code (2026-12-20: `taskkill /T` said 255 because a child had
+    // already exited, the run was dead). The body ends when its run does; its lock is waited for, bounded.
+    let ended = assay_os::released_within(&lock, STOP_WAIT);
+    if let Err(e) = plan::stop_outcome(killed, ended) {
+        say(&e);
+        return REFUSED;
+    }
+    restore_said(&root, &state);
+    let log = state.path(assay_state::name::BENCH_LOG);
+    let mut t = std::fs::read_to_string(&log).unwrap_or_default();
+    t.push_str("STOPPED by `assay stop`: no verdict\n");
+    let _ = std::fs::write(&log, t);
+    say(&format!("detached bench stopped (run {pid} and every program it started)"));
+    GREEN
+}
+
+/// C31: how long `assay stop` waits for the body to end after its run was ended (declared: the kernel releases
+/// the body's lock at its death; a body still alive after this means the kill did not reach its run).
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(8);
+
+/// Puts a running mutant's original back and says it (C31).
+pub(crate) fn restore_said(root: &Path, state: &assay_state::State) {
+    match assay_mutate::restore(root, state) {
+        Ok(Some(m)) => say(&m),
+        Ok(None) => {}
+        Err(e) => say(&e),
+    }
+}
+
+/// The first open task of the work list that needs no bench (C8): what to do instead of waiting or watching.
+pub(crate) fn next_free(root: &Path, s: &Settings) -> String {
+    let list = std::fs::read_to_string(root.join(&s.work_list)).unwrap_or_default();
+    plan::next_task(&list, &s.work_item, &s.refusal_skips).unwrap_or_else(|| format!("none without a bench: write the next one in {} and do it", s.work_list))
+}
+
+/// `assay next` (C22): the next task without a bench, printed alone, for any tool that must name it.
+pub(crate) fn next(dir: &Path) -> i32 {
+    match load(dir) {
+        Ok((root, _, s)) => {
+            say(&next_free(&root, &s));
+            GREEN
+        }
+        Err(e) => {
+            say(&e);
+            REFUSED
+        }
+    }
+}
+
+pub(crate) fn status(dir: &Path) -> i32 {
+    let (root, state, s) = match load(dir) {
+        Ok(x) => x,
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    };
+    let Ok(t) = std::fs::read_to_string(state.path(assay_state::name::BENCH_LOG)) else {
+        say("no bench (log missing)");
+        return UNKNOWN;
+    };
+    if t.lines().any(|l| l.starts_with("END ")) {
+        for l in t.lines().filter(|l| ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION", "STOPPED"].iter().any(|p| l.starts_with(p))) {
+            say(&l.chars().take(400).collect::<String>());
+        }
+    } else {
+        // 🛑 C22: a running bench is NEVER watched (2026-12-06: hours lost polling it). No verdict yet = UNKNOWN, and
+        // the answer is the work to do meanwhile, never its progress.
+        say(&format!("RUNNING: no verdict yet. Do NOT watch it (no polling, no sleep). Next task now: {}", next_free(&root, &s)));
+        say("Read the verdict with `assay status` once that task is done.");
+        return UNKNOWN;
+    }
+    GREEN
+}
+
+/// What `assay gates` was asked (C21), read from its words alone: pure, so a test sees each form (a comparison
+/// written inside `gates` was blind to the mutation, 2026-12-22).
+#[derive(Debug, PartialEq)]
+pub(crate) enum GatesAsk<'a> {
+    All,
+    List,
+    Only(&'a str),
+    Skip(&'a str),
+    Usage,
+}
+
+pub(crate) fn gates_ask(rest: &[String]) -> GatesAsk<'_> {
+    match rest {
+        [] => GatesAsk::All,
+        [flag] if flag == "--list" => GatesAsk::List,
+        [flag, list] if flag == "--only" => GatesAsk::Only(list),
+        [flag, list] if flag == "--skip" => GatesAsk::Skip(list),
+        _ => GatesAsk::Usage,
+    }
+}
+
+/// `assay gates [--only gate,gate | --skip gate,gate | --list]` (C21): a project may run a subset (an oracle judged
+/// for personal data only). `--skip` is what project hooks use: a gate added to assay later applies to every
+/// repository at once, without one line written there. `--list` prints the gates, one per line: THE list every
+/// other tool (stack) reads, never a copy.
+pub(crate) fn gates(dir: &Path, rest: &[String]) -> i32 {
+    let refused = |e: String| {
+        say(&format!("assay gates: REFUSED: {e}"));
+        2
+    };
+    let selected = match gates_ask(rest) {
+        GatesAsk::All => assay_gates::scan::GATES.to_vec(),
+        GatesAsk::List => {
+            assay_gates::scan::GATES.iter().for_each(|g| say(g));
+            return 0;
+        }
+        GatesAsk::Only(list) => match assay_gates::scan::parse_only(list) {
+            Ok(g) => g,
+            Err(e) => return refused(e),
+        },
+        GatesAsk::Skip(list) => match assay_gates::scan::parse_only(list) {
+            Ok(skip) => assay_gates::scan::GATES.iter().copied().filter(|g| !skip.contains(g)).collect(),
+            Err(e) => return refused(e),
+        },
+        GatesAsk::Usage => {
+            say("usage: assay gates [--only gate,gate | --skip gate,gate | --list]");
+            return 2;
+        }
+    };
+    if selected.is_empty() {
+        say("assay gates: REFUSED: every gate skipped (nothing would be judged)");
+        return 2;
+    }
+    let (code, lines) = assay_gates::scan::run_only(dir, &|k| std::env::var(k).ok().filter(|v| !v.is_empty()), &selected);
+    lines.iter().for_each(|l| say(l));
+    code
+}
+
+/// `assay locks [<script>...]` (C32): the lock discipline of the project's shell scripts against `.assay-locks`
+/// (crate `assay-locks`). No script named = every `*.sh` of the repository (tracked or new, `assay_gates::scan::tracked`,
+/// the one file list of the gates). One line per finding `<file>:<line> <rule> <what>`, then the count.
+/// 0 clean, 1 findings, 2 cannot judge (no or malformed `.assay-locks`, unreadable script).
+pub(crate) fn locks(dir: &Path, rest: &[String]) -> i32 {
+    let refuse = |e: &str| {
+        say(&format!("assay locks: REFUSED: {e}"));
+        2
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join(".assay-locks")) else {
+        return refuse(".assay-locks missing: declare every lock file and the acts each one guards (CONTRACT C32)");
+    };
+    let decls = match assay_locks::parse_decls(&text) {
+        Ok(d) => d,
+        Err(e) => return refuse(&e),
+    };
+    let scripts: Vec<(String, String)> = if rest.is_empty() {
+        match assay_gates::scan::tracked(dir) {
+            Ok((_, all)) => all.into_iter().filter(|(f, _)| f.ends_with(".sh")).collect(),
+            Err(e) => return refuse(&e),
+        }
+    } else {
+        let mut v = Vec::new();
+        for n in rest {
+            match std::fs::read_to_string(dir.join(n)) {
+                Ok(t) => v.push((n.clone(), t)),
+                Err(_) => return refuse(&format!("{n}: unreadable")),
+            }
+        }
+        v
+    };
+    let found = assay_locks::judge(&decls, &scripts);
+    for f in &found {
+        say(&format!("{}:{} {} {}", f.file, f.line, f.rule, f.what));
+    }
+    say(&format!("assay locks: {} finding(s) in {} script(s)", found.len(), scripts.len()));
+    i32::from(!found.is_empty())
+}
+
+/// `assay model <model.tla>...` (C37): each TLA+ model checked by TLC, today's rules green and each counter-example
+/// red by a violation, its anchors and its folder checked first. Paths from the project root (the bench runs it as
+/// `assay each 'assay model <dir>/{}.tla' {tests}`). The jar is `TLA2TOOLS`, Java is `JAVA_HOME`'s or the PATH's.
+pub(crate) fn model(dir: &Path, rest: &[String]) -> i32 {
+    use assay_model as m;
+    if rest.is_empty() {
+        say("usage: assay model <model.tla>...   (TLA2TOOLS = tla2tools.jar; Java from JAVA_HOME, else the PATH)");
+        return REFUSED;
+    }
+    let state = assay_os::user_state_dir().map(|d| d.to_string_lossy().into_owned());
+    let Some(jar) = m::jar_of(std::env::var("TLA2TOOLS").ok().as_deref(), state.as_deref(), &|j| Path::new(j).is_file()) else {
+        say(&format!(
+            "assay model: CANNOT MEASURE: no TLC: set TLA2TOOLS to tla2tools.jar, or put it in {} (no verdict, never green)",
+            state.as_deref().unwrap_or("assay's state folder")
+        ));
+        return m::UNKNOWN;
+    };
+    let java = m::java_of(std::env::var("JAVA_HOME").ok().as_deref(), std::env::consts::EXE_SUFFIX, &|p| Path::new(p).is_file());
+    let (mut verdicts, mut refusals) = (Vec::new(), 0usize);
+    let refuse = |n: &mut usize, t: String| {
+        say(&format!("assay model: REFUSED: {t}"));
+        *n += 1;
+    };
+    for arg in rest {
+        let path = dir.join(arg);
+        let (Some(folder), Some(name)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else {
+            refuse(&mut refusals, format!("{arg}: not a model path"));
+            continue;
+        };
+        let files: Vec<(String, String)> = std::fs::read_dir(folder)
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| {
+                        let p = e.path();
+                        Some((p.file_stem()?.to_str()?.to_string(), p.extension()?.to_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let read_model = |s: &str| std::fs::read_to_string(folder.join(format!("{s}.tla"))).ok();
+        let (runs, seconds) = match m::plan(name, &files, &read_model, &|f| std::fs::read_to_string(dir.join(f)).ok()) {
+            m::Plan::Run(runs, seconds) => (runs, seconds),
+            // A counter-example module is checked by its model's run, never on its own.
+            m::Plan::CheckedWith(owner) => {
+                say(&format!("{name}: a counter-example of {owner}, checked with it"));
+                verdicts.push(m::Verdict::FailedAsItMust(format!("checked with {owner}")));
+                continue;
+            }
+            m::Plan::Refused(why) => {
+                for w in why {
+                    refuse(&mut refusals, format!("{w} (in {})", folder.display()));
+                }
+                continue;
+            }
+        };
+        for m::Check { config: cfg, module, must_fail, wants } in runs {
+            let meta = std::env::temp_dir().join(format!("assay-tlc-{}-{cfg}", std::process::id()));
+            // One locale on every machine: a French one prints its thousands separator as an unreadable byte.
+            let shell: Vec<String> = [&java, "-XX:+UseParallelGC", "-Duser.language=en", "-Duser.country=US", "-cp", &jar, "tlc2.TLC", "-workers", "auto", "-metadir"]
+                .iter()
+                .map(|s| s.to_string())
+                .chain([meta.to_string_lossy().into_owned(), "-config".into(), format!("{cfg}.cfg")])
+                .collect();
+            let v = match assay_os::run(&shell, &format!("{module}.tla"), folder, &[], Duration::from_secs(seconds)) {
+                Ok(r) => {
+                    let props = m::properties_of(&std::fs::read_to_string(folder.join(format!("{cfg}.cfg"))).unwrap_or_default());
+                    m::named(m::verdict(&r.output, r.ok(), r.timed_out, must_fail), &r.output, wants.as_deref(), &props)
+                }
+                Err(e) => m::Verdict::CannotMeasure(e),
+            };
+            let _ = std::fs::remove_dir_all(&meta);
+            say(&m::line(&cfg, &v));
+            verdicts.push(v);
+        }
+    }
+    m::exit_code(&verdicts, refusals)
+}
+
+/// `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...`: copied blocks between the
+/// files under the paths (crate `assay-copies`, jscpd's verdict). Prints the number of copies on the first line,
+/// then with `--list` one line per copy: `<language> <file> <first> <last> <file> <first> <last>`.
+/// `--ignore` names path components to skip (`*` = any run of characters inside one component). Code 2 = refused.
+pub(crate) fn copies(dir: &Path, rest: &[String]) -> i32 {
+    let mut s = assay_copies::Settings { min_lines: 5, min_tokens: 50, jscpd_limits: false };
+    let (mut ignore, mut list, mut paths) = (Vec::<String>::new(), false, Vec::<String>::new());
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        let num = |v: Option<&String>| v.and_then(|v| v.parse::<usize>().ok());
+        match a.as_str() {
+            "--min-lines" => match num(it.next()) {
+                Some(n) => s.min_lines = n as u32,
+                None => return refuse_copies("--min-lines takes a number"),
+            },
+            "--min-tokens" => match num(it.next()) {
+                Some(n) if n > 0 => s.min_tokens = n,
+                _ => return refuse_copies("--min-tokens takes a number above 0"),
+            },
+            "--ignore" => match it.next() {
+                Some(v) => ignore.extend(v.split(',').filter(|p| !p.is_empty()).map(String::from)),
+                None => return refuse_copies("--ignore takes a list"),
+            },
+            "--list" => list = true,
+            "--jscpd-limits" => s.jscpd_limits = true,
+            // Parity proof with jscpd: `--tokens <out dir> <file>...` writes each file's tokens to
+            // `<out dir>/<file, / as __>.tok`, one `line|value` per token, value escaped as JSON.stringify does.
+            "--tokens" => {
+                let Some(out) = it.next() else { return refuse_copies("--tokens takes an output folder") };
+                for f in it.by_ref() {
+                    let Some(lang) = assay_copies::Lang::of(f) else { return refuse_copies(&format!("{f}: no known language")) };
+                    let Ok(text) = std::fs::read_to_string(dir.join(f)) else { return refuse_copies(&format!("{f}: unreadable")) };
+                    let mut s = String::new();
+                    for (line, v) in assay_copies::token_values(lang, &text) {
+                        s.push_str(&format!("{line}|"));
+                        for c in v.chars() {
+                            match c {
+                                '\\' => s.push_str("\\\\"),
+                                '"' => s.push_str("\\\""),
+                                '\n' => s.push_str("\\n"),
+                                '\r' => s.push_str("\\r"),
+                                '\t' => s.push_str("\\t"),
+                                '\u{8}' => s.push_str("\\b"),
+                                '\u{c}' => s.push_str("\\f"),
+                                c if (c as u32) < 0x20 => s.push_str(&format!("\\u{:04x}", c as u32)),
+                                c => s.push(c),
+                            }
+                        }
+                        s.push('\n');
+                    }
+                    let name = Path::new(out).join(format!("{}.tok", f.replace('/', "__")));
+                    if std::fs::write(&name, s).is_err() {
+                        return refuse_copies(&format!("{}: unwritable", name.display()));
+                    }
+                }
+                return 0;
+            }
+            p if p.starts_with("--") => return refuse_copies(&format!("unknown option {p}")),
+            p => paths.push(p.to_string()),
+        }
+    }
+    let files = match copies_files(dir, &paths, &ignore) {
+        Ok(f) => f,
+        Err(why) => return refuse_copies(&why),
+    };
+    let mut sources = Vec::new();
+    for f in files.iter().rev() {
+        let Some(lang) = assay_copies::Lang::of(f) else { continue };
+        match std::fs::read(dir.join(f)) {
+            Ok(b) => sources.push(assay_copies::Source { name: f.clone(), lang, text: String::from_utf8_lossy(&b).into_owned() }),
+            Err(e) => return refuse_copies(&format!("{f}: {e}")),
+        }
+    }
+    let found = assay_copies::detect(&sources, &s);
+    println!("{}", found.len());
+    if list {
+        for c in &found {
+            let n = |i: usize| &sources[i].name;
+            println!("{} {} {} {} {} {} {}", c.lang.name(), n(c.a.0), c.a.1, c.a.2, n(c.b.0), c.b.1, c.b.2);
+        }
+    }
+    0
+}
+
+/// The files `assay copies` reads, in jscpd's finder order (before jscpd reverses it). ⚠️ The order decides which
+/// side of a copy is `b` and, for a block in three files, which pair is reported: NEVER sort or dedupe differently.
+pub(crate) fn copies_files(dir: &Path, paths: &[String], ignore: &[String]) -> Result<Vec<String>, String> {
+    if paths.is_empty() {
+        return Err("no path given".into());
+    }
+    if let Some(p) = paths.iter().find(|p| !dir.join(p).exists()) {
+        return Err(format!("{p} does not exist"));
+    }
+    let skip = |name: &str| ignore.iter().any(|p| glob_component(p, name));
+    let mut files = Vec::new();
+    // fast-glob 3.3.3 (jscpd's finder) runs its STATIC patterns (a file named on the command line) before every
+    // folder pattern, each group in the order given.
+    let (named, folders): (Vec<&String>, Vec<&String>) = paths.iter().partition(|p| dir.join(p).is_file());
+    for p in named.into_iter().chain(folders) {
+        walk_copies(&dir.join(p), p, &skip, &mut files);
+    }
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|f| seen.insert(f.clone()));
+    Ok(files)
+}
+
+pub(crate) fn refuse_copies(why: &str) -> i32 {
+    say(&format!("assay copies: REFUSED: {why}"));
+    2
+}
+
+/// One path component against a pattern where `*` matches any run of characters.
+pub(crate) fn glob_component(pat: &str, name: &str) -> bool {
+    match pat.split_once('*') {
+        None => pat == name,
+        Some((head, tail)) => {
+            name.len() >= head.len() && name.starts_with(head) && {
+                let rest = &name[head.len()..];
+                (0..=rest.len()).filter(|&i| rest.is_char_boundary(i)).any(|i| glob_component(tail, &rest[i..]))
+            }
+        }
+    }
+}
+
+/// jscpd's reading order (fast-glob): breadth-first, a folder's files before its subfolders' files, names in
+/// the order of a Windows drive (compared upper-cased). jscpd then reads the list from its END: when one block is
+/// in three files, which pair is reported depends on it, so it is kept identical (the count of the copy gate
+/// is the same either way on pairwise copies).
+pub(crate) fn walk_copies(full: &Path, rel: &str, skip: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
+    if full.is_file() {
+        out.push(rel.replace('\\', "/"));
+        return;
+    }
+    let mut queue = std::collections::VecDeque::from([(full.to_path_buf(), rel.trim_end_matches('/').to_string())]);
+    while let Some((d, r)) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut names: Vec<(String, PathBuf)> =
+            rd.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).filter(|(n, _)| !skip(n)).collect();
+        names.sort_by_key(|(n, _)| n.to_ascii_uppercase());
+        for (n, p) in names {
+            let child = if r == "." { n.clone() } else { format!("{r}/{n}") };
+            if p.is_dir() {
+                queue.push_back((p, child));
+            } else {
+                out.push(child);
+            }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gates_reads_each_form_of_its_words_and_refuses_any_other() {
+        let w = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(gates_ask(&w(&[])), GatesAsk::All);
+        assert_eq!(gates_ask(&w(&["--list"])), GatesAsk::List);
+        assert_eq!(gates_ask(&w(&["--only", "english"])), GatesAsk::Only("english"));
+        assert_eq!(gates_ask(&w(&["--skip", "file-size"])), GatesAsk::Skip("file-size"));
+        for bad in [&["--lists"][..], &["--only"], &["--onl", "x"], &["--skip", "x", "y"], &["english"]] {
+            assert_eq!(gates_ask(&w(bad)), GatesAsk::Usage, "{bad:?}");
+        }
+    }
+}

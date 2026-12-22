@@ -1,0 +1,523 @@
+//! The kinds of step: the machine's benches, the load, batch, prepare, queue, the report and the end of a bench.
+
+use super::*;
+
+/// C13: a bench takes its slot among the machine's live benches once (`assay_os::join_machine`), so that every
+/// other bench sees it as load. Paid on 2026-12-22: admit's bench ended RED « SLOW » while three other benches
+/// played beside it and no `load-check` could know them. No slot = said, the bench runs on, unseen.
+pub(crate) fn join_machine(b: &mut Bench) {
+    if b.machine.is_some() {
+        return;
+    }
+    let Some(dir) = assay_os::user_state_dir() else { return say("load: no user state folder, this bench is not registered on the machine") };
+    let name = b.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match assay_os::join_machine(&dir.join("benches"), &name) {
+        Ok(m) => b.machine = Some(m),
+        Err(e) => say(&format!("load: this bench is not registered on the machine ({e})")),
+    }
+}
+
+/// C13: what is load now: every OTHER live assay bench of the machine, then what the project's `load-check` names
+/// (empty without the setting). A check that cannot run excuses nothing: said, and the overrun stays SLOW.
+pub(crate) fn load_now(b: &Bench) -> String {
+    let mut load: String = b.machine.as_ref().map(|m| m.others()).unwrap_or_default().iter().map(|o| format!("{o}\n")).collect();
+    load.push_str(&project_load(b));
+    load
+}
+
+pub(crate) fn project_load(b: &Bench) -> String {
+    let Some(check) = b.s.load_check.as_deref() else { return String::new() };
+    match shell(b, check, 10_000) {
+        Ok(r) if r.ok() => r.output,
+        Ok(r) => {
+            say(&format!("load-check failed ({check}): {}", plan::red_lines(&r.output, None)));
+            String::new()
+        }
+        Err(e) => {
+            say(&format!("load-check could not run ({check}): {e}"));
+            String::new()
+        }
+    }
+}
+
+/// C13: a GREEN file step over what its plan allowed is measured again and names the tests over their estimate, its
+/// line labelled by the step's verdict (`LOAD` beside foreign load, `SLOW` otherwise); a red step is judged by its
+/// red, never by its time. 🛑 Never a bare `SLOW:` here again (19/12/2026: printed after a LOAD verdict).
+pub(crate) fn foreground_overrun(b: &mut Bench, step: &str, code: i32, ms: u64, allowed_ms: u64, over: &str) {
+    if code != GREEN {
+        return;
+    }
+    if let Some(label) = hold(b, step, "foreground", ms, allowed_ms).label() {
+        say(&format!("{label}: {step} foreground, over their estimate: {}", if over.is_empty() { "none (the plan itself took longer)" } else { over }));
+        b.remeasure.push(step.to_string());
+    }
+}
+
+/// Budget held or ALARM (C13): the bench goes on and ends RED. Beside foreign load named by `load-check` (at the
+/// step's start or now), the overrun is LOAD: not judged, mark not set, the bench ends UNKNOWN.
+pub(crate) fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> plan::Budget {
+    if ms <= budget {
+        return plan::Budget::Held;
+    }
+    let beside = plan::load_beside(&b.load_start, &load_now(b));
+    if !beside.is_empty() {
+        say(&format!("LOAD: {step} {what} ({ms} ms, budget {budget} ms) beside {}: not judged, measured again next time", beside.join(", ")));
+        b.load.push(format!("{step} {what} ({ms} ms for {budget}) beside {}", beside.join(", ")));
+        return plan::Budget::Load;
+    }
+    say(&format!("SLOW: {step} {what} ({ms} ms, budget {budget} ms): the bench ends RED, it goes on"));
+    b.slow.push(format!("{step} {what} ({ms} ms for {budget})"));
+    plan::Budget::Slow
+}
+
+use crate::plan::red_lines;
+
+/// C14: a mutant seen red. Its proof is written by `mutate_all` once EVERY hunk is judged, never here.
+pub(crate) fn seen_red(b: &mut Bench) -> Result<(), String> {
+    b.fate = Some(Fate::Killed);
+    Ok(())
+}
+
+pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Option<i32>, String> {
+    let choice = select(b, st, base.as_deref())?;
+    let names = match &choice {
+        Choice::These(n) if n.is_empty() => {
+            say("nothing to replay");
+            if b.mutation.is_none() {
+                b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
+            }
+            return Ok(None);
+        }
+        Choice::These(n) => Some(n.clone()),
+        Choice::All => None,
+    };
+    say(&format!("selection: {}", names.as_ref().map(|n| n.join(" ")).unwrap_or_else(|| "all".into())));
+    let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, names.as_deref(), &st.test_arg, &st.all_args));
+    let start = Instant::now();
+    let r = shell(b, &line, plan::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
+    let ms = start.elapsed().as_millis() as u64;
+    let n = st.count_word.as_ref().map(|w| plan::counted(&r.output, w));
+    say(&format!("{}({ms} ms)", n.map(|n| format!("{n} tests run ")).unwrap_or_default()));
+    if b.mutation.is_some() {
+        if r.code != Some(0) && st.red_word.as_ref().is_some_and(|w| r.output.contains(w.as_str())) {
+            say(&format!("\nMUTATION SEEN RED by step {} ({}): code put back on exit", st.name, b.mutation.clone().unwrap_or_default()));
+            seen_red(b)?;
+            return Ok(Some(GREEN));
+        }
+        if r.code != Some(0) {
+            say(&red_lines(&r.output, None));
+            say(&plan::mutation_unbuilt(&st.name, b.mutation.as_deref().unwrap_or_default(), &r.output));
+            b.fate = Some(Fate::Unbuilt);
+            return Ok(Some(RED));
+        }
+        say(&format!("step {} green despite the mutation: the next step judges", st.name));
+        return Ok(None);
+    }
+    if unreachable(st, &r) {
+        return Ok(Some(UNKNOWN));
+    }
+    if !r.ok() {
+        say(&red_lines(&r.output, st.red_word.as_deref()));
+        say(&plan::bench_red(&st.name, &cause_of(&r, st.limit_ms), &r.output));
+        return Ok(Some(RED));
+    }
+    if n == Some(0) {
+        say(&format!("BENCH RED: {}: no test ran (selection \"{line}\"): a false green", st.name));
+        return Ok(Some(RED));
+    }
+    let (which, budget) = plan::budget(&r.output, st.budget_ms, &st.exceptions)?;
+    let held = hold(b, &st.name, &which, ms, budget);
+    // A slow batch step names its parts too (18/12/2026: only prepare steps did, a profile 1.2 s over said none).
+    if let Some(w) = plan::slow_said(held, &st.name, &r.output) {
+        say(&w);
+    }
+    if !held.held() {
+        b.remeasure.push(st.name.clone());
+    } else {
+        b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
+    }
+    Ok(None)
+}
+
+/// The step exited with its declared « target unreachable » code (`plan::exit_of`, every step kind): said, unknown.
+pub(crate) fn unreachable(st: &StepSettings, r: &assay_os::Ran) -> bool {
+    if plan::exit_of(r.code, r.timed_out, st.unknown_code) != plan::Exit::Unknown {
+        return false;
+    }
+    say(&red_lines(&r.output, None));
+    say(&format!("UNKNOWN: {} could not reach its target (code {:?}); nothing played", st.name, r.code));
+    true
+}
+
+pub(crate) fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
+    let fp = shell(b, st.fingerprint.as_deref().unwrap_or(""), st.limit_ms)?;
+    if fp.code != Some(0) {
+        say(&fp.output);
+        return Err(format!("REFUSED: fingerprint of step {} failed", st.name));
+    }
+    let fp = fp.output.trim().to_string();
+    if b.state.read(assay_state::Name::step(&st.name)?).as_deref() == Some(fp.as_str()) {
+        return Ok(None);
+    }
+    let start = Instant::now();
+    let r = shell(b, &plan::remote_line(st.remote.as_deref(), &st.run), plan::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
+    let ms = start.elapsed().as_millis() as u64;
+    if unreachable(st, &r) {
+        return Ok(Some(UNKNOWN));
+    }
+    if r.code != Some(0) {
+        say(&r.output.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
+        say(&plan::bench_red(&st.name, &cause_of(&r, st.limit_ms), &r.output));
+        return Ok(Some(RED));
+    }
+    let (which, budget) = plan::budget(&r.output, st.budget_ms, &st.exceptions)?;
+    say(&format!("{} done ({ms} ms, {which})", st.name));
+    // C27: what a green step reports (`assay-note`) reaches the log; the rest of its output is dropped.
+    for note in plan::notes(&r.output) {
+        say(&note);
+    }
+    // A deployment mark is kept even when slow: it states what the target really holds.
+    let held = hold(b, &st.name, &which, ms, budget);
+    if let Some(w) = plan::slow_said(held, &st.name, &r.output) {
+        say(&w);
+    }
+    b.state.write(assay_state::Name::step(&st.name)?, &fp).map_err(|e| e.to_string())?;
+    for step in plan::resets(&r.output) {
+        b.state.remove(assay_state::Name::step(&step)?).map_err(|e| e.to_string())?;
+    }
+    Ok(None)
+}
+
+/// What the queue step plays in the foreground.
+pub(crate) enum Front {
+    Normal,
+    Repair,
+    Named(String),
+    Auto(String),
+}
+
+pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<i32>, String> {
+    let tests = universe(b, st)?;
+    let exists = |t: &str| tests.iter().any(|(c, _)| c.name == t);
+    // C28: an exception naming a test this step does not have is DEAD (it would silence the next one to take the name).
+    let dead = b.s.findings.dead_allows(&exists);
+    if !dead.is_empty() {
+        return Err(format!("REFUSED: findings-allow names tests step {} does not have (dead exceptions): {}", st.name, dead.join(", ")));
+    }
+    let mark = b.state.read(assay_state::Name::step(&st.name)?);
+    let base = changed(b, mark.as_deref());
+    let selection: Vec<String> = match front_kind {
+        Front::Named(t) if !exists(t) => return Err(format!("REFUSED: unknown test {t}")),
+        Front::Named(t) => vec![t.clone()],
+        Front::Auto(base_tree) => match select(b, st, Some(base_tree))? {
+            Choice::These(n) if !n.is_empty() => n,
+            // No test can even reach the mutated file: the hunk is blind, said by `mutate_all`.
+            Choice::These(_) => {
+                say(&format!("MUTATION BLIND ({}): no test of step {} reaches this file", b.mutation.clone().unwrap_or_default(), st.name));
+                b.fate = Some(Fate::Survived);
+                return Ok(Some(RED));
+            }
+            // ⚠️ The refusal NAMES the mutant, like the blind case above: an unnamed one left the hunk unknown (13/12/2026).
+            Choice::All => return Err(plan::selects_all_refusal(b.mutation.as_deref())),
+        },
+        _ if st.per_test_marks => per_test_selection(b, st, &names_of(&tests), mark.as_deref())?,
+        _ => match select(b, st, mark.as_deref())? {
+            Choice::All => tests.iter().map(|(c, _)| c.name.clone()).collect(),
+            Choice::These(n) => n,
+        },
+    };
+    // C1 `--again`: the tests named for THIS step replay whatever changed; a name the step lacks is refused by name.
+    let again = plan::again_for(&st.name, &b.again);
+    if let Some(t) = again.iter().find(|t| !exists(t)) {
+        return Err(format!("REFUSED: --again {}:{t}: step {} has no such test", st.name, st.name));
+    }
+    let selection = if matches!(front_kind, Front::Normal | Front::Repair) {
+        if !again.is_empty() {
+            say(&format!("again (C1): {} replayed on request: {}", again.len(), again.join(", ")));
+        }
+        assay_select::with_again(&names_of(&tests), &selection, &again)
+    } else {
+        selection
+    };
+    // C1 `marks test`: a test the selection left out saw nothing change since its own green: its mark moves to this tree.
+    let untouched: Vec<String> = if st.per_test_marks && matches!(front_kind, Front::Normal | Front::Repair) {
+        names_of(&tests).into_iter().filter(|t| !selection.contains(t)).collect()
+    } else {
+        vec![]
+    };
+    let snapshot = memory(&b.state);
+    if snapshot.nothing_to_replay(&selection) {
+        say("nothing to replay");
+        write_test_marks(b, st, &names_of(&tests), &untouched, &[])?;
+        b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    let priority: Vec<String> = base
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| tests.iter().find(|(c, _)| &c.file == p).map(|(c, _)| c.name.clone()))
+        .collect();
+    let priority = if matches!(front_kind, Front::Normal | Front::Repair) { plan::priority_with_again(priority, &again) } else { priority };
+    if b.front_lock.is_none() {
+        b.front_lock = assay_os::lock(&b.state.path(assay_state::name::FRONT_LOCK)).ok();
+    }
+    b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
+    b.queue_step = Some(st.name.clone());
+    if let Some(before) = &st.before {
+        let r = shell(b, before, st.limit_ms)?;
+        if r.code != Some(0) {
+            say(&r.output);
+            say(&format!("UNKNOWN: {} could not be prepared ({before}); nothing played", st.name));
+            return Ok(Some(UNKNOWN));
+        }
+    }
+    // spec/Memory.tla: the queue is read again and rewritten under state.lock, AFTER the preparation; the snapshot
+    // above may be stale (the queue recorded a test meanwhile). NEVER write `snapshot`.
+    let (front, allowed_ms, waiting) = with_memory(&b.state, |mem| {
+    let mut allowed_ms = st.budget_ms;
+    let front: Vec<String> = match front_kind {
+        Front::Named(_) | Front::Auto(_) => selection.clone(),
+        Front::Repair | Front::Normal => {
+            let measured = |t: &str| mem.measured(t);
+            let ceiling = |t: &str| tests.iter().find(|(c, _)| c.name == t).and_then(|(_, c)| *c).unwrap_or(st.ceiling_ms);
+            let r = Request {
+                budget_ms: st.budget_ms.saturating_sub(st.reserve_ms),
+                first_rank_budgets: b.s.first_rank_budgets,
+                priority: &priority,
+                selection: &selection,
+                queued: &mem.queued,
+                queued_red: &mem.queued_red,
+                exists: &exists,
+                measured: &measured,
+                ceiling_ms: &ceiling,
+                lanes: st.lanes,
+                all: st.foreground_all,
+            };
+            // Repair (C9): the reds alone; the rest queued by rank, like a normal run would rank it.
+            let (front, back) = if matches!(front_kind, Front::Repair) { assay_queue::repair(&r) } else { assay_queue::choose(&r) };
+            allowed_ms = assay_queue::allowance_ms(&r, &front, st.budget_ms, st.reserve_ms);
+            mem.queued = back;
+            front
+        }
+    };
+    (front, allowed_ms, mem.queued.len())
+    })?;
+    say(&format!("foreground: {}", front.join(" ")));
+    if waiting > 0 {
+        say(&format!("background queue: {waiting} tests (played detached, one at a time; a red replays first next bench)"));
+    }
+    let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args));
+    b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let r = shell_queue(b, st, &line, st.remote.as_deref())?;
+    let ms = start.elapsed().as_millis() as u64;
+    print!("{}", r.output);
+    // C28: the findings `assay between` said during the run, recalled before the verdict.
+    b.findings.extend(assay_findings::lines(&r.output));
+    let mut code = match plan::exit_of(r.code, r.timed_out, st.unknown_code) {
+        plan::Exit::Green => GREEN,
+        plan::Exit::Unknown => UNKNOWN,
+        plan::Exit::Red => RED,
+    };
+    say(&format!("tests played ({ms} ms)"));
+    let (outcomes, refused) = if matches!(front_kind, Front::Auto(_) | Front::Named(_)) { (plan::outcomes(&r.output), false) } else { judge_run(b, st, plan::outcomes(&r.output))? };
+    if refused && code == GREEN {
+        say(&format!("BENCH RED: a finding of step {} refuses it (above)", st.name));
+        code = RED;
+    }
+    b.played.extend(outcomes.iter().cloned());
+    match front_kind {
+        Front::Auto(_) => {
+            let m = b.mutation.clone().unwrap_or_default();
+            // A red made by a compile error is no test seeing the mutant (C14): the hunk's next line is tried.
+            match plan::mutant_fate(code, &outcomes) {
+                Fate::Unbuilt => {
+                    say(&plan::mutation_unbuilt(&st.name, &m, &r.output));
+                    b.fate = Some(Fate::Unbuilt);
+                    return Ok(Some(RED));
+                }
+                Fate::Killed => {
+                    say(&format!("MUTATION SEEN RED ({m}, played by {})", front.join(" ")));
+                    seen_red(b)?;
+                    return Ok(Some(GREEN));
+                }
+                Fate::Survived => {
+                    b.fate = Some(Fate::Survived);
+                    b.mutant_tests = front.join(" ");
+                    say(&format!("MUTATION BLIND ({m}, code {code}, played by {})", b.mutant_tests));
+                    return Ok(Some(RED));
+                }
+            }
+        }
+        Front::Named(t) => {
+            if code == RED {
+                say(&format!("\nMUTATION SEEN RED ({t}): put the code back, then ONE green proof by the bench"));
+                return Ok(Some(GREEN));
+            }
+            say(&format!("\nMUTATION BLIND ({t}, code {code}): the test does not see the defect"));
+            return Ok(Some(RED));
+        }
+        _ => {}
+    }
+    let (over, regressed, mem) = with_memory(&b.state, |mem| {
+        // C13: read against the PAST estimates, before this run joins them.
+        let over = assay_queue::over_estimate(mem, &outcomes, 3);
+        let regressed = st.regress_percent.map(|p| assay_queue::regressed(mem, &outcomes, p)).unwrap_or_default();
+        mem.record(&outcomes, &b.key, &date(), b.s.red_message_chars);
+        (over, regressed, mem.clone())
+    })?;
+    write_results(b, &st.name, &outcomes)?;
+    if let Some((green, red)) = plan::marks_to_write(code, &outcomes, &untouched, &mem.queued, &mem.queued_red) {
+        write_test_marks(b, st, &names_of(&tests), &green, &red)?;
+    }
+    if !mem.queued_red.is_empty() {
+        mark_red(&b.state, &b.root, &b.key).map_err(|e| e.to_string())?;
+    }
+    foreground_overrun(b, &st.name, code, ms, allowed_ms, &over);
+    // C13: a test slower than its own baseline is an alarm even when the step held (the step total hides it).
+    let foreign = plan::load_beside(&b.load_start, &load_now(b));
+    match plan::regression(code, &st.name, st.regress_percent.unwrap_or(0), &regressed, &foreign) {
+        plan::Regression::None => {}
+        plan::Regression::Load(l) => say(&l),
+        plan::Regression::Red(l, slow) => {
+            say(&l);
+            b.slow.push(slow);
+        }
+    }
+    if code != UNKNOWN {
+        if let Some(after) = &st.after {
+            let start = Instant::now();
+            let log = b.state.path(assay_state::name::PLAYED_TMP);
+            std::fs::write(&log, &r.output).map_err(|e| e.to_string())?;
+            let a = shell(b, &format!("{after} < \"{}\"", log.display()), st.limit_ms)?;
+            if a.code != Some(0) {
+                say(&a.output);
+                say(&format!("BENCH RED: {} after-step ({after})", st.name));
+                return Ok(Some(RED));
+            }
+            let ams = start.elapsed().as_millis() as u64;
+            if !hold(b, &st.name, "after", ams, st.after_budget_ms).held() {
+                b.remeasure.push(st.name.clone());
+            }
+        }
+    }
+    if code == GREEN && !b.remeasure.contains(&st.name) {
+        b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
+    }
+    for o in outcomes.iter().filter(|o| o.verdict == Verdict::Red) {
+        say(&format!("recall: RED  {} {}", o.test, o.message.chars().take(600).collect::<String>()));
+    }
+    Ok(match code {
+        GREEN => None,
+        c => Some(c),
+    })
+}
+
+/// C28: every finding of this bench, said ONCE before the verdict, whatever the verdict.
+pub(crate) fn recall_findings(b: &Bench) {
+    if !b.findings.is_empty() {
+        say(&format!("FINDINGS ({}): what tests did beyond their verdict (C28)", b.findings.len()));
+        for f in &b.findings {
+            say(&format!("   {}", f.trim_start_matches(assay_findings::PREFIX)));
+        }
+    }
+}
+
+pub(crate) fn order(b: &Bench) {
+    let m = memory(&b.state);
+    let list = std::fs::read_to_string(b.root.join(&b.s.work_list)).unwrap_or_default();
+    if !m.queued_red.is_empty() {
+        // 🛑 Never "run again" alone (2026-12-06: that order made one test replay three times on guessed fixes,
+        // the time went to watching the bench; 2026-12-14: « replay ONCE » read as one replay PER red, a bench per
+        // fix). The measured fix JOINS the batch: the next run proves it with every other task written meanwhile.
+        let next = plan::next_task(&list, &b.s.work_item, &b.s.refusal_skips).unwrap_or_else(|| format!("none: write the next one in {}", b.s.work_list));
+        say(&format!("ORDER: 1. MEASURE the cause of {} in the system (never guess). 2. Fix it (commit line `{} <command> => <what it showed>`). 3. Do NOT run again for this fix alone: write EVERY other task you can write now, then ONE run proves them all. Next task now: {next}", m.queued_red.join(" "), assay_quota::PROOF));
+    } else if let Some(f) = m.flaky.first() {
+        let t = assay_state::key(f);
+        let msg: String = f.splitn(4, ' ').nth(3).unwrap_or("").chars().take(200).collect();
+        say(&format!("ORDER: flaky {t} (red then green on the same code; its red: {msg}): find and fix its cause, THEN `assay flaky-fixed {t} \"<cause>\"`."));
+    } else {
+        let task = plan::next_task(&list, &b.s.work_item, &b.s.order_skips).unwrap_or_else(|| format!("none: write the next one in {}", b.s.work_list));
+        say(&format!("ORDER: next task of {} (remove the finished line in its commit): {task}", b.s.work_list));
+    }
+}
+
+pub(crate) fn report(b: &Bench) {
+    let m = memory(&b.state);
+    if !m.queued_red.is_empty() {
+        say(&format!("BACKGROUND REDS: {}", m.queued_red.join(" ")));
+        if let Some(v) = b.state.read(assay_state::name::FULL_GREEN) {
+            say(&format!("   last GREEN full suite: tree {}; the regression is in the changes after it", &v[..v.len().min(7)]));
+        }
+    }
+    if !m.flaky.is_empty() {
+        say(&format!("FLAKY (red then green on the same code = a hidden bug): {}", m.flaky.iter().map(|l| assay_state::key(l)).collect::<Vec<_>>().join(" ")));
+    }
+}
+
+/// Is a full suite due, from the state files: `full-running` (an EMPTY file = none running, like the
+/// original's `-s`) and `full` (`<commit> <end> <duration>` of the last one). One reader for the bench
+/// decided by `plan::full_suite_due` (proven against the original bench in old_bench.rs).
+pub(crate) fn full_due(st: &assay_state::State, commit: &str, now: u64, ratio: u64) -> bool {
+    let last = st.read(assay_state::name::FULL);
+    let last = last.as_deref().and_then(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        Some((w.first().copied()?, w.get(1)?.parse().ok()?, w.get(2)?.parse().ok()?))
+    });
+    plan::full_suite_due(st.read(assay_state::name::FULL_RUNNING).is_some(), last, commit, now, ratio)
+}
+
+/// Every exit path of `run` (C14, C7, C12, C11).
+pub(crate) fn finish(b: &mut Bench, code: i32) -> i32 {
+    let _ = b.state.remove(assay_state::name::FRONT);
+    b.front_lock = None;
+    if let Ok(Some(m)) = assay_mutate::restore(&b.root, &b.state) {
+        say(&m);
+    }
+    if !b.played.is_empty() {
+        let now = assay_os::now();
+        let before = b.state.read(assay_state::name::QUOTA).and_then(|t| assay_quota::Reading::parse(&t));
+        let seconds = assay_quota::cost(&b.played, b.mutation.is_some());
+        let after = assay_quota::pay(b.s.quota, before, now, seconds);
+        let _ = b.state.write(assay_state::name::QUOTA, &after.render());
+        if b.s.quota.enforced {
+            say(&format!("test time charged: {seconds} s (green tests only; pause {} x that time)", b.s.quota.ratio));
+        } else {
+            say(&format!("test time counted: {seconds} s (quota off: no pause)"));
+        }
+    }
+    if let (Some(step), None) = (b.queue_step.clone(), &b.mutation) {
+        // WARNING: a full suite is the suite of a TREE, never of a commit: the tests play the folder as it is,
+        // so naming the run after HEAD certified a tree nobody tested (seen 2026-12-04: files edited while the
+        // suite of a commit ran). `background` re-measures the tree after each test (C12).
+        let commit = b.tree.clone();
+        if !commit.is_empty() && full_due(&b.state, &commit, assay_os::now(), b.s.quota.ratio) {
+            if let Some(st) = b.s.step(&step).cloned() {
+                if let Ok(all) = universe(b, &st) {
+                    let _ = with_memory(&b.state, |m| {
+                        for (c, _) in all {
+                            if !m.queued.contains(&c.name) {
+                                m.queued.push(c.name);
+                            }
+                        }
+                    });
+                    let _ = b.state.write(assay_state::name::FULL_RUNNING, &format!("{commit} {}", assay_os::now()));
+                    let _ = b.state.remove(assay_state::name::FULL_MIXED);
+                    say(&format!("full suite of tree {} queued in the background (never waited for)", &commit[..7.min(commit.len())]));
+                }
+            }
+        }
+        if !b.state.lines(assay_state::name::QUEUED).is_empty() {
+            if let Err(e) = background_start(b, &step) {
+                say(&e);
+            }
+        }
+    }
+    if let Some(cmd) = b.s.on_exit.clone() {
+        if let Ok(r) = shell(b, &cmd, 600_000) {
+            print!("{}", r.output);
+        }
+    }
+    code
+}
+

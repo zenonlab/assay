@@ -1,0 +1,337 @@
+//! What a step plays: the changed paths, the selector, per-test marks and the result store.
+
+use super::*;
+
+/// Paths changed from `base` (a step's last green, or the tree before a mutation); `None` = everything
+/// (no mark, unknown mark).
+pub(crate) fn changed(b: &Bench, base: Option<&str>) -> Option<Vec<String>> {
+    assay_git::changed(&b.root, base?, &b.tree)
+}
+
+/// The test files of a step, with their header.
+pub(crate) fn covered(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Option<u64>)>, String> {
+    let files = assay_git::files(&b.root, &b.tree)?;
+    let (picked, ids): (Vec<String>, Vec<String>) = files.into_iter().filter(|(p, _)| st.tests.iter().any(|t| assay_select::matches(t, p))).unzip();
+    // One read for every header, by object id (`show_objects`): never one git process per test file, never a
+    // `<tree>:<path>` name that walks the tree again for each.
+    let texts = assay_git::show_objects(&b.root, &ids)?;
+    let mut out = Vec::new();
+    for (p, text) in picked.iter().zip(texts) {
+        let name = Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ceiling = if st.ceiling_tag.is_empty() { None } else { assay_select::header_seconds(&text, &st.ceiling_tag) };
+        out.push((Covered { name, file: p.clone(), covers: assay_select::header_words(&text, &st.covers_tag) }, ceiling));
+    }
+    Ok(out)
+}
+
+/// The tests a queue step knows: its test files (`select covers`/`command`) or its crates (`select
+/// crates`: one crate = one test, named after its package; a crate has no header, so its ceiling is
+/// the step's).
+pub(crate) fn universe(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Option<u64>)>, String> {
+    if !matches!(st.select, Select::Crates) {
+        return covered(b, st);
+    }
+    Ok(crates(b, st)?
+        .into_iter()
+        .map(|c| (Covered { file: format!("{}/Cargo.toml", c.dir), name: c.name, covers: vec![] }, None))
+        .collect())
+}
+
+pub(crate) fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
+    let files = assay_git::files(&b.root, &b.tree)?;
+    let (picked, ids): (Vec<String>, Vec<String>) = files.into_iter().filter(|(p, _)| st.manifests.iter().any(|m| assay_select::matches(m, p))).unzip();
+    let texts = assay_git::show_objects(&b.root, &ids)?;
+    Ok(picked
+        .iter()
+        .zip(texts)
+        .map(|(p, text)| assay_select::read_manifest(p.rsplit_once('/').map(|(d, _)| d).unwrap_or(""), &text))
+        .collect())
+}
+
+/// Why a command did not end green, in ONE place (every red of the bench says it the same way): the time limit, an
+/// exit code, or no code at all = stopped from outside (a signal: a memory ceiling, a cut, a kill), never "code None".
+/// Written with `if`, never a `match` on `true`/`false` patterns: a swapped literal there does not build, so the
+/// mutation could never judge it (2026-12-22).
+pub(crate) fn cause_of(r: &assay_os::Ran, limit_ms: u64) -> String {
+    if r.timed_out {
+        return format!("time limit {limit_ms} ms reached");
+    }
+    match r.code {
+        Some(c) => format!("exit code {c}"),
+        None => "stopped from outside, no exit code (a signal: memory ceiling, cut or kill)".to_string(),
+    }
+}
+
+/// Refusal of a failed selector, never mute: it names the cause (time limit or exit code), the time taken and the
+/// selector's own output (an empty output said as such).
+pub(crate) fn selector_refusal(step: &str, r: &assay_os::Ran, limit_ms: u64) -> String {
+    let cause = cause_of(r, limit_ms);
+    let output = if r.output.trim().is_empty() { "(no output)" } else { r.output.trim_end() };
+    format!("REFUSED: selector of step {step} failed: {cause} after {} ms:\n{output}", r.millis)
+}
+
+/// The tests a step replays for the changes from `base` (`None` = everything changed); a selector command reads
+/// the changed paths on its input and the base in `ASSAY_BASE`.
+pub(crate) fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, String> {
+    let Some(paths) = changed(b, base) else { return Ok(Choice::All) };
+    select_paths(b, st, paths_with_mutated(paths, b.mutation.as_deref()), base)
+}
+
+/// C14: during a mutation, a mutant OR the unmutated baseline of its file, the mutated file is a changed path even
+/// when nothing differs. ⚠️ NEVER drop it: the baseline swaps nothing, so a selection by changed paths (`crates`,
+/// `covers`) chose NO test and the baseline judged nothing, silently (assay's own bench, found 2026-12-22).
+pub(crate) fn paths_with_mutated(mut paths: Vec<String>, mutation: Option<&str>) -> Vec<String> {
+    if let Some((_, file)) = plan::mutation_env(mutation) {
+        if !paths.contains(&file) {
+            paths.push(file);
+        }
+    }
+    paths
+}
+
+/// The step's selector on given paths: a bench pass (paths from git) and `assay select` (paths on stdin) share it.
+pub(crate) fn select_paths(b: &Bench, st: &StepSettings, paths: Vec<String>, base: Option<&str>) -> Result<Choice, String> {
+    match &st.select {
+        Select::Always => Ok(Choice::All),
+        Select::Covers => Ok(assay_select::by_coverage(&paths, &covered(b, st)?.into_iter().map(|c| c.0).collect::<Vec<_>>(), &st.all_if, &st.no_effect, &st.all_word)),
+        Select::Crates => Ok(assay_select::by_crates(&paths, &crates(b, st)?, &st.no_effect)),
+        Select::Command(line) => {
+            let input = b.state.path(assay_state::name::CHANGED_TMP);
+            std::fs::write(&input, plan::selector_input(&paths)).map_err(|e| e.to_string())?;
+            let env = vec![("ASSAY_BASE".to_string(), base.unwrap_or_default().to_string())];
+            let r = shell_with(b, &format!("{line} < \"{}\"", input.display()), st.limit_ms, env)?;
+            if !r.ok() {
+                return Err(selector_refusal(&st.name, &r, st.limit_ms));
+            }
+            Ok(assay_select::by_command(&r.output, &st.all_word))
+        }
+        Select::Rules(file) => by_rules(b, st, file, &paths, base),
+    }
+}
+
+/// C34: the step's rules file, read from the bench's tree, decided by `assay_select::rules` (pure); this glue only
+/// reads what a rule asks (texts in one batch, diffs, the project's coverage and freshness commands).
+pub(crate) fn by_rules(b: &Bench, st: &StepSettings, file: &str, paths: &[String], base: Option<&str>) -> Result<Choice, String> {
+    let (r, facts, units, owner) = rules_ready(b, st, file, base)?;
+    Ok(assay_select::rules::decide(&r, &units, paths, &st.all_word, owner.as_deref(), &facts))
+}
+
+pub(crate) type Ready<'a> = (assay_select::rules::Rules, TreeFacts<'a>, std::collections::BTreeSet<String>, Option<String>);
+
+/// What every case of a rules step shares: the rules, the tree's files, the units, the mutated file's owner.
+pub(crate) fn rules_ready<'a>(b: &'a Bench, st: &'a StepSettings, file: &str, base: Option<&'a str>) -> Result<Ready<'a>, String> {
+    use assay_select::rules;
+    let r = rules::parse_rules(&assay_git::show(&b.root, &b.tree, file).map_err(|e| format!("REFUSED: rules file {file} not read ({e})"))?)?;
+    let files = assay_git::files(&b.root, &b.tree)?;
+    let ids = files.iter().cloned().collect();
+    let facts = TreeFacts { b, st, base, files, ids, coverage: r.coverage.clone(), check: r.fresh.as_ref().map(|f| f.1.clone()), tests: Default::default() };
+    let units = match &r.units_from {
+        Some((pre, suf, from)) => {
+            let texts = facts.texts(from).ok_or_else(|| format!("REFUSED: rules file {file}: the unit files {from:?} not read"))?;
+            rules::units_in(&texts.into_iter().flatten().collect::<Vec<_>>(), pre, suf, &r.not_units)
+        }
+        None => Default::default(),
+    };
+    let mutated = plan::mutation_env(b.mutation.as_deref()).map(|(_, f)| f);
+    let owner = match (&r.owner_format, mutated) {
+        (Some(_), Some(f)) => {
+            let manifests: Vec<String> = facts.files.iter().map(|x| x.0.clone()).filter(|p| rules::is_manifest(p)).collect();
+            let texts = facts.texts(&manifests).ok_or("REFUSED: the Cargo manifests not read")?;
+            let pairs: Vec<(String, String)> = manifests.iter().zip(texts).map(|(p, t)| (p.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string(), t.unwrap_or_default())).collect();
+            rules::owner(&f, &pairs, &|p| facts.ids.contains_key(p), &|p| facts.texts(&[p.to_string()]).and_then(|mut v| v.pop()).flatten().unwrap_or_default())
+        }
+        _ => None,
+    };
+    Ok((r, facts, units, owner))
+}
+
+pub(crate) struct TreeFacts<'a> {
+    b: &'a Bench,
+    st: &'a StepSettings,
+    base: Option<&'a str>,
+    files: Vec<(String, String)>,
+    /// Path ⇒ object id: one lookup per asked text, never a scan of the tree.
+    ids: std::collections::BTreeMap<String, String>,
+    coverage: Option<String>,
+    check: Option<String>,
+    /// The step's tests, read once (headers of every test file) and only if a rule asks.
+    tests: std::cell::OnceCell<Option<Vec<(String, Vec<String>, String)>>>,
+}
+
+impl TreeFacts<'_> {
+    fn command(&self, line: &str) -> Option<String> {
+        let line = line.replace("{root}", &self.b.root.display().to_string()).replace("{tree}", &self.b.tree);
+        let env = vec![("ASSAY_BASE".to_string(), self.base.unwrap_or_default().to_string())];
+        shell_with(self.b, &line, self.st.limit_ms, env).ok().filter(|r| r.ok()).map(|r| r.output)
+    }
+}
+
+impl assay_select::rules::Facts for TreeFacts<'_> {
+    fn coverage(&self) -> Option<String> {
+        // Outside a pass (`assay select`: no base) the project's coverage command never runs: it reads the state a
+        // pass owns, and a query must not write it. `None` = everything, like a selector given no tree.
+        self.base.filter(|b| !b.is_empty())?;
+        self.command(self.coverage.as_deref()?)
+    }
+    fn texts(&self, paths: &[String]) -> Option<Vec<Option<String>>> {
+        let ids: Vec<Option<&String>> = paths.iter().map(|p| self.ids.get(p)).collect();
+        let found: Vec<String> = ids.iter().flatten().map(|s| s.to_string()).collect();
+        let mut texts = assay_git::show_objects(&self.b.root, &found).ok()?.into_iter();
+        Some(ids.iter().map(|i| i.and_then(|_| texts.next())).collect())
+    }
+    fn hunks(&self, path: &str) -> Option<Vec<(usize, usize)>> {
+        assay_git::hunks(&self.b.root, self.base.filter(|x| !x.is_empty())?, &self.b.tree, path).ok()
+    }
+    fn files(&self) -> Vec<String> {
+        self.files.iter().map(|f| f.0.clone()).collect()
+    }
+    fn tests(&self) -> Option<Vec<(String, Vec<String>, String)>> {
+        self.tests.get_or_init(|| covered(self.b, self.st).ok().map(|v| v.into_iter().map(|(c, _)| (c.name, c.covers, c.file)).collect())).clone()
+    }
+    fn steps(&self) -> Vec<String> {
+        self.b.steps.split_whitespace().map(str::to_string).collect()
+    }
+    fn fresh(&self) -> bool {
+        self.check.as_deref().is_some_and(|c| self.command(c).is_some())
+    }
+}
+
+/// `assay select <step>`: the step's choice for the paths given on stdin (a pre-commit asks it of its staged paths),
+/// one line: the names, or the all-word. The bench's own selector, never a copy kept by the project (C3).
+pub(crate) fn select_cmd(dir: &Path, sa: &plan::SelectArgs) -> i32 {
+    let mut input = String::new();
+    if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input) {
+        say(&format!("REFUSED: changed paths not read ({e})"));
+        return REFUSED;
+    }
+    match select_on(dir, sa, &input) {
+        Ok(line) => {
+            say(&line);
+            GREEN
+        }
+        Err(e) => {
+            say(&e);
+            REFUSED
+        }
+    }
+}
+
+/// The line `assay select` prints. WARNING: the selector reads test headers and manifests IN A TREE: the one given
+/// (`--tree`: a check that reads HEAD only, 2.2 s saved per call in a mirror whose index caches nothing), else the
+/// folder's tree, measured first (`measure`); an empty tree made every selection fail at `git ls-tree` (2026-12-21,
+/// the pre-commit of a project refused every commit).
+pub(crate) fn select_on(dir: &Path, sa: &plan::SelectArgs, input: &str) -> Result<String, String> {
+    let (root, state, s) = load(dir)?;
+    let st = s.step(sa.step).cloned().ok_or_else(|| format!("REFUSED: unknown step {}", sa.step))?;
+    let mut b = Bench::new(root, state, s);
+    b.mutation = sa.mutated.map(str::to_string);
+    let each = sa.each;
+    match sa.tree {
+        Some(t) => b.tree = t.to_string(),
+        None => measure(&mut b)?,
+    }
+    if !each {
+        return Ok(assay_select::choice_line(&select_paths(&b, &st, assay_select::paths_of(input), None)?, &st.all_word));
+    }
+    let cases = plan::cases_of(input);
+    let lines: Vec<String> = match &st.select {
+        // The rules and the tree read ONCE for every case.
+        Select::Rules(file) => {
+            let (r, facts, units, owner) = rules_ready(&b, &st, file, None)?;
+            cases.iter().map(|c| assay_select::choice_line(&assay_select::rules::decide(&r, &units, c, &st.all_word, owner.as_deref(), &facts), &st.all_word)).collect()
+        }
+        _ => cases.into_iter().map(|c| select_paths(&b, &st, c, None).map(|x| assay_select::choice_line(&x, &st.all_word))).collect::<Result<_, _>>()?,
+    };
+    Ok(lines.join("\n"))
+}
+
+pub(crate) fn names_of(tests: &[(Covered, Option<u64>)]) -> Vec<String> {
+    tests.iter().map(|(c, _)| c.name.clone()).collect()
+}
+
+/// C1 `marks test`: the tests whose OWN last green saw a change they can see (the step's selector, run once per
+/// distinct base, never once per test), plus the tests never green. Decision: `assay_select::groups_by_base` and
+/// `chosen_in_group` (pure, tested); here only the selector calls.
+pub(crate) fn per_test_selection(b: &Bench, st: &StepSettings, tests: &[String], step_mark: Option<&str>) -> Result<Vec<String>, String> {
+    let marks = assay_select::marks_of(&b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default(), &st.name);
+    let groups = assay_select::groups_by_base(tests, &marks, step_mark);
+    let (mut out, open) = assay_select::bounded_groups(groups, &b.tree, st.marks_bases);
+    let calls = open.len();
+    for (base, members) in open {
+        let choice = select(b, st, Some(&base))?;
+        out.extend(assay_select::chosen_in_group(&members, &choice));
+    }
+    say(&format!("selection (marks test): {} of {} tests, {calls} selector call(s)", out.len(), tests.len()));
+    Ok(out)
+}
+
+/// C1 `marks test`: the tests in `now_green` take this tree as their own last green, those in `now_red` lose
+/// theirs (state `test-marks`).
+pub(crate) fn write_test_marks(b: &Bench, st: &StepSettings, tests: &[String], now_green: &[String], now_red: &[String]) -> Result<(), String> {
+    if !st.per_test_marks {
+        return Ok(());
+    }
+    // spec/Memory.tla: read and written under state.lock, never inside `with_memory`.
+    let _held = assay_os::lock(&b.state.path(assay_state::name::STATE_LOCK))?;
+    let text = b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default();
+    let after = assay_select::marks_after(&text, &st.name, tests, now_green, now_red, &b.tree);
+    b.state.write(assay_state::name::TEST_MARKS, after.trim_end()).map_err(|e| e.to_string())
+}
+
+/// C30: every verdict joins the result store under the tree it judged, foreground and background through THIS
+/// function only (one write door). A bench without a tree records nothing: a result is never keyed on nothing.
+pub(crate) fn write_results(b: &Bench, step: &str, outcomes: &[Outcome]) -> Result<(), String> {
+    let played: Vec<(String, &'static str, u64)> = outcomes
+        .iter()
+        .map(|o| (o.test.clone(), match o.verdict { Verdict::Green => "green", Verdict::Red => "red", Verdict::Unknown => "unknown" }, o.millis))
+        .collect();
+    // spec/Memory.tla: the foreground and the queue both write here; read and written under state.lock.
+    let _held = assay_os::lock(&b.state.path(assay_state::name::STATE_LOCK))?;
+    let text = b.state.read(assay_state::name::RESULTS).unwrap_or_default();
+    let after = assay_select::results_after(&text, step, &played, &b.tree);
+    b.state.write(assay_state::name::RESULTS, after.trim_end()).map_err(|e| e.to_string())
+}
+
+/// C30 `assay result <step> <test> --tree <tree>`: the verdict of that test ON that tree (`green 812`, exit 0), or
+/// « not played on <tree> » (exit UNKNOWN). The tree is REQUIRED: a reader never gets « the last one », whatever it was.
+pub(crate) fn result(dir: &Path, a: &[String]) -> i32 {
+    let Some((step, test, tree)) = plan::result_args(a) else {
+        say("usage: assay result <step> <test> --tree <tree>");
+        return REFUSED;
+    };
+    let state = match assay_git::toplevel(dir).and_then(|r| {
+        let common: PathBuf = Path::new(&assay_git::common_dir(Path::new(&r))?).components().collect();
+        assay_state::State::new(common.join("assay")).map_err(|e| e.to_string())
+    }) {
+        Ok(s) => s,
+        Err(e) => {
+            say(&format!("REFUSED: no bench state here ({e})"));
+            return REFUSED;
+        }
+    };
+    match assay_select::result_of(&state.read(assay_state::name::RESULTS).unwrap_or_default(), step, test, tree) {
+        Some(v) => {
+            say(&v);
+            GREEN
+        }
+        None => {
+            say(&format!("not played on {tree}"));
+            UNKNOWN
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_baseline_of_a_mutated_file_selects_by_that_file_though_nothing_differs() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(paths_with_mutated(vec![], Some("crates/a/src/x.rs: unmutated baseline")), v(&["crates/a/src/x.rs"]), "baseline: nothing swapped, the file still selects");
+        assert_eq!(paths_with_mutated(v(&["crates/a/src/x.rs"]), Some("crates/a/src/x.rs:3 == => !=")), v(&["crates/a/src/x.rs"]), "a mutant's file is never added twice");
+        assert_eq!(paths_with_mutated(v(&["b.rs"]), None), v(&["b.rs"]), "no mutation: the changed paths only");
+        assert_eq!(paths_with_mutated(vec![], None), Vec::<String>::new());
+    }
+}

@@ -121,7 +121,9 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
 C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,
     test `a_selector_is_told_the_mutated_file_only_during_a_mutation`; before any mutant, the UNMUTATED BASELINE:
     each file's judging tests play once on the original code, red or unbuilt there = the run is refused by name and
-    no proof is written, test `a_mutant_is_judged_only_by_tests_green_without_it`) ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
+    no proof is written, test `a_mutant_is_judged_only_by_tests_green_without_it`; the mutated file counts as a
+    changed path for the baseline too, though nothing differs, or a selection by changed paths plays no test there,
+    test `the_baseline_of_a_mutated_file_selects_by_that_file_though_nothing_differs`) ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
     SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
     `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's
     list (chain swaps refused on binding lines; a symbol only where an operand ends before it, so `move || x` or
@@ -211,8 +213,15 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     model's `\* covers:` line, or excused by type (`serialized`: one point serializes every writer, named). A point
     counts outside a `"…"` literal and, when it starts with a letter, at the start of a word (a checker that looks for
     the word takes no lock); a lock sent as text is not seen (said). `fcntl(` is not a point: it also sets fd flags.
+    Gate `file-size`: a code file (closed list of extensions, `size::CODE_EXTENSIONS`) holds at most
+    `size::MAX_CODE_LINES` (800) lines; above, it is declared `file-size <path> ceiling <lines> <reason>` and judged
+    against that ceiling, which only goes down: over it, under it (lower it), or back under the limit (remove it) =
+    red. A ceiling is typed (`ceiling` for `file-size` only, a number above the limit). Why: assay's `main.rs` reached
+    2,929 lines unbounded, one module per command never written.
     Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `the_repository_passes_its_own_gates`,
-    `a_script_lock_is_declared_in_every_repository_or_the_gate_is_red`).
+    `a_script_lock_is_declared_in_every_repository_or_the_gate_is_red`,
+    `a_big_code_file_is_red_unless_its_ceiling_holds_it_and_the_ceiling_only_goes_down`,
+    `a_code_file_over_the_limit_is_red_and_a_ceiling_only_goes_down`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
     bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
 C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] [--jscpd-limits] <path>...`: copied blocks between

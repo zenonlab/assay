@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The gates, by the name an exception gives them.
-pub const GATES: [&str; 16] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "lock-discipline", "concurrency-model"];
+pub const GATES: [&str; 17] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "lock-discipline", "concurrency-model", "file-size"];
 
 /// Why a file may hold what a gate refuses (closed list):
 /// - `translation`: a catalogue or a localized file written in another language on purpose;
@@ -21,7 +21,8 @@ pub const GATES: [&str; 16] = ["english", "machine-path", "email", "fleet-ip", "
 /// - `oracle`: a frozen copy kept to compare against, never edited;
 /// - `serialized`: one point serializes every process that touches the state (named in the reason: a single
 ///   daemon bound to its port, one kernel lock around the only writer), so there is no protocol to model (C37).
-pub const EXCEPTION_TYPES: [&str; 5] = ["translation", "fixture", "covered", "oracle", "serialized"];
+/// - `ceiling`: `file-size` only: a code file above the limit, its reason starting with its line ceiling (only lowered).
+pub const EXCEPTION_TYPES: [&str; 6] = ["translation", "fixture", "covered", "oracle", "serialized", "ceiling"];
 
 /// Files over this size are not read (generated data, never written by hand).
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -58,6 +59,9 @@ pub fn parse_exceptions(text: &str) -> Result<Vec<Exception>, String> {
         }
         if path.is_empty() || reason.is_empty() {
             return Err(format!(".assay-gates:{}: `<gate> <path> <type> <reason>`, the reason is required", n + 1));
+        }
+        if (gate == "file-size") != (kind == "ceiling") || (kind == "ceiling" && crate::size::ceiling_of(reason).is_none()) {
+            return Err(format!(".assay-gates:{}: `file-size <path> ceiling <lines above {}> <reason>`, and `ceiling` is for `file-size` only", n + 1, crate::size::MAX_CODE_LINES));
         }
         out.push(Exception { gate: gate.into(), path: path.into(), kind: kind.into(), reason: reason.into() });
     }
@@ -127,6 +131,19 @@ pub fn judge_only(files: &[(String, String)], terms: &[String], identity: &[Stri
             match ex.iter().position(|e| e.covers("concurrency-model", &path)) {
                 Some(i) => used[i] = true,
                 None => out.push(format!("{path}:{line}: concurrency-model")),
+            }
+        }
+    }
+    // file-size: a code file above the limit is judged against its declared ceiling, which only goes down.
+    if selected.contains(&"file-size") {
+        for (path, text) in files.iter().filter(|(p, _)| crate::size::is_code(p)) {
+            let i = ex.iter().position(|e| e.covers("file-size", path));
+            if let Some(i) = i {
+                used[i] = true;
+            }
+            let ceiling = i.and_then(|i| crate::size::ceiling_of(&ex[i].reason));
+            if let Some(v) = crate::size::verdict(text.lines().count(), ceiling) {
+                out.push(format!("{path}:0: file-size ({v})"));
             }
         }
     }
@@ -267,6 +284,25 @@ mod tests {
         // A gate not selected judges nothing; quoted text is a pattern, never a lock.
         assert!(judge_only(&[script], &[], &[], &[], &["english"]).is_empty());
         assert!(judge_only(&[f("t.sh", "grep -q 'flock 9' x\n")], &[], &[], &[], &only).is_empty());
+    }
+
+    #[test]
+    fn a_big_code_file_is_red_unless_its_ceiling_holds_it_and_the_ceiling_only_goes_down() {
+        let big = |n: usize| "x\n".repeat(n);
+        let only = ["file-size"];
+        let m = crate::size::MAX_CODE_LINES;
+        assert_eq!(judge_only(&[f("src/main.rs", &big(m + 1))], &[], &[], &[], &only).len(), 1, "undeclared and over: red");
+        assert!(judge_only(&[f("notes.md", &big(m + 1)), f("src/a.rs", &big(m))], &[], &[], &[], &only).is_empty(), "prose, or at the limit: clean");
+        let ex = parse_exceptions("file-size src/main.rs ceiling 1000 one module per command is open\n").unwrap();
+        assert!(judge_only(&[f("src/main.rs", &big(1000))], &[], &[], &ex, &only).is_empty(), "held by its ceiling");
+        assert!(judge_only(&[f("src/main.rs", &big(1001))], &[], &[], &ex, &only)[0].contains("never raise"));
+        assert!(judge_only(&[f("src/main.rs", &big(900))], &[], &[], &ex, &only)[0].contains("lower the ceiling to 900"));
+        assert!(judge_only(&[f("src/main.rs", &big(10))], &[], &[], &ex, &only)[0].contains("remove its ceiling"));
+        // A ceiling is typed: a number above the limit, `ceiling` for `file-size` only, `file-size` never excused otherwise.
+        assert!(parse_exceptions("file-size src/main.rs ceiling many lines\n").is_err());
+        assert!(parse_exceptions(&format!("file-size src/main.rs ceiling {m} at the limit\n")).is_err());
+        assert!(parse_exceptions("file-size src/main.rs fixture 1000 big on purpose\n").is_err());
+        assert!(parse_exceptions("english src/main.rs ceiling 1000 wrong gate\n").is_err());
     }
 
     #[test]

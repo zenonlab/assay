@@ -36,6 +36,7 @@ pub mod heavy;
 pub mod personal;
 pub mod powershell;
 pub mod scan;
+pub mod size;
 pub mod yieldwake;
 
 /// Private terms found in `text` (whole words; case, diacritics and separators folded).
