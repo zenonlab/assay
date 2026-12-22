@@ -72,9 +72,18 @@ pub(crate) fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) 
 
 use crate::plan::red_lines;
 
-/// C14: a mutant seen red. Its proof is written by `mutate_all` once EVERY hunk is judged, never here.
-pub(crate) fn seen_red(b: &mut Bench) -> Result<(), String> {
+/// The red tests of one run, each with its cause, for the line that refuses a run (C14). 🛑 NEVER a red without its test:
+/// 2026-12-22, « the tests that judge main.rs are RED » named none, and the same tests were green a minute later.
+fn reds_said(outcomes: &[Outcome]) -> String {
+    let red = outcomes.iter().filter(|o| o.verdict == Verdict::Red);
+    let said: Vec<String> = red.map(|o| format!("{} after {} ms ({})", o.test, o.millis, if o.message.is_empty() { "no message" } else { &o.message })).collect();
+    if said.is_empty() { "no test named itself red (the runner's exit code did)".into() } else { said.join("; ") }
+}
+
+/// C14: a mutant seen red, `reds` = by what. Its proof is written by `mutate_all` once EVERY hunk is judged, never here.
+pub(crate) fn seen_red(b: &mut Bench, reds: String) -> Result<(), String> {
     b.fate = Some(Fate::Killed);
+    b.mutant_tests = reds;
     Ok(())
 }
 
@@ -101,7 +110,7 @@ pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> R
     if b.mutation.is_some() {
         if r.code != Some(0) && st.red_word.as_ref().is_some_and(|w| r.output.contains(w.as_str())) {
             say(&format!("\nMUTATION SEEN RED by step {} ({}): code put back on exit", st.name, b.mutation.clone().unwrap_or_default()));
-            seen_red(b)?;
+            seen_red(b, plan::bench_red(&st.name, "red", &r.output))?;
             return Ok(Some(GREEN));
         }
         if r.code != Some(0) {
@@ -338,7 +347,7 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
                 }
                 Fate::Killed => {
                     say(&format!("{} ({m}, played by {})", fate_label(&m, &Fate::Killed), front.join(" ")));
-                    seen_red(b)?;
+                    seen_red(b, reds_said(&outcomes))?;
                     return Ok(Some(GREEN));
                 }
                 Fate::Survived => {
@@ -540,6 +549,13 @@ pub(crate) fn fate_label(mutation: &str, fate: &Fate) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_red_baseline_names_its_tests_and_their_cause() {
+        let o = plan::outcomes("assay: door red 9012\nassay: config green 12\nassay: slow red 40\nassay-red: door panicked at door.rs:12");
+        assert_eq!(reds_said(&o), "door after 9012 ms (panicked at door.rs:12); slow after 40 ms (no message)");
+        assert!(reds_said(&plan::outcomes("assay: config green 12")).starts_with("no test named itself red"));
+    }
 
     #[test]
     fn a_baseline_says_green_or_red_never_blind_or_seen() {

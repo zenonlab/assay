@@ -120,7 +120,8 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     `assay_os::tests::a_wait_the_door_reports_is_taken_off_the_limit`, `…a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them`.
 C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,
     test `a_selector_is_told_the_mutated_file_only_during_a_mutation`; before any mutant, the UNMUTATED BASELINE:
-    each file's judging tests play once on the original code, red or unbuilt there = the run is refused by name and
+    each file's judging tests play once on the original code, red or unbuilt there = the run is refused, its
+    red tests named with their cause (test `a_red_baseline_names_its_tests_and_their_cause`), and
     no proof is written, test `a_mutant_is_judged_only_by_tests_green_without_it`; the mutated file counts as a
     changed path for the baseline too, though nothing differs, or a selection by changed paths plays no test there,
     test `the_baseline_of_a_mutated_file_selects_by_that_file_though_nothing_differs`; after every swap, a

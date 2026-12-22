@@ -43,11 +43,11 @@ pub fn baseline_files(hunks: &[(String, bool)]) -> Vec<String> {
 }
 
 /// C14, the unmutated baseline of one file: the tests that judge its mutants, played on the ORIGINAL code. Red
-/// there (or unbuilt) = no mutant of that file can be judged, so the run is refused by name and no proof is written.
+/// there (or unbuilt) = no mutant of that file can be judged: refused, `reds` (`steps::reds_said`) named, no proof.
 /// ⚠️ NEVER skip it: 2026-12-21, a test red on the original code « saw » every mutant of its file, proof written.
-pub fn baseline_refusal(file: &str, fate: Option<Fate>) -> Option<String> {
+pub fn baseline_refusal(file: &str, fate: Option<Fate>, reds: &str) -> Option<String> {
     match fate {
-        Some(Fate::Killed) => Some(format!("MUTATION REFUSED: the tests that judge {file} are RED on the original code (unmutated baseline): a mutant they turn red proves nothing. Make them green, then run again.")),
+        Some(Fate::Killed) => Some(format!("MUTATION REFUSED: the tests that judge {file} are RED on the original code (unmutated baseline): a mutant they turn red proves nothing. Make them green, then run again. Red: {reds}")),
         Some(Fate::Unbuilt) => Some(format!("MUTATION REFUSED: {file} does not build unmutated (baseline): no mutant of it can be judged.")),
         _ => None,
     }
@@ -801,10 +801,10 @@ mod tests {
 
     #[test]
     fn a_mutant_is_judged_only_by_tests_green_without_it() {
-        assert!(baseline_refusal("a.rs", Some(Fate::Killed)).is_some_and(|r| r.contains("a.rs") && r.contains("RED on the original")));
-        assert!(baseline_refusal("a.rs", Some(Fate::Unbuilt)).is_some_and(|r| r.contains("does not build")));
-        assert_eq!(baseline_refusal("a.rs", Some(Fate::Survived)), None, "green on the original: its mutants are judged");
-        assert_eq!(baseline_refusal("a.rs", None), None);
+        assert!(baseline_refusal("a.rs", Some(Fate::Killed), "t (why)").is_some_and(|r| r.contains("a.rs") && r.contains("RED on the original") && r.ends_with("Red: t (why)")));
+        assert!(baseline_refusal("a.rs", Some(Fate::Unbuilt), "").is_some_and(|r| r.contains("does not build")));
+        assert_eq!(baseline_refusal("a.rs", Some(Fate::Survived), ""), None, "green on the original: its mutants are judged");
+        assert_eq!(baseline_refusal("a.rs", None, ""), None);
         let h = |f: &str, red: bool| (f.to_string(), red);
         assert_eq!(baseline_files(&[h("a.rs", false), h("a.rs", false), h("b.rs", true), h("c.rs", false), h("b.rs", false)]), vec!["a.rs", "c.rs", "b.rs"], "one per file, a hunk already red needs none");
         assert!(baseline_files(&[h("a.rs", true)]).is_empty());

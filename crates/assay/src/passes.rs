@@ -253,7 +253,7 @@ pub(crate) fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Opti
         b.fate = None;
         b.mutant_tests.clear();
         play(b, chosen, &Front::Auto(before.clone()))?;
-        if let Some(refusal) = plan::baseline_refusal(&file, b.fate) {
+        if let Some(refusal) = plan::baseline_refusal(&file, b.fate, &b.mutant_tests) {
             b.mutation = None;
             say(&format!("\n{refusal}"));
             return Ok(REFUSED);
