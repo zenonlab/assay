@@ -174,11 +174,28 @@ pub fn regressed(mem: &Memory, outcomes: &[Outcome], percent: u64) -> Vec<String
     over.into_iter().map(|(_, l)| l).collect()
 }
 
+/// C4: the queue is the BENCH's, shared by every queue step. What waits once a step has chosen: its own `back` first,
+/// then the waiting tests of the OTHER queue steps, untouched; a name no step has any more is dropped.
+/// 🛑 NEVER `back` alone: a second queue step wrote its one test over the 67 the first had queued (2026-12-22).
+pub fn queue_after(back: Vec<String>, queued: &[String], mine: &dyn Fn(&str) -> bool, known: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let others: Vec<String> = queued.iter().filter(|t| !mine(t) && known(t)).cloned().collect();
+    back.into_iter().chain(others).collect()
+}
+
+/// C11: which queue step the background plays next, and that step's waiting tests: the owner of the first waiting test
+/// whose step has not stopped. A step that stopped (its target unreachable) never holds back the tests of another.
+pub fn next_owner(queued: &[String], owners: &[(String, HashSet<String>)], stopped: &HashSet<String>) -> Option<(String, Vec<String>)> {
+    let live = |t: &String| owners.iter().find(|(s, tests)| !stopped.contains(s) && tests.contains(t));
+    let (step, tests) = queued.iter().find_map(live)?;
+    Some((step.clone(), queued.iter().filter(|t| tests.contains(*t)).cloned().collect()))
+}
+
 impl Memory {
     /// C4: a pass has nothing to replay only when its selection is empty AND neither queue holds a test; one
     /// waiting test (unknown or red) is enough to play.
-    pub fn nothing_to_replay(&self, selection: &[String]) -> bool {
-        selection.is_empty() && self.queued.is_empty() && self.queued_red.is_empty()
+    /// Only THIS step's tests count (`mine`): the queue is the bench's, another step's waiting test is not a play here.
+    pub fn nothing_to_replay(&self, selection: &[String], mine: &dyn Fn(&str) -> bool) -> bool {
+        selection.is_empty() && !self.queued.iter().chain(&self.queued_red).any(|t| mine(t))
     }
 
     /// C4: a test the runner gave no verdict for goes back to the END of the queue, once (never lost, never green,
@@ -334,17 +351,41 @@ mod tests {
     fn a_pass_replays_while_anything_waits_and_a_test_without_verdict_goes_back_once() {
         let names = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let mut m = Memory::default();
-        assert!(m.nothing_to_replay(&[]));
-        assert!(!m.nothing_to_replay(&names(&["a"])), "a selected test plays");
+        let mine = |_: &str| true;
+        assert!(m.nothing_to_replay(&[], &mine));
+        assert!(!m.nothing_to_replay(&names(&["a"]), &mine), "a selected test plays");
         m.queued_red = names(&["r"]);
-        assert!(!m.nothing_to_replay(&[]), "a red waiting in the queue plays");
+        assert!(!m.nothing_to_replay(&[], &mine), "a red waiting in the queue plays");
+        assert!(m.nothing_to_replay(&[], &|t| t != "r"), "another step's red is not a play here");
         m.queued_red.clear();
         m.queued = names(&["a", "b", "c"]);
-        assert!(!m.nothing_to_replay(&[]), "an unknown waiting in the queue plays");
+        assert!(!m.nothing_to_replay(&[], &mine), "an unknown waiting in the queue plays");
         m.queue_back("a");
         assert_eq!(m.queued, names(&["b", "c", "a"]), "moved to the end, the others kept");
         m.queue_back("d");
         assert_eq!(m.queued, names(&["b", "c", "a", "d"]));
+    }
+
+    #[test]
+    fn a_queue_step_never_drops_the_waiting_tests_of_another() {
+        let (mine, known) = (|t: &str| t == "Front", |t: &str| t == "Front" || t.starts_with("0"));
+        let after = queue_after(v(&["Front"]), &v(&["01-a", "Front", "gone", "02-b"]), &mine, &known);
+        assert_eq!(after, v(&["Front", "01-a", "02-b"]), "its own first, the others kept in order, a vanished name dropped");
+        assert_eq!(queue_after(vec![], &v(&["Front"]), &mine, &known), v(&[]), "played in the foreground: it waits no more");
+    }
+
+    #[test]
+    fn the_background_plays_every_step_and_a_stopped_one_holds_no_other_back() {
+        let own = |s: &str, t: &[&str]| (s.to_string(), v(t).into_iter().collect::<HashSet<_>>());
+        let owners = [own("models", &["Front", "Stop"]), own("vm", &["01-a", "02-b"])];
+        let q = v(&["Front", "01-a", "Stop", "02-b"]);
+        let mut stopped = HashSet::new();
+        assert_eq!(next_owner(&q, &owners, &stopped), Some(("models".into(), v(&["Front", "Stop"]))), "the first waiting test's step, its tests alone");
+        stopped.insert("models".to_string());
+        assert_eq!(next_owner(&q, &owners, &stopped), Some(("vm".into(), v(&["01-a", "02-b"]))));
+        stopped.insert("vm".to_string());
+        assert_eq!(next_owner(&q, &owners, &stopped), None);
+        assert_eq!(next_owner(&v(&["gone"]), &owners, &HashSet::new()), None, "a name no step has is never played");
     }
 
     fn v(t: &[&str]) -> Vec<String> {

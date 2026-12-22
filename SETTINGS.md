@@ -98,7 +98,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `only-with` | Steps that must run in the same bench for this one to run. |
 | `mutation` | `judge`: this batch step also judges a mutation; `red-word` in its output = seen. |
 | `red-word` | The word of a red line, recalled before the verdict. |
-| `remote` | C36: WHERE the command runs: a template holding `{run}` (the command line as one shell word), e.g. `ssh build@host cd /srv/x '&&' {run}`; absent = here. The tree is sent by `before`; verdicts are written here. |
+| `remote` | C36: WHERE the command runs: a template holding `{run}` (the command line as one shell word), e.g. `ssh build@host cd /srv/x '&&' {run}`; absent = here. Read as it is: a template between quotes is refused (it would name one unknown program). The tree is sent by `before`; verdicts are written here. |
 | `remote-for` | C36: `all` (default: every run uses `remote`) or `background` (queue step: the detached queue alone runs remotely, the foreground stays here). Refused without `remote`. |
 | `remote-limit` | C36: milliseconds of ONE remote call (required with `remote`, never 0): a remote machine is prepared before it plays, so the step's `limit` would cut it. The detached queue sends all its tests in one call. |
 

@@ -86,7 +86,7 @@ pub struct StepSettings {
     /// C1 `marks-bases N` (queue step, default `assay_select::MAX_BASES`, 0 refused): at most N selector calls per
     /// pass; past them the smaller groups replay whole. Lower = cheaper selection, more replays.
     pub marks_bases: usize,
-    /// C36 `remote '<template>'`: WHERE the step's FOREGROUND runs go (`{run}` = the command line as one shell
+    /// C36 `remote <template>`: WHERE the step's FOREGROUND runs go (`{run}` = the command line as one shell
     /// word, `plan::remote_line`); absent = here. Refused without `{run}` (`plan::remote_refusal`). `None` under
     /// `remote-for background` (`plan::remote_split`): the foreground reads THIS field only.
     pub remote: Option<String>,

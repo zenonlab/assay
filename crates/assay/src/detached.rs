@@ -222,7 +222,9 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
             return REFUSED;
         }
     };
-    let Some(st) = s.step(step).cloned() else { return REFUSED };
+    if s.step(step).is_none() {
+        return REFUSED;
+    }
     let Ok(Some(lock)) = assay_os::try_lock(&state.path(assay_state::name::BACKGROUND_LOCK)) else { return GREEN };
     let mut b = Bench::new(root, state, s);
     join_machine(&mut b);
@@ -277,13 +279,21 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
     // in the queue for the next bench, a running full suite ended MIXED (C12), the idle wait still done.
     let owned = b.tree.clone();
     let mut moved = false;
-    loop {
-        let mem = memory(&b.state);
-        // C36: here one test per call; remote, the whole queue in one call (`plan::queue_call`).
-        let batch = plan::queue_call(&mem.queued, st.remote_background.is_some());
-        if batch.is_empty() {
-            break;
+    // The queue is the BENCH's: each waiting test is played by ITS step's runner (`step` only says who started it), and a
+    // step that stops leaves the others going on (2026-12-22: one model unknown would have held 67 routes back).
+    let owners = match owners(&b) {
+        Ok(o) => o,
+        Err(e) => {
+            journal(&b, &format!("queue not started: {e}; tests kept for the next bench"), "");
+            return REFUSED;
         }
+    };
+    let mut stopped = std::collections::HashSet::new();
+    loop {
+        let Some((name, waiting)) = assay_queue::next_owner(&memory(&b.state).queued, &owners, &stopped) else { break };
+        let Some(st) = b.s.step(&name).cloned() else { break };
+        // C36: here one test per call; remote, the whole queue in one call (`plan::queue_call`).
+        let batch = plan::queue_call(&waiting, st.remote_background.is_some());
         let t = plan::queue_label(&batch);
         if yields(&b) {
             return GREEN;
@@ -294,7 +304,8 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
             Ok(r) => r,
             Err(e) => {
                 journal(&b, &format!("queue stopped before {t}: the runner could not start ({e}); tests kept for the next bench"), "");
-                break;
+                stopped.insert(name);
+                continue;
             }
         };
         if yields(&b) {
@@ -302,8 +313,9 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
         }
         let outcomes = plan::outcomes(&r.output);
         if plan::queue_stops(outcomes.len(), plan::exit_of(r.code, r.timed_out, st.unknown_code)) {
-            journal(&b, &format!("queue stopped before {t}"), &r.output);
-            return GREEN;
+            journal(&b, &format!("queue stopped before {t}: {}", unknown_cause(&r.output)), &r.output);
+            stopped.insert(name);
+            continue;
         }
         // A runner that printed nothing for this test: unknown, back to the queue (never lost, never green).
         let played = if outcomes.is_empty() { batch.iter().map(|x| Outcome { test: x.clone(), verdict: Verdict::Unknown, millis: 0, message: String::new() }).collect() } else { outcomes };
@@ -338,7 +350,7 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
         }
         if played.iter().all(|o| o.verdict == Verdict::Unknown) {
             journal(&b, &format!("queue stopped after {t}: the runner gave no verdict (unknown); tests kept for the next bench"), "");
-            break;
+            stopped.insert(name);
         }
     }
     if !plan::queue_done(b.state.exists(assay_state::name::FRONT), moved, b.state.lines(assay_state::name::QUEUED).len()) {

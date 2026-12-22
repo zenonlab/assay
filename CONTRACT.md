@@ -70,6 +70,12 @@ C9  Repair: empty reservoir BUT background reds AND code key changed since the l
 C10 Flaky: red then green under the SAME key = a hidden bug, recorded (test, key, date, red message kept whole up to
     `red-message-chars` characters, default 2,000, so the cause it named survives),
     cleared only by a command that writes the cause.
+    THE QUEUE IS THE BENCH'S, shared by every queue step: a step that chose keeps the waiting tests of the others
+    (`assay_queue::queue_after`), the background plays each test by the runner of ITS step, and a step that stops (no
+    verdict, target unreachable) holds no other back (`assay_queue::next_owner`); a test name belongs to one queue step,
+    twice is refused (`queue_owners`). 2026-12-22: a second queue step wrote its one test over 67 waiting ones. Tests:
+    `a_queue_step_never_drops_the_waiting_tests_of_another`,
+    `the_background_plays_every_step_and_a_stopped_one_holds_no_other_back`.
 C11 Background queue: one test at a time, one background run (kernel lock), yields as soon as a bench
     takes over (at its first preparation ahead of the queue step, never only at the queue: a deployment
     must not wait behind background tests), resumes at the next bench; it OWNS the tree it started on:
@@ -77,7 +83,8 @@ C11 Background queue: one test at a time, one background run (kernel lock), yiel
     frozen copy of the bench's tree, so an edit of the working folder never stops it: `plan::copy_root`), its tests kept queued for
     the next bench, a running full suite ended mixed (C12); "queue empty" is never said while tests wait; timestamped,
     capped journal. A run that only waits to switch the hardware off (idle) holds a kernel lock and is
-    ended by the next bench (never left holding the detached slot); a background that cannot start says so.
+    ended by the next bench (never left holding the detached slot); a background that cannot start says so, and a
+    runner that gives no verdict stops its step with the runner's last words in the journal's title (never a mute stop).
     A foreground bench writes `front` only while it holds `front.lock`; the queue removes a `front` whose lock is free
     only while IT holds `front.lock` (busy = a bench took the front since it was read: the queue yields). Model
     `spec/Front.tla` (TLC: no live bench ever loses its marker, the queue always ends); `FrontOldRemove.cfg` (removal
@@ -169,7 +176,9 @@ C16 Every RED test message repeated at the end of the bench; final line `ORDER:`
     that line alone still has the cause. Test `a_red_step_names_its_cause_on_the_bench_red_line`.
 C17 The bench reads its whole configuration before acting (refusal before any test runs). A setting nothing reads (a project setting written after a `step` line, which belongs to that step; a misspelt name) is refused by name: it would change nothing while the file says it does.
 C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END.
-C19 A queue with nothing to play runs no preparation (no deployment for nothing); a preparation whose
+C19 A queue with nothing to play runs no preparation (no deployment for nothing; a preparation serves the NEXT queue
+    step); a queue step without a verdict lets the next queue steps play, the bench ends UNKNOWN and says the runner's
+    last word (`a_step_without_its_target_never_stops_another_queue_step`); a preparation whose
     target is unreachable (`unknown-code`) = unknown, never green; the same code means unknown for every step kind,
     batch included (one decision, `plan::exit_of`; 2026-12-15 a batch step ignored it and ended the bench red).
 C20 The bench a project used before assay keeps its rules: each one (foreground choice, queue memory,
@@ -397,7 +406,7 @@ C35 LANES: a launcher playing tests on N copies at once asks `assay lane` its de
     then too long, then green), `slowest <tag>` (longest gap between timed lines). Pure (`assay_queue::lane`).
     Tests: `a_play_is_green_only_when_everything_says_so`, `only_a_long_failed_play_is_suspected_frozen`,
     `the_slowest_step_is_the_longest_gap_between_timed_lines`, `the_lane_command_answers_each_question_or_refuses_by_name`.
-C36 REMOTE: a step says WHERE its command runs. `remote '<template>'` (absent = here) replaces `{run}` by the
+C36 REMOTE: a step says WHERE its command runs. `remote <template>` (read as it is, never in quotes: refused; absent = here) replaces `{run}` by the
     command line (prepare, batch and queue alike) as ONE shell word, so `ssh <host> cd <dir> '&&' {run}` hands the
     remote shell the exact line; its stdout comes back and the verdicts are written HERE by the same code as a local
     run (results, marks, durations, queue). The line is quoted for the local shell only (ssh joins its words, the

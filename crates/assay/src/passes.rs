@@ -331,23 +331,46 @@ pub(crate) fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Opti
     Ok(RED)
 }
 
+/// C19: this queue step has nothing to play: no selected test, none of ITS tests waiting.
+fn queue_idle(b: &mut Bench, q: &StepSettings) -> Result<bool, String> {
+    let mine: std::collections::HashSet<String> = universe(b, q)?.into_iter().map(|(c, _)| c.name).collect();
+    if !memory(&b.state).nothing_to_replay(&[], &|t| mine.contains(t)) {
+        return Ok(false);
+    }
+    let mark = b.state.read(assay_state::Name::step(&q.name)?);
+    Ok(matches!(select(b, q, mark.as_deref())?, Choice::These(ref n) if n.is_empty()))
+}
+
+/// C19: the queue step the preparation at `i` serves = the next one after it.
+fn serves_queue(kinds: &[&Kind], i: usize) -> Option<usize> {
+    (i..kinds.len()).find(|&j| *kinds[j] == Kind::Queue)
+}
+
+/// C19: does the bench go on after step `i` ended with `code`? Only an UNKNOWN queue step with another queue step after
+/// it, in a normal pass (a mutant's verdict ends its run).
+fn goes_on_without(code: i32, kinds: &[&Kind], i: usize, normal: bool) -> bool {
+    normal && code == UNKNOWN && *kinds[i] == Kind::Queue && serves_queue(kinds, i + 1).is_some()
+}
+
 /// The steps of one bench (or of one mutant, `front`), in order; the first verdict ends it.
 pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Result<i32, String> {
     report(b);
     join_machine(b);
     // A queue with nothing to play (no selection, nothing queued, no background red) needs no preparation:
     // deployments are skipped, the queue says "nothing to replay" and sets its mark (never a deployment for nothing).
+    // Judged queue step by queue step: a preparation serves the NEXT queue step, never the first one of the bench.
     let kinds: Vec<&Kind> = chosen.iter().map(|s| &s.kind).collect();
-    let idle = match (front, plan::queue_at(&kinds).map(|i| chosen[i])) {
-        (Front::Normal, Some(q)) => {
-            let m = memory(&b.state);
-            m.queued.is_empty() && m.queued_red.is_empty() && matches!(select(b, q, b.state.read(assay_state::Name::step(&q.name)?).as_deref())?, Choice::These(ref n) if n.is_empty())
+    b.queue_steps = chosen.iter().filter(|s| s.kind == Kind::Queue).map(|s| s.name.clone()).collect();
+    let mut idle = vec![false; chosen.len()];
+    if matches!(front, Front::Normal) {
+        for (i, q) in chosen.iter().enumerate().filter(|(_, s)| s.kind == Kind::Queue) {
+            idle[i] = queue_idle(b, q)?;
         }
-        _ => false,
-    };
-    let takeover = plan::takeover_at(&kinds, idle);
+    }
+    let takeover = plan::takeover_at(&kinds, plan::queue_at(&kinds).is_some_and(|q| idle[q]));
     for (i, st) in chosen.iter().copied().enumerate() {
-        if idle && st.kind == Kind::Prepare {
+        let serves = serves_queue(&kinds, i);
+        if st.kind == Kind::Prepare && serves.is_some_and(|q| idle[q]) {
             continue;
         }
         // C11: the background yields BEFORE the first deployment, not only at the queue (it holds the hardware).
@@ -369,11 +392,18 @@ pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Re
             (Kind::Queue, f) => queue(b, st, f)?,
         };
         if let Some(c) = result {
+            // C19: a queue step without a verdict never stops ANOTHER queue step (its target is not theirs): the bench
+            // goes on and ends UNKNOWN. A preparation without its target still ends it: what follows needs it.
+            if goes_on_without(c, &kinds, i, matches!(front, Front::Normal | Front::Repair)) {
+                say(&format!("UNKNOWN: step {}: the next steps go on, the bench ends unknown", st.name));
+                continue;
+            }
             // A mutant's red is said by `mutate_all`, once for the whole run.
             let (recall, unknown) = plan::step_end(c, b.mutation.is_some());
             if recall {
                 if unknown {
-                    say("\nBENCH UNKNOWN: hardware unreachable (no mark set, replay)");
+                    let who = if b.unknown.is_empty() { st.name.clone() } else { b.unknown.join(" ; ") };
+                    say(&format!("\nBENCH UNKNOWN: target unreachable: {who} (no mark set, replay)"));
                 }
                 recall_findings(b);
                 order(b);
@@ -393,6 +423,11 @@ pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Re
     }
     if !b.load.is_empty() {
         say(&format!("\nBENCH UNKNOWN: over budget beside foreign load: {}\nORDER: replay when the machine is free; a step is judged on its own time only.", b.load.join(" ; ")));
+        return Ok(UNKNOWN);
+    }
+    if !b.unknown.is_empty() {
+        say(&format!("\nBENCH UNKNOWN: target unreachable: {} (no mark set, replay)", b.unknown.join(" ; ")));
+        order(b);
         return Ok(UNKNOWN);
     }
     say("\nBENCH GREEN");
@@ -520,6 +555,76 @@ pub(crate) fn detach_is_native(detach: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_without_its_target_never_stops_another_queue_step() {
+        let k = [&Kind::Queue, &Kind::Batch, &Kind::Prepare, &Kind::Queue, &Kind::Batch];
+        assert!(goes_on_without(UNKNOWN, &k, 0, true), "models unknown: the routes still play");
+        assert!(!goes_on_without(RED, &k, 0, true), "a red ends the bench");
+        assert!(!goes_on_without(UNKNOWN, &k, 2, true), "a preparation without its target: what follows needs it");
+        assert!(!goes_on_without(UNKNOWN, &k, 3, true), "no queue step after it");
+        assert!(!goes_on_without(UNKNOWN, &k, 0, false), "a mutant's run ends there");
+        assert_eq!((serves_queue(&k, 2), serves_queue(&k, 4)), (Some(3), None), "a preparation serves the next queue step");
+    }
+
+    /// A bench on its own small project: a deployment, a queue step whose target is away, a queue step that plays.
+    fn small_bench(name: &str) -> Bench {
+        let d = std::env::temp_dir().join(format!("assay-play-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
+        let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
+        let queue = |name: &str, tests: &str, run: &str| format!("step {name}\nkind queue\nselect covers\ntests {tests}\ncovers-tag '# covers:'\nceiling-tag '# seconds:'\nall-word all\nrun {run}\nunknown-code 3\nbudget 60000\nreserve 0\nceiling 1000\nlimit 60000\n");
+        let deploy = "step deploy\nkind prepare\nfingerprint echo one\nrun echo x> deployed\nbudget 60000\nlimit 60000\n";
+        let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\nfindings state=off contagion=off mute=off stale=off\ndetach echo\nwork-list todo\nwork-item -\nfirst-rank-budgets 4\n{}{deploy}{}", queue("away", "*.o", "echo checker away&& exit 3"), queue("q", "*.q", "echo assay: a green 1&& echo assay: b green 1"));
+        for f in ["a.q", "b.q", "c.o"] {
+            std::fs::write(d.join(f), "# covers: x\n# seconds: 1\n").unwrap();
+        }
+        let s = settings::read(&assay_config::parse(&conf).unwrap()).unwrap();
+        let mut b = Bench::new(d.clone(), assay_state::State::new(&d.join(".git/assay")).unwrap(), s);
+        measure(&mut b).unwrap();
+        b
+    }
+
+    fn played(b: &mut Bench, steps: &[&str]) -> i32 {
+        let all = b.s.steps.clone();
+        let chosen: Vec<&StepSettings> = all.iter().filter(|s| steps.contains(&s.name.as_str())).collect();
+        play(b, &chosen, &Front::Normal).unwrap()
+    }
+
+    /// C19: no deployment for a queue step that has nothing to play; one waiting test of ITS own is enough to deploy.
+    #[test]
+    fn a_deployment_waits_for_a_queue_step_that_has_something_to_play() {
+        let mut b = small_bench("idle");
+        let tree = b.tree.clone();
+        b.state.write(assay_state::Name::step("q").unwrap(), &tree).unwrap();
+        assert_eq!(played(&mut b, &["deploy", "q"]), GREEN);
+        assert!(!b.root.join("deployed").exists(), "nothing to play: nothing deployed");
+        assert_eq!(b.queue_steps, ["q"], "only the queue steps are the bench's queue steps");
+        with_memory(&b.state, |m| m.queued.push("c".into())).unwrap();
+        assert_eq!(played(&mut b, &["deploy", "q"]), GREEN);
+        assert!(!b.root.join("deployed").exists(), "another step's waiting test deploys nothing here");
+        with_memory(&b.state, |m| m.queued.push("a".into())).unwrap();
+        assert_eq!(played(&mut b, &["deploy", "q"]), GREEN);
+        assert!(b.root.join("deployed").exists(), "its own waiting test: deployed, then played");
+        let _ = std::fs::remove_dir_all(&b.root);
+    }
+
+    /// C19, C12: a queue step without a verdict lets the next one play, the bench still ends UNKNOWN with the cause, and
+    /// the full suite then queues every test of every queue step ONCE.
+    #[test]
+    fn a_bench_with_a_step_away_ends_unknown_and_queues_every_test_once() {
+        let mut b = small_bench("away");
+        let code = played(&mut b, &["away", "q"]);
+        assert_eq!(b.unknown, ["away (checker away)"]);
+        assert_eq!(b.played.iter().map(|o| o.test.as_str()).collect::<Vec<_>>(), ["a", "b"], "the next queue step played");
+        assert_eq!(code, UNKNOWN, "never green while a step gave no verdict");
+        assert_eq!(finish(&mut b, code), UNKNOWN);
+        let mut queued = b.state.lines(assay_state::name::QUEUED);
+        queued.sort();
+        assert_eq!(queued, ["a", "b", "c"]);
+        let _ = std::fs::remove_dir_all(&b.root);
+    }
 
     #[test]
     fn only_the_word_native_lets_assay_start_the_background_itself() {

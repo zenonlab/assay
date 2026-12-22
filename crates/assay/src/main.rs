@@ -62,6 +62,10 @@ struct Bench {
     /// The tree BEFORE an automatic mutation: what a proof of it certifies (C14, `mutation-proof`).
     mutation_base: Option<String>,
     queue_step: Option<String>,
+    /// The queue steps this bench chose: its full suite is all of them (C12).
+    queue_steps: Vec<String>,
+    /// C19: the queue steps that gave no verdict, each with its runner's last word.
+    unknown: Vec<String>,
     /// The steps of this bench (`ASSAY_STEPS`, space-separated): a command can tell which others run with it.
     steps: String,
     /// C28: every finding line of this bench, recalled before the verdict.
@@ -84,7 +88,7 @@ struct Bench {
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![], machine: None }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![], machine: None }
     }
 }
 
@@ -662,22 +666,27 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
             let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
-            let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\nfindings state=off contagion=off mute=off stale=off\ndetach native\nwork-list todo\nwork-item -\nstep q\nkind batch\nselect always\nrun {run}\nbudget 1000\nlimit 20000\n");
+            let step = |name: &str, tests: &str, run: &str| format!("step {name}\nkind queue\nselect covers\ntests {tests}\ncovers-tag '# covers:'\nceiling-tag '# seconds:'\nall-word all\nrun {run}\nunknown-code 3\nbudget 1000\nreserve 0\nceiling 1000\nlimit 20000\n");
+            let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\nfindings state=off contagion=off mute=off stale=off\ndetach native\nwork-list todo\nwork-item -\nfirst-rank-budgets 4\n{}{}", step("other", "*.o", "exit 3"), step("q", "*.q", run));
             std::fs::write(d.join("assay.conf"), conf).unwrap();
+            for f in ["a.q", "b.q", "c.o"] {
+                std::fs::write(d.join(f), "# covers: x\n# seconds: 1\n").unwrap();
+            }
             std::fs::create_dir_all(d.join(".git/assay")).unwrap();
-            std::fs::write(d.join(".git/assay/queued"), "a\nb\n").unwrap();
-            assert_eq!(background(&d, "q"), super::GREEN);
+            std::fs::write(d.join(".git/assay/queued"), "c\na\nb\n").unwrap();
+            // Started by the step whose target is unreachable: its test waits, the other step's tests play (2026-12-22).
+            assert_eq!(background(&d, "other"), super::GREEN);
             let queued = std::fs::read_to_string(d.join(".git/assay/queued")).unwrap_or_default();
             let journal = std::fs::read_to_string(d.join(".git/assay/background.journal")).unwrap_or_default();
             let _ = std::fs::remove_dir_all(&d);
             (queued.split_whitespace().map(str::to_string).collect::<Vec<_>>(), journal)
         };
         let (left, journal) = play("edit", "echo x> f-{tests}.txt && echo assay: {tests} green 1");
-        assert_eq!(left, ["b"], "the test after the edit kept, never played on a stale tree");
-        assert!(journal.contains("queue stopped"), "{journal}");
+        assert_eq!(left, ["c", "b"], "the test after the edit kept, never played on a stale tree");
+        assert!(journal.contains("queue stopped: the folder"), "{journal}");
         let (left, journal) = play("same", "echo assay: {tests} green 1");
-        assert!(left.is_empty(), "same tree: the whole queue played, left {left:?}");
-        assert!(!journal.contains("queue stopped"), "{journal}");
+        assert_eq!(left, ["c"], "same tree: every test of the step that plays, by ITS runner; the stopped step keeps its own");
+        assert!(journal.contains("queue stopped before c: no output") && !journal.contains("queue stopped: the folder"), "{journal}");
     }
 
     /// jscpd's finder order (fast-glob 3.3.3), measured against jscpd on 2026-12-06: files named on the command

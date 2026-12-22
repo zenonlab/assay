@@ -142,6 +142,12 @@ impl Drop for WaitReport {
     }
 }
 
+/// The last line of a run cut at its limit: how long it ran and how much of that the memory door had DECLARED as a
+/// wait. 2026-12-22: a step was cut at 60 s beside a refused build, and nothing said whether its wait had counted.
+pub fn cut_line(limit_ms: u64, elapsed_ms: u64, waited_ms: u64) -> String {
+    format!("\ncut at its limit: {elapsed_ms} ms elapsed, {waited_ms} ms of them waiting at the memory door (taken off), limit {limit_ms} ms\n")
+}
+
 /// Runs `line` in `dir` through `shell`, stopping its tree after `limit`. Input closed (a test never
 /// waits on a keyboard). Output read by threads, so a chatty test never blocks on a full pipe.
 pub fn run(shell: &[String], line: &str, dir: &Path, env: &[(String, String)], limit: Duration) -> Result<Ran, String> {
@@ -178,10 +184,14 @@ pub fn run(shell: &[String], line: &str, dir: &Path, env: &[(String, String)], l
         std::thread::sleep(Duration::from_millis(5));
     };
     // The time the run's own work took: a wait at the door is neither its limit's nor its budget's (C13).
-    let millis = (start.elapsed().as_millis() as u64).saturating_sub(report.waited_ms());
+    let (elapsed_ms, waited) = (start.elapsed().as_millis() as u64, report.waited_ms());
+    let millis = elapsed_ms.saturating_sub(waited);
     drop(report);
     let mut output = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
     output.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
+    if timed_out {
+        output.push_str(&cut_line(limit.as_millis() as u64, elapsed_ms, waited));
+    }
     Ok(Ran { code: status.and_then(|s| s.code()), timed_out, millis, output })
 }
 
@@ -488,14 +498,26 @@ pub fn user_state_dir() -> Option<std::path::PathBuf> {
         return var("LOCALAPPDATA").map(|d| d.join("assay"));
     }
     if cfg!(target_os = "macos") {
-        return var("HOME").map(|h| h.join("Library/Application Support/assay"));
+        return home_path().map(|h| h.join("Library/Application Support/assay"));
     }
-    var("XDG_STATE_HOME").map(|d| d.join("assay")).or_else(|| var("HOME").map(|h| h.join(".local/state/assay")))
+    var("XDG_STATE_HOME").map(|d| d.join("assay")).or_else(|| home_path().map(|h| h.join(".local/state/assay")))
 }
 
-/// The user's home folder (`USERPROFILE` on Windows, `HOME` elsewhere), as text.
+/// The user's home folder: `USERPROFILE` on Windows, `HOME` elsewhere, else what the SYSTEM says of the account.
+/// 🛑 NEVER the variable alone: a systemd service has no `HOME` (2026-12-22: the model checker's jar was « absent » in
+/// a bench run as a service, present by hand; the step was unknown and stopped the whole bench).
+pub fn home_path() -> Option<std::path::PathBuf> {
+    home_of(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(Into::into), std::env::home_dir)
+}
+
+fn home_of(named: Option<std::path::PathBuf>, account: impl FnOnce() -> Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    let full = |p: &std::path::PathBuf| !p.as_os_str().is_empty();
+    named.filter(full).or_else(|| account().filter(full))
+}
+
+/// `home_path` as text, empty when no home is known.
 pub fn home() -> String {
-    std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()
+    home_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -518,6 +540,15 @@ mod tests {
     }
 
     /// C31 (spec/Stop.tla): an ended run keeps its number until it is collected. Sabotage: collecting in place.
+    #[test]
+    fn a_service_without_home_finds_the_home_of_its_account() {
+        let p = |s: &str| Some(std::path::PathBuf::from(s));
+        assert_eq!(home_of(p("/named"), || p("/account")), p("/named"));
+        assert_eq!(home_of(None, || p("/account")), p("/account"), "no variable: the system's answer");
+        assert_eq!(home_of(p(""), || p("/account")), p("/account"), "an empty variable names no folder");
+        assert_eq!(home_of(None, || p("")), None);
+    }
+
     #[test]
     fn an_ended_run_keeps_its_number_until_it_is_collected() {
         let _s = serial();
@@ -559,6 +590,12 @@ mod tests {
         let r = run(&sh(), line, &d, &[], Duration::from_millis(300)).unwrap();
         assert!(r.timed_out);
         assert!(r.millis < 10_000, "stopped late: {} ms", r.millis);
+        assert!(r.output.contains("cut at its limit: "), "{}", r.output);
+    }
+
+    #[test]
+    fn a_cut_says_how_much_of_the_time_was_a_wait_at_the_door() {
+        assert_eq!(cut_line(60_000, 75_000, 15_000), "\ncut at its limit: 75000 ms elapsed, 15000 ms of them waiting at the memory door (taken off), limit 60000 ms\n");
     }
 
     /// 2026-12-13: a bench step was cut at its 60 s limit while its build only waited at the memory door.

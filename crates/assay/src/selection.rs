@@ -37,16 +37,30 @@ pub(crate) fn universe(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Opt
         .collect())
 }
 
-/// The tests of EVERY queue step of the bench: what a bench-wide setting (`findings-allow`) may name.
-pub(crate) fn every_queue_test(
-    steps: &[StepSettings],
-    tests_of: &dyn Fn(&StepSettings) -> Result<Vec<String>, String>,
-) -> Result<std::collections::HashSet<String>, String> {
-    let mut all = std::collections::HashSet::new();
+/// Each queue step of the bench and its tests: the queue, the results and `findings-allow` name a test ALONE, so a
+/// name belongs to ONE step; two steps with the same name are refused.
+pub(crate) type Owners = Vec<(String, std::collections::HashSet<String>)>;
+
+pub(crate) fn queue_owners(steps: &[StepSettings], tests_of: &dyn Fn(&StepSettings) -> Result<Vec<String>, String>) -> Result<Owners, String> {
+    let mut owners: Owners = Vec::new();
     for s in steps.iter().filter(|s| s.kind == Kind::Queue) {
-        all.extend(tests_of(s)?);
+        let tests: std::collections::HashSet<String> = tests_of(s)?.into_iter().collect();
+        if let Some((o, t)) = owners.iter().find_map(|(o, seen)| seen.intersection(&tests).min().map(|t| (o, t))) {
+            return Err(format!("REFUSED: test {t} is in two queue steps ({o}, {}): rename one, the queue names a test alone", s.name));
+        }
+        owners.push((s.name.clone(), tests));
     }
-    Ok(all)
+    Ok(owners)
+}
+
+/// The queue steps of THIS bench on its tree, with their tests.
+pub(crate) fn owners(b: &Bench) -> Result<Owners, String> {
+    queue_owners(&b.s.steps, &|s| Ok(universe(b, s)?.into_iter().map(|(c, _)| c.name).collect()))
+}
+
+/// Does any queue step have this test?
+pub(crate) fn owned(owners: &Owners, test: &str) -> bool {
+    owners.iter().any(|(_, tests)| tests.contains(test))
 }
 
 pub(crate) fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
@@ -345,10 +359,12 @@ mod tests {
         let model = settings::read(&c).unwrap().steps[0].clone();
         let step = |name: &str, kind: Kind| StepSettings { name: name.into(), kind, ..model.clone() };
         let steps = [step("models", Kind::Queue), step("vm", Kind::Queue), step("static", Kind::Batch)];
-        let known = every_queue_test(&steps, &|s| Ok(vec![format!("{}-test", s.name)])).unwrap();
-        assert!(known.contains("models-test") && known.contains("vm-test"), "each queue step's tests: {known:?}");
-        assert!(!known.contains("static-test"), "a batch step's test is never played by the findings: {known:?}");
-        assert!(every_queue_test(&steps, &|_| Err("tree unreadable".into())).is_err(), "unreadable is refused, never empty");
+        let known = queue_owners(&steps, &|s| Ok(vec![format!("{}-test", s.name)])).unwrap();
+        assert!(owned(&known, "models-test") && owned(&known, "vm-test"), "each queue step's tests: {known:?}");
+        assert!(!owned(&known, "static-test"), "a batch step's test is never played by the findings: {known:?}");
+        assert!(queue_owners(&steps, &|_| Err("tree unreadable".into())).is_err(), "unreadable is refused, never empty");
+        let twice = queue_owners(&steps, &|_| Ok(vec!["same".into()])).unwrap_err();
+        assert!(twice.contains("same") && twice.contains("models") && twice.contains("vm"), "one name, one step: {twice}");
     }
 
     #[test]

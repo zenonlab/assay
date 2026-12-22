@@ -197,6 +197,13 @@ pub(crate) fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, S
     Ok(None)
 }
 
+/// C19: why a queue step gave no verdict, said on the BENCH UNKNOWN line: the runner's last line that is not a
+/// protocol line (`assay: <test> unknown`), else « no output ».
+pub(crate) fn unknown_cause(output: &str) -> String {
+    let said = output.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("assay: ") && !l.starts_with("assay-red: "));
+    said.unwrap_or("no output").chars().take(300).collect()
+}
+
 /// What the queue step plays in the foreground.
 pub(crate) enum Front {
     Normal,
@@ -211,8 +218,8 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
     // C28: an exception naming a test NO queue step has is DEAD (it would silence the next one to take the name). The
     // exceptions are the bench's, not this step's: judged against this step alone, a second queue step refused every
     // pass (2026-12-22).
-    let known = every_queue_test(&b.s.steps, &|s| Ok(universe(b, s)?.into_iter().map(|(c, _)| c.name).collect()))?;
-    let dead = b.s.findings.dead_allows(&|t| known.contains(t));
+    let all_queues = owners(b)?;
+    let dead = b.s.findings.dead_allows(&|t| owned(&all_queues, t));
     if !dead.is_empty() {
         return Err(format!("REFUSED: findings-allow names tests no queue step has (dead exceptions): {}", dead.join(", ")));
     }
@@ -258,7 +265,7 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
         vec![]
     };
     let snapshot = memory(&b.state);
-    if snapshot.nothing_to_replay(&selection) {
+    if snapshot.nothing_to_replay(&selection, &exists) {
         say("nothing to replay");
         write_test_marks(b, st, &names_of(&tests), &untouched, &[])?;
         b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
@@ -308,12 +315,17 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
             // Repair (C9): the reds alone; the rest queued by rank, like a normal run would rank it.
             let (front, back) = if matches!(front_kind, Front::Repair) { assay_queue::repair(&r) } else { assay_queue::choose(&r) };
             allowed_ms = assay_queue::allowance_ms(&r, &front, st.budget_ms, st.reserve_ms);
-            mem.queued = back;
+            mem.queued = assay_queue::queue_after(back, &mem.queued, &exists, &|t| owned(&all_queues, t));
             front
         }
     };
     (front, allowed_ms, mem.queued.len())
     })?;
+    // C9: a repair whose reds belong to another queue step plays nothing here (NEVER the runner without a name).
+    if front.is_empty() {
+        say(&format!("nothing of step {} in the foreground: its tests wait in the queue", st.name));
+        return Ok(None);
+    }
     say(&format!("foreground: {}", front.join(" ")));
     if waiting > 0 {
         say(&format!("background queue: {waiting} tests (played detached, one at a time; a red replays first next bench)"));
@@ -331,6 +343,9 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
         plan::Exit::Unknown => UNKNOWN,
         plan::Exit::Red => RED,
     };
+    if code == UNKNOWN {
+        b.unknown.push(format!("{} ({})", st.name, unknown_cause(&r.output)));
+    }
     say(&format!("tests played ({ms} ms)"));
     let (outcomes, refused) = if matches!(front_kind, Front::Auto(_) | Front::Named(_)) { (plan::outcomes(&r.output), false) } else { judge_run(b, st, plan::outcomes(&r.output))? };
     if refused && code == GREEN {
@@ -504,19 +519,20 @@ pub(crate) fn finish(b: &mut Bench, code: i32) -> i32 {
         // suite of a commit ran). `background` re-measures the tree after each test (C12).
         let commit = b.tree.clone();
         if !commit.is_empty() && full_due(&b.state, &commit, assay_os::now(), b.s.quota.ratio) {
-            if let Some(st) = b.s.step(&step).cloned() {
-                if let Ok(all) = universe(b, &st) {
-                    let _ = with_memory(&b.state, |m| {
-                        for (c, _) in all {
-                            if !m.queued.contains(&c.name) {
-                                m.queued.push(c.name);
-                            }
+            // The suite = every queue step this bench chose, never the last one alone: `full` certifies the TREE.
+            let chosen: Vec<StepSettings> = b.s.steps.iter().filter(|s| b.queue_steps.contains(&s.name)).cloned().collect();
+            let all: Result<Vec<_>, String> = chosen.iter().map(|s| universe(b, s)).collect();
+            if let Ok(all) = all {
+                let _ = with_memory(&b.state, |m| {
+                    for (c, _) in all.into_iter().flatten() {
+                        if !m.queued.contains(&c.name) {
+                            m.queued.push(c.name);
                         }
-                    });
-                    let _ = b.state.write(assay_state::name::FULL_RUNNING, &format!("{commit} {}", assay_os::now()));
-                    let _ = b.state.remove(assay_state::name::FULL_MIXED);
-                    say(&format!("full suite of tree {} queued in the background (never waited for)", &commit[..7.min(commit.len())]));
-                }
+                    }
+                });
+                let _ = b.state.write(assay_state::name::FULL_RUNNING, &format!("{commit} {}", assay_os::now()));
+                let _ = b.state.remove(assay_state::name::FULL_MIXED);
+                say(&format!("full suite of tree {} queued in the background (never waited for)", &commit[..7.min(commit.len())]));
             }
         }
         if !b.state.lines(assay_state::name::QUEUED).is_empty() {
@@ -552,6 +568,12 @@ pub(crate) fn fate_label(mutation: &str, fate: &Fate) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_step_says_its_runners_last_word() {
+        assert_eq!(unknown_cause("start\nassay model: CANNOT MEASURE: no TLC\nassay: Remote unknown 12\n\n"), "assay model: CANNOT MEASURE: no TLC");
+        assert_eq!(unknown_cause("assay: Remote unknown 12\n"), "no output");
+    }
 
     #[test]
     fn a_red_baseline_names_its_tests_and_their_cause() {
