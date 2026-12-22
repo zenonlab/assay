@@ -399,7 +399,11 @@ C37 MODELS: a protocol shared between processes (a lock, a state rewritten by se
     lines declare `\* counter-examples: A B` (each `<dir>/A.cfg`, against `<dir>/A.tla` when that module exists,
     else against the model: one rule of today removed), `\* anchored-by: <file> <test>` (the file must name the test
     as a whole word: the test that pins the model to the code), `\* covers: <path>...` (the code it speaks for, a
-    folder ends with `/`), optionally `\* seconds: N` (the limit of one TLC run, default 600). None of the first
+    folder ends with `/`), optionally `\* seconds: N` (the limit of one TLC run, default 600) and
+    `\* also-green: A B` (more configurations that must pass, run after today's, against `A.tla` when it exists).
+    A counter-example written `A=Inv` must be red on `Inv` itself: red on another rule = BROKEN (the model drifted);
+    TLC names a violated invariant, a temporal property only when the `.cfg` declares exactly one (never guessed
+    from the trace). A configuration named twice is refused. None of the first
     three = refused, never run (green and proving nothing). Today's configuration must END with TLC's « No error has
     been found »; each counter-example must fail BY A VIOLATION (an invariant or property violated, a deadlock):
     passing = BLIND, failing otherwise (syntax, a missing constant, the limit) = BROKEN, both red. A `.cfg` or a
@@ -417,6 +421,7 @@ C37 MODELS: a protocol shared between processes (a lock, a state rewritten by se
     `an_anchor_holds_only_when_its_file_names_the_test_as_a_whole_word`,
     `every_check_of_a_folder_belongs_to_a_model_and_has_its_configuration`,
     `a_models_plan_is_decided_from_its_folder_runs_refusals_and_counter_examples_alike`,
+    `also_green_configurations_pass_and_a_counter_example_must_be_red_on_the_rule_it_names`,
     `the_exit_says_red_before_unknown_and_unknown_before_green`,
     `java_comes_from_java_home_when_it_holds_one_else_from_the_path`,
     `the_jar_is_the_variables_else_the_one_in_assays_state_folder`,

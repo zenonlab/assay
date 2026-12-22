@@ -10,6 +10,10 @@
 //! - `\* covers: <path>...`: the code the model speaks for (a folder ends with `/`). A bench step reruns the model
 //!   when it changes (`select covers`); the shared gate `concurrency-model` refuses a lock taken in code no model covers.
 //! - `\* seconds: N` (optional): the limit of ONE TLC run (default `DEFAULT_SECONDS`).
+//! - `\* also-green: A B` (optional): more configurations that MUST pass (another size, another setting of today).
+//! - A counter-example written `A=Inv` must fail by violating `Inv` ITSELF: a red on another invariant means the model
+//!   drifted (BROKEN). TLC names a violated invariant but not a violated temporal property: that one is attributed only
+//!   when the configuration declares exactly one property, never guessed out of the trace.
 //!
 //! WARNING: a counter-example that PASSES is BLIND (the model cannot see the bug it was written for) and one that fails
 //! for another reason than a violation (syntax, missing constant) is BROKEN: both are red, never « failed as it must ».
@@ -21,9 +25,13 @@ pub struct Header {
     pub anchors: Vec<(String, String)>,
     pub covers: Vec<String>,
     pub seconds: u64,
+    pub also_green: Vec<String>,
+    /// (counter-example, the invariant or property it must violate) for each `A=Inv`.
+    pub violates: Vec<(String, String)>,
 }
 
 pub const COUNTER_TAG: &str = "\\* counter-examples:";
+pub const ALSO_GREEN_TAG: &str = "\\* also-green:";
 pub const ANCHOR_TAG: &str = "\\* anchored-by:";
 pub const COVERS_TAG: &str = "\\* covers:";
 pub const SECONDS_TAG: &str = "\\* seconds:";
@@ -43,8 +51,20 @@ pub fn covers_of(text: &str) -> Vec<(usize, String)> {
 /// refused, never run: it would be green and prove nothing).
 pub fn header(text: &str) -> Result<Header, String> {
     let mut h = Header { seconds: DEFAULT_SECONDS, ..Header::default() };
-    for (_, w) in words_after(text, COUNTER_TAG) {
-        h.counter_examples.extend(w.into_iter().map(str::to_string));
+    for (n, w) in words_after(text, COUNTER_TAG) {
+        for c in w {
+            match c.split_once('=') {
+                None => h.counter_examples.push(c.to_string()),
+                Some((name, inv)) if !name.is_empty() && !inv.is_empty() => {
+                    h.counter_examples.push(name.to_string());
+                    h.violates.push((name.to_string(), inv.to_string()));
+                }
+                Some(_) => return Err(format!("line {n}: `{c}`: a counter-example is `Name` or `Name=Invariant`")),
+            }
+        }
+    }
+    for (_, w) in words_after(text, ALSO_GREEN_TAG) {
+        h.also_green.extend(w.into_iter().map(str::to_string));
     }
     for (n, w) in words_after(text, ANCHOR_TAG) {
         let [file, test] = w[..] else {
@@ -68,10 +88,10 @@ pub fn header(text: &str) -> Result<Header, String> {
     if h.covers.is_empty() {
         return Err(format!("no `{COVERS_TAG}`: the code this model speaks for is not named"));
     }
-    let mut seen = h.counter_examples.clone();
+    let mut seen = [h.counter_examples.clone(), h.also_green.clone()].concat();
     seen.sort();
     if let Some(w) = seen.windows(2).find(|w| w[0] == w[1]) {
-        return Err(format!("counter-example `{}` named twice", w[0]));
+        return Err(format!("configuration `{}` named twice", w[0]));
     }
     Ok(h)
 }
@@ -149,32 +169,95 @@ pub fn anchor_refusals(h: &Header, read: &dyn Fn(&str) -> Option<String>) -> Vec
         .collect()
 }
 
-/// The configuration and module of each check of model `name`, in order: today's rules first, then each
-/// counter-example (`has_module(x)` = a module `x.tla` exists beside it). (config, module, must_fail).
-pub fn checks(name: &str, h: &Header, has_module: &dyn Fn(&str) -> bool) -> Vec<(String, String, bool)> {
-    let mut v = vec![(name.to_string(), name.to_string(), false)];
-    v.extend(h.counter_examples.iter().map(|c| (c.clone(), if has_module(c) { c.clone() } else { name.to_string() }, true)));
+/// One TLC run of a model: its configuration, the module it checks, whether it MUST fail, and the invariant or
+/// property it must violate (`A=Inv` in the header; `None` = any violation).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub config: String,
+    pub module: String,
+    pub must_fail: bool,
+    pub wants: Option<String>,
+}
+
+/// The checks of model `name`, in order: today's rules first, then each `also-green` configuration, then each
+/// counter-example (`has_module(x)` = a module `x.tla` exists beside it and is checked instead of the model).
+pub fn checks(name: &str, h: &Header, has_module: &dyn Fn(&str) -> bool) -> Vec<Check> {
+    let check = |c: &str, must_fail: bool| Check {
+        config: c.to_string(),
+        module: if c != name && has_module(c) { c.to_string() } else { name.to_string() },
+        must_fail,
+        wants: h.violates.iter().find(|(x, _)| x == c).map(|(_, i)| i.clone()),
+    };
+    std::iter::once(check(name, false))
+        .chain(h.also_green.iter().map(|c| check(c, false)))
+        .chain(h.counter_examples.iter().map(|c| check(c, true)))
+        .collect()
+}
+
+/// The configurations a header names beside its model (also-green, then counter-examples).
+fn named_configs(h: &Header) -> impl Iterator<Item = &String> {
+    h.also_green.iter().chain(&h.counter_examples)
+}
+
+/// The properties a TLC configuration declares (`PROPERTY`/`PROPERTIES`, up to the next keyword; `\*` comments cut).
+pub fn properties_of(cfg: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut v = Vec::new();
+    for w in cfg.lines().flat_map(|l| l.split("\\*").next().unwrap_or("").split_whitespace()) {
+        if w.chars().all(|c| c.is_ascii_uppercase() || c == '_') && w.len() > 1 {
+            inside = w == "PROPERTY" || w == "PROPERTIES";
+        } else if inside {
+            v.push(w.to_string());
+        }
+    }
     v
+}
+
+/// The invariant or property a red TLC run violated: TLC names an invariant (and an action property); it does NOT
+/// name a temporal property, which is attributed only when the configuration declares exactly one (`props`), never
+/// guessed out of the trace. `None` = not said (ambiguous, or no violation).
+pub fn violated_name(out: &str, props: &[String]) -> Option<String> {
+    for kind in ["Invariant ", "Property "] {
+        if let Some(n) = out.lines().find_map(|l| l.split(kind).nth(1)?.strip_suffix(" is violated.")) {
+            return Some(n.trim().to_string());
+        }
+    }
+    match props {
+        [one] if out.contains("Temporal properties were violated") => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// A counter-example red on ANOTHER rule than the one it was written against is BROKEN: the model drifted, and the
+/// red it shows no longer proves that rule can be seen. Every other verdict is kept.
+pub fn named(v: Verdict, out: &str, wants: Option<&str>, props: &[String]) -> Verdict {
+    match (v, wants) {
+        (Verdict::FailedAsItMust(l), Some(w)) => match violated_name(out, props) {
+            Some(got) if got == w => Verdict::FailedAsItMust(l),
+            got => Verdict::Broken(format!("red on `{}` but it must be red on `{w}` (the model drifted)", got.as_deref().unwrap_or("an unnamed rule"))),
+        },
+        (v, _) => v,
+    }
 }
 
 /// Files of a models folder no model accounts for: a `.cfg` or a `.tla` that is neither a model nor a counter-example
 /// of one is a check nobody runs (written, then forgotten: it would look like a proof). `stems` = (stem, extension).
 pub fn orphans(files: &[(String, String)], models: &[(String, Header)]) -> Vec<String> {
-    let known = |s: &str| models.iter().any(|(m, h)| m == s || h.counter_examples.iter().any(|c| c == s));
+    let known = |s: &str| models.iter().any(|(m, h)| m == s || named_configs(h).any(|c| c == s));
     files.iter().filter(|(s, e)| (e == "cfg" || e == "tla") && !known(s)).map(|(s, e)| format!("{s}.{e}")).collect()
 }
 
-/// A counter-example whose configuration does not exist (`has_cfg`): named, before any run.
+/// A configuration of the model (its own, also-green, counter-example) that does not exist (`has_cfg`): named, before any run.
 pub fn missing_configs(name: &str, h: &Header, has_cfg: &dyn Fn(&str) -> bool) -> Vec<String> {
-    std::iter::once(name).chain(h.counter_examples.iter().map(String::as_str)).filter(|c| !has_cfg(c)).map(|c| format!("{c}.cfg: missing")).collect()
+    std::iter::once(name).chain(named_configs(h).map(String::as_str)).filter(|c| !has_cfg(c)).map(|c| format!("{c}.cfg: missing")).collect()
 }
 
 /// What `assay model <name>.tla` does with one model, decided from its folder alone: run its checks, say it is a
 /// counter-example checked by its owner's run, or refuse it by name (every refusal at once, before any run).
 #[derive(Debug, PartialEq)]
 pub enum Plan {
-    /// (config, module, must_fail) in order, and the time limit of each run in seconds.
-    Run(Vec<(String, String, bool)>, u64),
+    /// The checks in order, and the time limit of each run in seconds.
+    Run(Vec<Check>, u64),
     CheckedWith(String),
     Refused(Vec<String>),
 }
@@ -197,7 +280,7 @@ pub fn plan(
     let h = match header(&text) {
         Ok(h) => h,
         Err(e) => {
-            return match models.iter().find(|(_, h)| h.counter_examples.iter().any(|c| c == name)) {
+            return match models.iter().find(|(_, h)| named_configs(h).any(|c| c == name)) {
                 Some((owner, _)) => Plan::CheckedWith(owner.clone()),
                 None => Plan::Refused(vec![format!("{name}.tla: {e}")]),
             };
@@ -263,6 +346,10 @@ pub fn line(config: &str, v: &Verdict) -> String {
 mod tests {
     use super::*;
 
+    fn ck(config: &str, module: &str, must_fail: bool) -> Check {
+        Check { config: config.into(), module: module.into(), must_fail, wants: None }
+    }
+
     const HEAD: &str = "---- MODULE Front ----\n\\* counter-examples: FrontOld FrontFirst\n\\* anchored-by: src/a.rs the_front_holds\n\\* covers: src/a.rs src/b/\n====\n";
 
     #[test]
@@ -319,10 +406,7 @@ mod tests {
     fn every_check_of_a_folder_belongs_to_a_model_and_has_its_configuration() {
         let h = header(HEAD).unwrap();
         let c = checks("Front", &h, &|m: &str| m == "FrontFirst");
-        assert_eq!(
-            c,
-            [("Front".into(), "Front".into(), false), ("FrontOld".into(), "Front".into(), true), ("FrontFirst".into(), "FrontFirst".into(), true)]
-        );
+        assert_eq!(c, [ck("Front", "Front", false), ck("FrontOld", "Front", true), ck("FrontFirst", "FrontFirst", true)]);
         let f = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
         let models = [("Front".to_string(), h.clone())];
         assert!(orphans(&f(&[("Front", "tla"), ("Front", "cfg"), ("FrontOld", "cfg"), ("FrontFirst", "tla"), ("check", "sh")]), &models).is_empty());
@@ -341,7 +425,7 @@ mod tests {
             _ => None,
         };
         let anchors = |p: &str| (p == "src/a.rs").then(|| "fn the_front_holds() {}".to_string());
-        let run = vec![("Front".into(), "Front".into(), false), ("FrontOld".into(), "Front".into(), true), ("FrontFirst".into(), "FrontFirst".into(), true)];
+        let run = vec![ck("Front", "Front", false), ck("FrontOld", "Front", true), ck("FrontFirst", "FrontFirst", true)];
         assert_eq!(plan("Front", &folder, &read, &anchors), Plan::Run(run, DEFAULT_SECONDS));
         // A module without a header: a counter-example checked by its owner, else refused with the header's reason.
         assert_eq!(plan("FrontFirst", &folder, &read, &anchors), Plan::CheckedWith("Front".into()));
@@ -355,6 +439,54 @@ mod tests {
         let Plan::Refused(r) = plan("Front", &broken, &read, &|_: &str| None) else { panic!("not refused") };
         assert_eq!(r.len(), 4, "{r:?}");
         assert!(r[0] == "Stray.cfg: no model names it (a check nobody runs)" && r[1] == "Front.cfg: missing" && r[2] == "FrontOld.cfg: missing");
+    }
+
+    #[test]
+    fn also_green_configurations_pass_and_a_counter_example_must_be_red_on_the_rule_it_names() {
+        let text = HEAD.replace("FrontOld FrontFirst", "FrontOld=Safe FrontFirst") + "\\* also-green: FrontBig FrontOne\n";
+        let h = header(&text).unwrap();
+        assert_eq!(h.also_green, ["FrontBig", "FrontOne"]);
+        assert_eq!(h.counter_examples, ["FrontOld", "FrontFirst"]);
+        assert_eq!(h.violates, [("FrontOld".to_string(), "Safe".to_string())]);
+        let c = checks("Front", &h, &|m: &str| m == "FrontOne");
+        let want = |mut c: Check, w: &str| {
+            c.wants = Some(w.into());
+            c
+        };
+        assert_eq!(
+            c,
+            [
+                ck("Front", "Front", false),
+                ck("FrontBig", "Front", false),
+                ck("FrontOne", "FrontOne", false),
+                want(ck("FrontOld", "Front", true), "Safe"),
+                ck("FrontFirst", "Front", true)
+            ]
+        );
+        // An also-green configuration is known to the folder and must exist, like a counter-example.
+        let f = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        assert!(orphans(&f(&[("FrontBig", "cfg"), ("FrontOne", "tla")]), &[("Front".to_string(), h.clone())]).is_empty());
+        assert_eq!(missing_configs("Front", &h, &|c: &str| c != "FrontBig"), ["FrontBig.cfg: missing"]);
+        let folder = f(&[("Front", "tla"), ("FrontOne", "tla")]);
+        let read = |s: &str| (s == "Front").then(|| text.clone()).or_else(|| (s == "FrontOne").then(|| "---- MODULE FrontOne ----\n".into()));
+        assert_eq!(plan("FrontOne", &folder, &read, &|_: &str| None), Plan::CheckedWith("Front".into()));
+        assert!(header(&format!("{HEAD}\\* also-green: FrontOld\n")).unwrap_err().contains("named twice"));
+        assert!(header(&HEAD.replace("FrontOld ", "FrontOld= ")).unwrap_err().contains("Name=Invariant"));
+        // The rule a red names: an invariant by TLC's words, a temporal property only when the config holds one.
+        assert_eq!(properties_of("SPECIFICATION Spec\nPROPERTIES Live \\* ends\n  Fair\nINVARIANT Safe\n"), ["Live", "Fair"]);
+        let inv = "Error: Invariant Safe is violated.";
+        let temporal = "Error: Temporal properties were violated.";
+        assert_eq!(violated_name(inv, &[]).as_deref(), Some("Safe"));
+        assert_eq!(violated_name("Error: Property Step is violated.", &[]).as_deref(), Some("Step"));
+        assert_eq!(violated_name(temporal, &["Live".into()]).as_deref(), Some("Live"));
+        assert_eq!(violated_name(temporal, &["Live".into(), "Fair".into()]), None);
+        let red = |out: &str| verdict(out, false, false, true);
+        assert!(named(red(inv), inv, Some("Safe"), &[]).good());
+        assert!(matches!(named(red(inv), inv, Some("Other"), &[]), Verdict::Broken(b) if b.contains("red on `Safe` but it must be red on `Other`")));
+        assert!(matches!(named(red(temporal), temporal, Some("Live"), &["Live".into(), "Fair".into()]), Verdict::Broken(b) if b.contains("an unnamed rule")));
+        assert!(named(red(temporal), temporal, Some("Live"), &["Live".into()]).good());
+        assert_eq!(named(red(inv), inv, None, &[]), red(inv));
+        assert_eq!(named(Verdict::Blind, inv, Some("Safe"), &[]), Verdict::Blind);
     }
 
     #[test]

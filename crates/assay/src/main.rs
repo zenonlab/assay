@@ -2213,7 +2213,7 @@ fn model(dir: &Path, rest: &[String]) -> i32 {
                 continue;
             }
         };
-        for (cfg, module, must_fail) in runs {
+        for m::Check { config: cfg, module, must_fail, wants } in runs {
             let meta = std::env::temp_dir().join(format!("assay-tlc-{}-{cfg}", std::process::id()));
             // One locale on every machine: a French one prints its thousands separator as an unreadable byte.
             let shell: Vec<String> = [&java, "-XX:+UseParallelGC", "-Duser.language=en", "-Duser.country=US", "-cp", &jar, "tlc2.TLC", "-workers", "auto", "-metadir"]
@@ -2222,7 +2222,10 @@ fn model(dir: &Path, rest: &[String]) -> i32 {
                 .chain([meta.to_string_lossy().into_owned(), "-config".into(), format!("{cfg}.cfg")])
                 .collect();
             let v = match assay_os::run(&shell, &format!("{module}.tla"), folder, &[], Duration::from_secs(seconds)) {
-                Ok(r) => m::verdict(&r.output, r.ok(), r.timed_out, must_fail),
+                Ok(r) => {
+                    let props = m::properties_of(&std::fs::read_to_string(folder.join(format!("{cfg}.cfg"))).unwrap_or_default());
+                    m::named(m::verdict(&r.output, r.ok(), r.timed_out, must_fail), &r.output, wants.as_deref(), &props)
+                }
                 Err(e) => m::Verdict::CannotMeasure(e),
             };
             let _ = std::fs::remove_dir_all(&meta);
