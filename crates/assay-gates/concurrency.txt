@@ -1,0 +1,15 @@
+# THE ONE LIST of the concurrency-model gate (`assay gates`, gate `concurrency-model`, CONTRACT C37), compiled into
+# assay: every repository of the fleet is judged against it, so a point added HERE covers them all at once.
+# A point is a text that, on a code line (comments, tests and prose skipped), takes or asks a kernel lock shared
+# between processes. A code file holding one must be named by the `\* covers:` line of a TLA+ model of the repository
+# (`assay model` checks it, counter-examples red), or carry a typed exception in `.assay-gates`
+# (`serialized`: one point serializes every writer, named in the reason; `covered`: another proof, named).
+#
+# point <text>   matched as written (case kept), anywhere on a code line.
+point flock
+point with_lock(
+point try_lock(
+point .locked(
+point LockFileEx
+point lock_exclusive(
+point F_SETLK

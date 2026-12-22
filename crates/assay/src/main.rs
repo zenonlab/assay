@@ -1535,6 +1535,7 @@ fn each(dir: &Path, args: &[String]) -> i32 {
             return REFUSED;
         }
     };
+    let mut unknowns = 0usize;
     for name in names {
         // The bench that runs this step holds its own limit and stops this whole tree: no second clock here.
         let r = match assay_os::run(&s.shell, &template.replace("{}", name), &root, &[], std::time::Duration::from_secs(86_400)) {
@@ -1545,6 +1546,11 @@ fn each(dir: &Path, args: &[String]) -> i32 {
             }
         };
         print!("{}", r.output);
+        if let Some(l) = plan::each_unknown(name, r.code, r.timed_out, r.millis) {
+            say(&l);
+            unknowns += 1;
+            continue;
+        }
         let green = r.ok();
         for l in plan::each_report(name, green, r.millis, &r.output) {
             say(&l);
@@ -1553,7 +1559,7 @@ fn each(dir: &Path, args: &[String]) -> i32 {
             return RED;
         }
     }
-    GREEN
+    plan::each_exit(unknowns)
 }
 
 /// `between` on the runner's output already read (the probe lines among it): the whole decision and its effects.
@@ -2152,6 +2158,81 @@ fn locks(dir: &Path, rest: &[String]) -> i32 {
     i32::from(!found.is_empty())
 }
 
+/// `assay model <model.tla>...` (C37): each TLA+ model checked by TLC, today's rules green and each counter-example
+/// red by a violation, its anchors and its folder checked first. Paths from the project root (the bench runs it as
+/// `assay each 'assay model <dir>/{}.tla' {tests}`). The jar is `TLA2TOOLS`, Java is `JAVA_HOME`'s or the PATH's.
+fn model(dir: &Path, rest: &[String]) -> i32 {
+    use assay_model as m;
+    if rest.is_empty() {
+        say("usage: assay model <model.tla>...   (TLA2TOOLS = tla2tools.jar; Java from JAVA_HOME, else the PATH)");
+        return REFUSED;
+    }
+    let state = assay_os::user_state_dir().map(|d| d.to_string_lossy().into_owned());
+    let Some(jar) = m::jar_of(std::env::var("TLA2TOOLS").ok().as_deref(), state.as_deref(), &|j| Path::new(j).is_file()) else {
+        say(&format!(
+            "assay model: CANNOT MEASURE: no TLC: set TLA2TOOLS to tla2tools.jar, or put it in {} (no verdict, never green)",
+            state.as_deref().unwrap_or("assay's state folder")
+        ));
+        return m::UNKNOWN;
+    };
+    let java = m::java_of(std::env::var("JAVA_HOME").ok().as_deref(), std::env::consts::EXE_SUFFIX, &|p| Path::new(p).is_file());
+    let (mut verdicts, mut refusals) = (Vec::new(), 0usize);
+    let refuse = |n: &mut usize, t: String| {
+        say(&format!("assay model: REFUSED: {t}"));
+        *n += 1;
+    };
+    for arg in rest {
+        let path = dir.join(arg);
+        let (Some(folder), Some(name)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else {
+            refuse(&mut refusals, format!("{arg}: not a model path"));
+            continue;
+        };
+        let files: Vec<(String, String)> = std::fs::read_dir(folder)
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| {
+                        let p = e.path();
+                        Some((p.file_stem()?.to_str()?.to_string(), p.extension()?.to_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let read_model = |s: &str| std::fs::read_to_string(folder.join(format!("{s}.tla"))).ok();
+        let (runs, seconds) = match m::plan(name, &files, &read_model, &|f| std::fs::read_to_string(dir.join(f)).ok()) {
+            m::Plan::Run(runs, seconds) => (runs, seconds),
+            // A counter-example module is checked by its model's run, never on its own.
+            m::Plan::CheckedWith(owner) => {
+                say(&format!("{name}: a counter-example of {owner}, checked with it"));
+                verdicts.push(m::Verdict::FailedAsItMust(format!("checked with {owner}")));
+                continue;
+            }
+            m::Plan::Refused(why) => {
+                for w in why {
+                    refuse(&mut refusals, format!("{w} (in {})", folder.display()));
+                }
+                continue;
+            }
+        };
+        for (cfg, module, must_fail) in runs {
+            let meta = std::env::temp_dir().join(format!("assay-tlc-{}-{cfg}", std::process::id()));
+            // One locale on every machine: a French one prints its thousands separator as an unreadable byte.
+            let shell: Vec<String> = [&java, "-XX:+UseParallelGC", "-Duser.language=en", "-Duser.country=US", "-cp", &jar, "tlc2.TLC", "-workers", "auto", "-metadir"]
+                .iter()
+                .map(|s| s.to_string())
+                .chain([meta.to_string_lossy().into_owned(), "-config".into(), format!("{cfg}.cfg")])
+                .collect();
+            let v = match assay_os::run(&shell, &format!("{module}.tla"), folder, &[], Duration::from_secs(seconds)) {
+                Ok(r) => m::verdict(&r.output, r.ok(), r.timed_out, must_fail),
+                Err(e) => m::Verdict::CannotMeasure(e),
+            };
+            let _ = std::fs::remove_dir_all(&meta);
+            say(&m::line(&cfg, &v));
+            verdicts.push(v);
+        }
+    }
+    m::exit_code(&verdicts, refusals)
+}
+
 /// `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>...`: copied blocks between the
 /// files under the paths (crate `assay-copies`, jscpd's verdict). Prints the number of copies on the first line,
 /// then with `--list` one line per copy: `<language> <file> <first> <last> <file> <first> <last>`.
@@ -2337,6 +2418,8 @@ fn main() {
         Some("gates") => gates(&dir, &args[1..]),
         Some("copies") => copies(&dir, &args[1..]),
         Some("locks") => locks(&dir, &args[1..]),
+        // C37: TLA+ models checked by TLC, counter-examples required red.
+        Some("model") => model(&dir, &args[1..]),
         // C3: a step's choice for given paths (a pre-commit), the selector of the bench itself.
         Some("select") => match plan::select_args(&args[1..]) {
             Some(sa) => select_cmd(&dir, &sa),
@@ -2386,7 +2469,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | result <step> <test> --tree <tree> | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...]");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | result <step> <test> --tree <tree> | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | model <model.tla>...");
             REFUSED
         }
     };

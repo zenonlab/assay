@@ -453,6 +453,17 @@ pub fn each_report(name: &str, green: bool, ms: u64, output: &str) -> Vec<String
     vec![format!("assay: {name} red {ms}"), format!("assay-red: {name} {first}")]
 }
 
+/// A part that ended with the bench's unknown code (3: it could not measure, `assay model` without TLC) is UNKNOWN,
+/// never red: its protocol line, and `assay each` goes on with the next part. Stopped at a limit is not unknown.
+pub fn each_unknown(name: &str, code: Option<i32>, timed_out: bool, ms: u64) -> Option<String> {
+    (code == Some(UNKNOWN) && !timed_out).then(|| format!("assay: {name} unknown {ms}"))
+}
+
+/// The exit of `assay each` once every part played without a red: unknown when one part was unknown, else green.
+pub fn each_exit(unknowns: usize) -> i32 {
+    if unknowns > 0 { UNKNOWN } else { GREEN }
+}
+
 /// C28: the last non-empty line a repair that worked printed, at most 400 characters; `None` when it said nothing.
 /// It is shown with the finding: the repair is the last one to see the state before putting it back.
 pub fn repair_said(output: &str) -> Option<String> {
@@ -853,6 +864,20 @@ mod tests {
         assert_eq!(each_report("core", false, 7, "error[E0425]: x\n"), ["assay: core red 7", "assay-red: core error[E0425]: x"]);
         let r = outcomes(&each_report("core", false, 7, "error: y").join("\n"));
         assert!(unbuilt(&r), "the protocol `assay each` writes is the one the bench reads");
+    }
+
+    /// Sabotage: an unknown read as red makes a machine without the tool fail every bench; a limit read as unknown
+    /// hides a model too big to check.
+    #[test]
+    fn an_unknown_part_is_said_unknown_never_red_and_the_rest_still_plays() {
+        let l = each_unknown("Front", Some(UNKNOWN), false, 9).unwrap();
+        assert_eq!(l, "assay: Front unknown 9");
+        assert_eq!(outcomes(&l)[0].verdict, Verdict::Unknown, "the protocol the bench reads");
+        assert_eq!(each_unknown("Front", Some(UNKNOWN), true, 9), None);
+        assert_eq!(each_unknown("Front", Some(RED), false, 9), None);
+        assert_eq!(each_unknown("Front", None, false, 9), None);
+        assert_eq!(each_exit(0), GREEN);
+        assert_eq!(each_exit(2), UNKNOWN);
     }
 
     /// Sabotage (seen blind by assay, 2026-12-11): each `==` of these decisions swapped while they lived in main.rs.

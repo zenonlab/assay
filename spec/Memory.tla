@@ -1,4 +1,7 @@
 -------------------------------- MODULE Memory --------------------------------
+\* counter-examples: MemoryNoLock
+\* anchored-by: crates/assay/src/main.rs the_memory_is_rewritten_only_under_the_state_lock
+\* covers: crates/assay/src/main.rs crates/assay-state/src/lib.rs
 (***************************************************************************)
 (* The bench's memory (`durations`, `queued`, `queued-red`, `red-keys`,    *)
 (* `flaky`) and its result store are READ, CHANGED and WRITTEN back by     *)

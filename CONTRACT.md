@@ -175,7 +175,7 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     `#` comments; absent = generic mode, said), except the account
     the repository is published under (owner of its `origin` URL: public by construction).
     A private term is never printed. Exceptions TYPED in `.assay-gates` (`<gate> <path> <type> <reason>`,
-    types translation, fixture, covered, oracle); a dead exception is red. Exit 0 clean, 1 findings, 2 could
+    types translation, fixture, covered, oracle, serialized); a dead exception is red. Exit 0 clean, 1 findings, 2 could
     not measure. `--only a,b` judges a subset, `--skip a,b` every gate but those (exceptions of the gates
     not judged neither used nor dead; skipping every gate is refused, 2). `--list` prints the gates, one per
     line: THE list other tools read (stack), never copied. Gate `heavy-door`: in a script or program (sh,
@@ -202,7 +202,11 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     seen only at a fixed turn (judged per file, comments never count; a file that wakes in one loop and polls in
     another passes: known). Gate `lock-discipline`: the shell scripts of the repository judged as a whole by C32
     against its `.assay-locks` (none = nothing declared, so any lock a script takes is red): every shared resource
-    of every repository is declared at its commit; a malformed `.assay-locks` is red at line 0.
+    of every repository is declared at its commit; a malformed `.assay-locks` is red at line 0. Gate
+    `concurrency-model` (C37): a code file that takes a point of `crates/assay-gates/concurrency.txt` is named by a
+    model's `\* covers:` line, or excused by type (`serialized`: one point serializes every writer, named). A point
+    counts outside a `"…"` literal and, when it starts with a letter, at the start of a word (a checker that looks for
+    the word takes no lock); a lock sent as text is not seen (said). `fcntl(` is not a point: it also sets fd flags.
     Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `the_repository_passes_its_own_gates`,
     `a_script_lock_is_declared_in_every_repository_or_the_gate_is_red`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
@@ -390,6 +394,34 @@ C36 REMOTE: a step says WHERE its command runs. `remote '<template>'` (absent = 
     `a_background_only_remote_never_takes_a_foreground_run_and_is_refused_where_it_means_nothing`,
     `a_remote_step_hands_its_exact_line_as_one_word_and_a_template_without_run_is_refused`,
     `a_line_sent_through_a_shell_template_prints_what_it_prints_here` (Unix).
+C37 MODELS: a protocol shared between processes (a lock, a state rewritten by several, a detached child) is proven
+    by a TLA+ model checked by TLC, and assay checks it: `assay model <dir>/<Name>.tla...`. The model's own comment
+    lines declare `\* counter-examples: A B` (each `<dir>/A.cfg`, against `<dir>/A.tla` when that module exists,
+    else against the model: one rule of today removed), `\* anchored-by: <file> <test>` (the file must name the test
+    as a whole word: the test that pins the model to the code), `\* covers: <path>...` (the code it speaks for, a
+    folder ends with `/`), optionally `\* seconds: N` (the limit of one TLC run, default 600). None of the first
+    three = refused, never run (green and proving nothing). Today's configuration must END with TLC's « No error has
+    been found »; each counter-example must fail BY A VIOLATION (an invariant or property violated, a deadlock):
+    passing = BLIND, failing otherwise (syntax, a missing constant, the limit) = BROKEN, both red. A `.cfg` or a
+    `.tla` of the folder that no model names is red (a check nobody runs); a header-less module that is a model's
+    counter-example answers « checked with <model> ». The jar is `TLA2TOOLS`, else `tla2tools.jar` in assay's user state folder; Java is `$JAVA_HOME/bin/java`, else
+    the PATH's. Exit 0 every check good, 1 red or refused, 3 unknown (no jar, Java too old: never green, never red),
+    2 usage. `assay each` passes the unknown on: a part ending with 3 says `unknown`, the next part still plays.
+    The bench step `models` of the template (`tests spec/*.tla`, `select covers`, `covers-tag '\* covers:'`,
+    `all-if spec/`) replays a model when it, a file of `spec/` or the code it covers changes. The shared gate
+    `concurrency-model` (C21) refuses a lock taken in code no model covers, and a cover naming no file.
+    Pure (`assay_model::{plan, header, verdict, anchor_refusals, checks, orphans, missing_configs, java_of, jar_of, exit_code}`,
+    `plan::each_unknown`, `assay_gates::concurrency::findings`). Tests:
+    `a_model_header_names_its_counter_examples_anchors_and_covers_or_is_refused_by_name`,
+    `a_tlc_run_is_green_only_when_tlc_says_so_and_a_counter_example_only_by_a_violation`,
+    `an_anchor_holds_only_when_its_file_names_the_test_as_a_whole_word`,
+    `every_check_of_a_folder_belongs_to_a_model_and_has_its_configuration`,
+    `a_models_plan_is_decided_from_its_folder_runs_refusals_and_counter_examples_alike`,
+    `the_exit_says_red_before_unknown_and_unknown_before_green`,
+    `java_comes_from_java_home_when_it_holds_one_else_from_the_path`,
+    `the_jar_is_the_variables_else_the_one_in_assays_state_folder`,
+    `an_unknown_part_is_said_unknown_never_red_and_the_rest_still_plays`,
+    `a_lock_taken_in_code_no_model_covers_is_red_and_a_dead_cover_too`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

@@ -24,3 +24,4 @@ assay-quota = { path = "../assay-quota" }
 assay-select = { path = "../assay-select" }
 assay-state = { path = "../assay-state" }
 assay-json = { path = "../assay-json" }
+assay-model = { path = "../assay-model" }

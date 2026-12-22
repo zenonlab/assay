@@ -9,3 +9,4 @@ doctest = false
 
 [dependencies]
 assay-locks = { path = "../assay-locks" }
+assay-model = { path = "../assay-model" }

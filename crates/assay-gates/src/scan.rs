@@ -12,14 +12,16 @@ use std::path::Path;
 use std::process::Command;
 
 /// The gates, by the name an exception gives them.
-pub const GATES: [&str; 15] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "lock-discipline"];
+pub const GATES: [&str; 16] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "lock-discipline", "concurrency-model"];
 
 /// Why a file may hold what a gate refuses (closed list):
 /// - `translation`: a catalogue or a localized file written in another language on purpose;
 /// - `fixture`: test data that must hold the refused shape to prove a detector or a locale;
 /// - `covered`: judged by a finer gate of the project, named in the reason;
-/// - `oracle`: a frozen copy kept to compare against, never edited.
-pub const EXCEPTION_TYPES: [&str; 4] = ["translation", "fixture", "covered", "oracle"];
+/// - `oracle`: a frozen copy kept to compare against, never edited;
+/// - `serialized`: one point serializes every process that touches the state (named in the reason: a single
+///   daemon bound to its port, one kernel lock around the only writer), so there is no protocol to model (C37).
+pub const EXCEPTION_TYPES: [&str; 5] = ["translation", "fixture", "covered", "oracle", "serialized"];
 
 /// Files over this size are not read (generated data, never written by hand).
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -116,6 +118,15 @@ pub fn judge_only(files: &[(String, String)], terms: &[String], identity: &[Stri
             match ex.iter().position(|e| e.covers("lock-discipline", &path)) {
                 Some(i) => used[i] = true,
                 None => out.push(format!("{path}:{line}: lock-discipline")),
+            }
+        }
+    }
+    // concurrency-model (C37): a lock shared between processes is proven by a TLA+ model that covers its file.
+    if selected.contains(&"concurrency-model") {
+        for (path, line) in crate::concurrency::findings(files) {
+            match ex.iter().position(|e| e.covers("concurrency-model", &path)) {
+                Some(i) => used[i] = true,
+                None => out.push(format!("{path}:{line}: concurrency-model")),
             }
         }
     }

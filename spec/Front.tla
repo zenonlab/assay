@@ -1,4 +1,8 @@
 -------------------------------- MODULE Front --------------------------------
+\* counter-examples: FrontOldRemove FrontMarkerFirst
+\* anchored-by: crates/assay/src/main.rs the_front_is_held_only_while_a_live_bench_holds_its_kernel_lock
+\* anchored-by: crates/assay/src/main.rs a_stale_front_is_removed_only_under_its_lock
+\* covers: crates/assay/src/main.rs crates/assay-os/src/lib.rs
 (***************************************************************************)
 (* The background queue yields to a LIVE foreground bench (CONTRACT C11),  *)
 (* checked over every interleaving of two benches and one queue.           *)
