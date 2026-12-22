@@ -649,6 +649,11 @@ pub fn join_machine(dir: &Path, name: &str) -> Result<MachineBench, String> {
 }
 
 impl MachineBench {
+    /// This bench's slot lock (a test waits for its release: a neighbour test's fork keeps a copy until exec).
+    pub fn lock_path(&self) -> std::path::PathBuf {
+        self.dir.join(format!("slot-{}.lock", self.slot))
+    }
+
     /// The names of the OTHER live benches of the machine (their slot lock held), never this one.
     pub fn others(&self) -> Vec<String> {
         (0..BENCH_SLOTS)
@@ -673,7 +678,9 @@ mod machine_tests {
         assert_ne!(a.slot, b.slot, "two live benches never share a slot");
         assert_eq!(a.others(), vec!["assay bench of forge".to_string()]);
         assert_eq!(b.others(), vec!["assay bench of admit".to_string()]);
+        let freed = b.lock_path();
         drop(b);
+        assert!(released_within(&freed, Duration::from_secs(5)), "the kernel releases an ended bench's slot");
         assert!(a.others().is_empty(), "a bench that ended is no load");
         let c = join_machine(&d, "ctxroute-rs").unwrap();
         assert_eq!((c.slot, a.others()), (1, vec!["assay bench of ctxroute-rs".to_string()]), "a freed slot is taken again: bounded");

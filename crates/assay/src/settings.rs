@@ -92,6 +92,8 @@ pub struct StepSettings {
     pub remote: Option<String>,
     /// C36: where the DETACHED QUEUE's runs go: `remote`, under `remote-for all` (default) or `background`.
     pub remote_background: Option<String>,
+    /// C36 `remote-limit`: milliseconds of ONE remote call, required with `remote` (`plan::remote_limit_of`).
+    pub remote_limit_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -196,6 +198,7 @@ fn step(s: &Step) -> Result<StepSettings, String> {
             None => Some(t),
         },
     };
+    let remote_limit_ms = crate::plan::remote_limit_of(&s.name, remote.is_some(), opt(s, "remote-limit").as_deref())?;
     let (remote, remote_background) = crate::plan::remote_split(remote, remote_for);
     Ok(StepSettings {
         name: s.name.clone(),
@@ -268,6 +271,7 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         },
         remote,
         remote_background,
+        remote_limit_ms,
         // C1: at most this many selector calls per pass at the `marks test` level (default MAX_BASES).
         marks_bases: match (s.has("marks-bases"), &kind) {
             (false, _) => assay_select::MAX_BASES,

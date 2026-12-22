@@ -394,7 +394,13 @@ C36 REMOTE: a step says WHERE its command runs. `remote '<template>'` (absent = 
     `unknown-code`: unknown, never green, never red (`plan::exit_of`, one decision for every kind).
     `remote-for background` (queue step only; `all` = default): the detached queue alone leaves, the foreground stays
     here in its budget (a remote machine may need minutes to get ready). Refused: another value, without `remote`.
-    Pure (`plan::remote_line`, `plan::remote_refusal`, `plan::remote_split`, `plan::remote_for_of`). Tests:
+    `remote-limit N` (milliseconds, REQUIRED with `remote`, refused without it or at 0) bounds ONE remote call; the
+    step's `limit` keeps bounding what runs here (`plan::call_limit`). The detached queue sends its WHOLE queue in
+    one remote call (`plan::queue_call`): each call prepares a machine (minutes); here it still plays one test per
+    call. Tests the runner printed no verdict for go back to the queue, unknown.
+    Pure (`plan::remote_line`, `plan::remote_refusal`, `plan::remote_split`, `plan::remote_for_of`, `plan::remote_limit_of`,
+    `plan::call_limit`, `plan::queue_call`). Tests:
+    `a_remote_queue_plays_every_queued_test_in_one_call_bounded_by_its_own_limit`,
     `a_background_only_remote_never_takes_a_foreground_run_and_is_refused_where_it_means_nothing`,
     `a_remote_step_hands_its_exact_line_as_one_word_and_a_template_without_run_is_refused`,
     `a_line_sent_through_a_shell_template_prints_what_it_prints_here` (Unix).

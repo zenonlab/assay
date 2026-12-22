@@ -98,8 +98,10 @@ fn shell(b: &Bench, line: &str, limit_ms: u64) -> Result<assay_os::Ran, String> 
 /// A queue step's runner: it also sees `ASSAY_LANES`, how many tests it plays at once (assay.conf `lanes`, THE one
 /// source: the plan counts wall time on it, C4). WARNING: every queue run goes through here (foreground, contagion
 /// replay, background queue), never `shell` alone: a runner told nothing would play one at a time, planned for N.
-fn shell_queue(b: &Bench, st: &StepSettings, line: &str) -> Result<assay_os::Ran, String> {
-    shell_with(b, line, st.limit_ms, vec![("ASSAY_LANES".to_string(), st.lanes.to_string())])
+/// A queue step's call: bounded by `remote-limit` when it leaves (`remote` = the template it went through), by the
+/// step's `limit` here (C36, `plan::call_limit`).
+fn shell_queue(b: &Bench, st: &StepSettings, line: &str, remote: Option<&str>) -> Result<assay_os::Ran, String> {
+    shell_with(b, line, plan::call_limit(remote, st.limit_ms, st.remote_limit_ms), vec![("ASSAY_LANES".to_string(), st.lanes.to_string())])
 }
 
 /// Every project command sees the bench's tree, state folder and steps; a selector also sees its base.
@@ -590,7 +592,7 @@ fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Optio
     say(&format!("selection: {}", names.as_ref().map(|n| n.join(" ")).unwrap_or_else(|| "all".into())));
     let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, names.as_deref(), &st.test_arg, &st.all_args));
     let start = Instant::now();
-    let r = shell(b, &line, st.limit_ms)?;
+    let r = shell(b, &line, plan::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
     let ms = start.elapsed().as_millis() as u64;
     let n = st.count_word.as_ref().map(|w| plan::counted(&r.output, w));
     say(&format!("{}({ms} ms)", n.map(|n| format!("{n} tests run ")).unwrap_or_default()));
@@ -656,7 +658,7 @@ fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
         return Ok(None);
     }
     let start = Instant::now();
-    let r = shell(b, &plan::remote_line(st.remote.as_deref(), &st.run), st.limit_ms)?;
+    let r = shell(b, &plan::remote_line(st.remote.as_deref(), &st.run), plan::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
     let ms = start.elapsed().as_millis() as u64;
     if unreachable(st, &r) {
         return Ok(Some(UNKNOWN));
@@ -805,7 +807,7 @@ fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<
     let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args));
     b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
     let start = Instant::now();
-    let r = shell_queue(b, st, &line)?;
+    let r = shell_queue(b, st, &line, st.remote.as_deref())?;
     let ms = start.elapsed().as_millis() as u64;
     print!("{}", r.output);
     // C28: the findings `assay between` said during the run, recalled before the verdict.
@@ -1494,7 +1496,7 @@ fn judge_run(b: &mut Bench, st: &StepSettings, outcomes: Vec<Outcome>) -> Result
     // The proof: the first slowed test, ALONE. One test replayed, only when a contagion is seen.
     let first = slowed[0].clone();
     let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(std::slice::from_ref(&first)), &st.test_arg, &st.all_args));
-    let alone = shell_queue(b, st, &line).ok().and_then(|r| plan::green_millis(&plan::outcomes(&r.output), &first));
+    let alone = shell_queue(b, st, &line, st.remote.as_deref()).ok().and_then(|r| plan::green_millis(&plan::outcomes(&r.output), &first));
     let proof = alone.map(|ms| assay_findings::proven(ms, typ(&first), &p));
     let (l, r) = assay_findings::contagion_line(&p, &culprit, &slowed, proof);
     say(&l);
@@ -1796,13 +1798,18 @@ fn background(dir: &Path, step: &str) -> i32 {
     let mut moved = false;
     loop {
         let mem = memory(&b.state);
-        let Some(t) = mem.queued.first().cloned() else { break };
+        // C36: here one test per call; remote, the whole queue in one call (`plan::queue_call`).
+        let batch = plan::queue_call(&mem.queued, st.remote_background.is_some());
+        if batch.is_empty() {
+            break;
+        }
+        let t = plan::queue_label(&batch);
         if yields(&b) {
             return GREEN;
         }
         let _ = b.state.write(assay_state::name::LAST_RUN, &date());
-        let line = plan::remote_line(st.remote_background.as_deref(), &plan::command_line(&st.run, Some(std::slice::from_ref(&t)), &st.test_arg, &st.all_args));
-        let r = match shell_queue(&b, &st, &line) {
+        let line = plan::remote_line(st.remote_background.as_deref(), &plan::command_line(&st.run, Some(&batch), &st.test_arg, &st.all_args));
+        let r = match shell_queue(&b, &st, &line, st.remote_background.as_deref()) {
             Ok(r) => r,
             Err(e) => {
                 journal(&b, &format!("queue stopped before {t}: the runner could not start ({e}); tests kept for the next bench"), "");
@@ -1818,12 +1825,12 @@ fn background(dir: &Path, step: &str) -> i32 {
             return GREEN;
         }
         // A runner that printed nothing for this test: unknown, back to the queue (never lost, never green).
-        let played = if outcomes.is_empty() { vec![Outcome { test: t.clone(), verdict: Verdict::Unknown, millis: 0, message: String::new() }] } else { outcomes };
+        let played = if outcomes.is_empty() { batch.iter().map(|x| Outcome { test: x.clone(), verdict: Verdict::Unknown, millis: 0, message: String::new() }).collect() } else { outcomes };
         // spec/Memory.tla: recorded under state.lock, never over a memory read before the test.
         if let Err(e) = with_memory(&b.state, |mem| {
             mem.record(&played, &b.key, &date(), b.s.red_message_chars);
-            if !outcomes_have(&played, &t) {
-                mem.queue_back(&t);
+            for x in batch.iter().filter(|x| !outcomes_have(&played, x)) {
+                mem.queue_back(x);
             }
         }) {
             journal(&b, &format!("memory not written after {t}: {e}"), "");
@@ -2792,7 +2799,11 @@ mod tests {
         let other = assay_os::join_machine(&d.join("benches"), "forge").unwrap();
         assert_eq!(hold(&mut b, "test", "foreground", 41, 40), crate::plan::Budget::Load, "a bench beside another is never judged");
         assert_eq!(b.load, vec!["test foreground (41 ms for 40) beside assay bench of forge".to_string()]);
+        // A neighbour test that spawns keeps a copy of the lock between fork and exec (macOS CI, 2026-12-22): wait for
+        // the kernel to release it, bounded, never read « free » right after the drop.
+        let freed = other.lock_path();
         drop(other);
+        assert!(assay_os::released_within(&freed, std::time::Duration::from_secs(5)), "the slot is released");
         assert_eq!(hold(&mut b, "test", "foreground", 41, 40), crate::plan::Budget::Slow, "alone again: an overrun is SLOW");
         b.machine = None;
         let _ = std::fs::remove_dir_all(&d);

@@ -406,6 +406,46 @@ pub fn remote_for_of(step: &str, value: Option<&str>, has_remote: bool, queue: b
     Ok(r)
 }
 
+/// C36: `remote-limit N` (milliseconds of ONE remote call) read. A remote call prepares a whole machine, plays,
+/// answers (tens of minutes on GitHub): the step's `limit`, sized for a local run, would cut it every time. So it is
+/// REQUIRED with `remote`, refused without it, never 0.
+pub fn remote_limit_of(step: &str, has_remote: bool, value: Option<&str>) -> Result<Option<u64>, String> {
+    match (has_remote, value) {
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(format!("REFUSED: step {step}: `remote-limit` without `remote` (nothing is sent anywhere)")),
+        (true, None) => Err(format!("REFUSED: step {step}: `remote` without `remote-limit` (milliseconds of one remote call: the step's `limit` would cut it)")),
+        (true, Some(v)) => match v.parse::<u64>() {
+            Ok(n) if n > 0 => Ok(Some(n)),
+            _ => Err(format!("REFUSED: step {step}: `remote-limit {v}` is not a whole number of milliseconds above 0")),
+        },
+    }
+}
+
+/// C36: the limit of ONE call: `remote-limit` when the call leaves (its template is set), the step's `limit` here.
+pub fn call_limit(remote: Option<&str>, limit_ms: u64, remote_limit_ms: Option<u64>) -> u64 {
+    match (remote, remote_limit_ms) {
+        (Some(_), Some(r)) => r,
+        _ => limit_ms,
+    }
+}
+
+/// C36: what ONE queue call plays. Here: the first queued test (a red names its test, a bench takes the machine back
+/// between two tests). Remote: EVERY queued test in one call, since each call prepares a whole machine (GitHub: ~20 min
+/// before the first test, 2026-12-21): one call per test paid that preparation per test.
+pub fn queue_call(queued: &[String], remote: bool) -> Vec<String> {
+    let n = if remote { queued.len() } else { 1 };
+    queued.iter().take(n).cloned().collect()
+}
+
+/// C36: how the journal names one queue call: the test itself, or how many tests from which first one.
+pub fn queue_label(call: &[String]) -> String {
+    match call {
+        [one] => one.clone(),
+        [first, ..] => format!("{} tests from {first}", call.len()),
+        [] => String::new(),
+    }
+}
+
 /// Lines kept to SAY why a step went red: the red word, panics, errors. None of them (a runner killed
 /// by its own budget, a crash without a word) ⇒ the last 5 lines: a red is never shown empty.
 /// The verdict line of a mutation the step could not build. WARNING: it MUST carry the mutation and the
@@ -1266,6 +1306,23 @@ mod remote_tests {
         assert_eq!(one_word(word), line, "the remote shell receives the exact line, quotes and $ included");
         assert!(remote_refusal("vm", "ssh host cd /x").unwrap().contains("{run}"));
         assert_eq!(remote_refusal("vm", "ssh host {run}"), None);
+    }
+
+    #[test]
+    fn a_remote_queue_plays_every_queued_test_in_one_call_bounded_by_its_own_limit() {
+        let q: Vec<String> = ["03-a", "01-b", "07-c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(queue_call(&q, false), vec!["03-a".to_string()], "here: one test per call, the first queued");
+        assert_eq!(queue_call(&q, true), q, "remote: the whole queue in one call, in its order");
+        assert!(queue_call(&[], true).is_empty() && queue_call(&[], false).is_empty());
+        assert_eq!(queue_label(&q[..1]), "03-a", "one test: its own name");
+        assert_eq!(queue_label(&q), "3 tests from 03-a", "a group: how many, from which");
+        assert_eq!(call_limit(Some("sh d.sh {run}"), 60_000, Some(7_200_000)), 7_200_000, "a call that leaves has its own bound");
+        assert_eq!(call_limit(None, 60_000, Some(7_200_000)), 60_000, "a call made here keeps the step's limit");
+        assert_eq!(remote_limit_of("vm", true, Some("7200000")), Ok(Some(7_200_000)));
+        assert_eq!(remote_limit_of("vm", false, None), Ok(None));
+        assert!(remote_limit_of("vm", true, None).unwrap_err().contains("without `remote-limit`"));
+        assert!(remote_limit_of("vm", false, Some("5")).unwrap_err().contains("without `remote`"));
+        assert!(remote_limit_of("vm", true, Some("0")).unwrap_err().contains("above 0"));
     }
 
     #[test]
