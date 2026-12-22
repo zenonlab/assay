@@ -66,12 +66,15 @@ struct Bench {
     copy_env: Vec<(String, String)>,
     /// C1 `--again`: `(step, test)` replayed on this pass whatever changed (`plan::again_of`).
     again: Vec<(String, String)>,
+    /// C13: this bench's slot among the machine's live benches (`join_machine`); None in unit tests and when no
+    /// slot could be taken (said).
+    machine: Option<assay_os::MachineBench>,
 }
 
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![] }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![], machine: None }
     }
 }
 
@@ -495,9 +498,30 @@ fn result(dir: &Path, a: &[String]) -> i32 {
     }
 }
 
-/// C13: what the project's `load-check` names now (empty without the setting). A check that cannot run excuses
-/// nothing: said, and the overrun stays SLOW.
+/// C13: a bench takes its slot among the machine's live benches once (`assay_os::join_machine`), so that every
+/// other bench sees it as load. Paid on 2026-12-22: admit's bench ended RED « SLOW » while three other benches
+/// played beside it and no `load-check` could know them. No slot = said, the bench runs on, unseen.
+fn join_machine(b: &mut Bench) {
+    if b.machine.is_some() {
+        return;
+    }
+    let Some(dir) = assay_os::user_state_dir() else { return say("load: no user state folder, this bench is not registered on the machine") };
+    let name = b.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match assay_os::join_machine(&dir.join("benches"), &name) {
+        Ok(m) => b.machine = Some(m),
+        Err(e) => say(&format!("load: this bench is not registered on the machine ({e})")),
+    }
+}
+
+/// C13: what is load now: every OTHER live assay bench of the machine, then what the project's `load-check` names
+/// (empty without the setting). A check that cannot run excuses nothing: said, and the overrun stays SLOW.
 fn load_now(b: &Bench) -> String {
+    let mut load: String = b.machine.as_ref().map(|m| m.others()).unwrap_or_default().iter().map(|o| format!("{o}\n")).collect();
+    load.push_str(&project_load(b));
+    load
+}
+
+fn project_load(b: &Bench) -> String {
     let Some(check) = b.s.load_check.as_deref() else { return String::new() };
     match shell(b, check, 10_000) {
         Ok(r) if r.ok() => r.output,
@@ -1319,6 +1343,7 @@ fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Option<String>,
 /// The steps of one bench (or of one mutant, `front`), in order; the first verdict ends it.
 fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Result<i32, String> {
     report(b);
+    join_machine(b);
     // A queue with nothing to play (no selection, nothing queued, no background red) needs no preparation:
     // deployments are skipped, the queue says "nothing to replay" and sets its mark (never a deployment for nothing).
     let kinds: Vec<&Kind> = chosen.iter().map(|s| &s.kind).collect();
@@ -1717,6 +1742,7 @@ fn background(dir: &Path, step: &str) -> i32 {
     let Some(st) = s.step(step).cloned() else { return REFUSED };
     let Ok(Some(lock)) = assay_os::try_lock(&state.path(assay_state::name::BACKGROUND_LOCK)) else { return GREEN };
     let mut b = Bench::new(root, state, s);
+    join_machine(&mut b);
     if measure(&mut b).is_err() {
         return REFUSED;
     }
@@ -2751,6 +2777,24 @@ mod tests {
         assert_eq!(hold(&mut b, "test", "after", 50, 30), crate::plan::Budget::Load, "an overrun beside load sets no mark");
         assert_eq!(b.slow.len(), 1, "an overrun beside load is never SLOW");
         assert_eq!(b.load, vec!["test after (50 ms for 30) beside os install".to_string()]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// C13 (22/12/2026): another live assay bench of the machine is load, with no `load-check` at all: admit's bench
+    /// said SLOW beside three others. Sabotage: `load_now` without the machine's benches (the overrun lands in `slow`).
+    #[test]
+    fn another_live_bench_of_the_machine_is_load_never_slow() {
+        let text = include_str!("../../../assay.conf");
+        let s = super::settings::read(&assay_config::parse(text).unwrap()).unwrap();
+        let d = std::env::temp_dir().join(format!("assay-beside-{}", std::process::id()));
+        let mut b = Bench::new(d.clone(), assay_state::State::new(&d).unwrap(), s);
+        b.machine = Some(assay_os::join_machine(&d.join("benches"), "admit").unwrap());
+        let other = assay_os::join_machine(&d.join("benches"), "forge").unwrap();
+        assert_eq!(hold(&mut b, "test", "foreground", 41, 40), crate::plan::Budget::Load, "a bench beside another is never judged");
+        assert_eq!(b.load, vec!["test foreground (41 ms for 40) beside assay bench of forge".to_string()]);
+        drop(other);
+        assert_eq!(hold(&mut b, "test", "foreground", 41, 40), crate::plan::Budget::Slow, "alone again: an overrun is SLOW");
+        b.machine = None;
         let _ = std::fs::remove_dir_all(&d);
     }
 

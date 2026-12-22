@@ -102,6 +102,10 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     unless foreign load is beside it (`assay_queue::regressed`, test
     `a_test_slower_than_its_baseline_by_more_than_the_percent_is_named`). A slow step does not set its mark; its last 5 lines are said as `SLOW <step> said: <line>` (`plan::slow_words`), bench lines like the SLOW line; beside foreign load they say `LOAD <step> said:`, and a green file step over its plan says `LOAD:` or `SLOW:` by the same verdict (`plan::Budget`, one label for every line of one overrun; tests `only_a_step_over_its_budget_says_its_words`, `a_green_step_over_its_plan_is_measured_again_a_red_one_never_timed`). A queue step is judged against what
     its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
+    Foreign load = every OTHER live assay bench of the machine (each bench, foreground, mutation or queue, holds
+    the kernel lock of one of `assay_os::BENCH_SLOTS` slots under `<user state>/benches/` and names its project
+    there; slots are never deleted, so space stays bounded), then what the project's `load-check` names; test
+    `another_live_bench_of_the_machine_is_load_never_slow`, `a_bench_sees_every_other_live_bench_of_the_machine_and_never_itself`.
     A slow foreground NAMES the tests over their past estimate, biggest gap first (`assay_queue::over_estimate`,
     test `a_slow_foreground_names_the_tests_over_their_estimate_biggest_first`).
     An overrun BESIDE foreign load is not judged: when `load-check` names heavy work at the step's start or at the

@@ -621,3 +621,63 @@ mod tests {
         assert!(now() > 1_700_000_000);
     }
 }
+
+/// C13: the SLOTS of the machine's live benches, under `<user state>/benches/`. A bench holds the kernel lock of the
+/// first free slot `slot-<i>.lock` for its whole life and writes its name to `slot-<i>.name` under it; another bench
+/// is load beside it while that lock is held. WARNING: slot files are NEVER deleted (a sweep racing a bench that
+/// opens the slot would leave it holding an unlinked file, invisible): space stays bounded by `BENCH_SLOTS` instead.
+/// Each slot is serialized by its own kernel lock: only its holder writes its name, readers only read.
+pub const BENCH_SLOTS: usize = 64;
+
+pub struct MachineBench {
+    dir: std::path::PathBuf,
+    slot: usize,
+    _lock: Lock,
+}
+
+/// Takes the first free slot of `dir` for this bench. `Err` = no slot free or the folder unwritable (said by the
+/// caller: the bench runs, unregistered).
+pub fn join_machine(dir: &Path, name: &str) -> Result<MachineBench, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("benches folder {} ({e})", dir.display()))?;
+    for slot in 0..BENCH_SLOTS {
+        if let Some(lock) = try_lock(&dir.join(format!("slot-{slot}.lock")))? {
+            std::fs::write(dir.join(format!("slot-{slot}.name")), name).map_err(|e| format!("bench slot {slot} ({e})"))?;
+            return Ok(MachineBench { dir: dir.to_path_buf(), slot, _lock: lock });
+        }
+    }
+    Err(format!("all {BENCH_SLOTS} bench slots of {} are held", dir.display()))
+}
+
+impl MachineBench {
+    /// The names of the OTHER live benches of the machine (their slot lock held), never this one.
+    pub fn others(&self) -> Vec<String> {
+        (0..BENCH_SLOTS)
+            .filter(|&slot| slot != self.slot && held(&self.dir.join(format!("slot-{slot}.lock"))) == Some(true))
+            .map(|slot| std::fs::read_to_string(self.dir.join(format!("slot-{slot}.name"))).unwrap_or_default().trim().to_string())
+            .map(|n| format!("assay bench of {}", if n.is_empty() { "an unnamed project" } else { &n }))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod machine_tests {
+    use super::*;
+
+    #[test]
+    fn a_bench_sees_every_other_live_bench_of_the_machine_and_never_itself() {
+        let d = std::env::temp_dir().join(format!("assay-benches-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let a = join_machine(&d, "admit").unwrap();
+        assert!(a.others().is_empty(), "alone on the machine: no load");
+        let b = join_machine(&d, "forge").unwrap();
+        assert_ne!(a.slot, b.slot, "two live benches never share a slot");
+        assert_eq!(a.others(), vec!["assay bench of forge".to_string()]);
+        assert_eq!(b.others(), vec!["assay bench of admit".to_string()]);
+        drop(b);
+        assert!(a.others().is_empty(), "a bench that ended is no load");
+        let c = join_machine(&d, "ctxroute-rs").unwrap();
+        assert_eq!((c.slot, a.others()), (1, vec!["assay bench of ctxroute-rs".to_string()]), "a freed slot is taken again: bounded");
+        drop((a, c));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
