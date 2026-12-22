@@ -592,11 +592,11 @@ mod tests {
         let other = assay_os::join_machine(&d.join("benches"), "forge").unwrap();
         assert_eq!(hold(&mut b, "test", "foreground", 41, 40), crate::plan::Budget::Load, "a bench beside another is never judged");
         assert_eq!(b.load, vec!["test foreground (41 ms for 40) beside assay bench of forge".to_string()]);
-        // A neighbour test that spawns keeps a copy of the lock between fork and exec (macOS CI, 2026-12-22): wait for
-        // the kernel to release it, bounded, never read « free » right after the drop.
-        let freed = other.lock_path();
+        // « Alone » is judged on a folder no other bench ever joined: in this binary, a neighbour test that spawns
+        // keeps a copy of a dropped slot's lock until its exec (macOS CI, 2026-12-22), so « freed right after the
+        // drop » is never exact here. The release itself is proven alone in assay-os `tests/bench_slots.rs`.
         drop(other);
-        assert!(assay_os::released_within(&freed, std::time::Duration::from_secs(5)), "the slot is released");
+        b.machine = Some(assay_os::join_machine(&d.join("alone"), "admit").unwrap());
         assert_eq!(hold(&mut b, "test", "foreground", 41, 40), crate::plan::Budget::Slow, "alone again: an overrun is SLOW");
         b.machine = None;
         let _ = std::fs::remove_dir_all(&d);

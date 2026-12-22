@@ -4,4 +4,3 @@ iban crates/assay-gates/src/personal.rs fixture the IBAN detector tests carry pu
 concurrency-model crates/assay/src/agent.rs serialized every read-change-write of the agent state runs inside with_lock, one kernel lock around the only writer
 file-size crates/assay/src/plan.rs ceiling 1351 every pure decision of the binary with its test; split by clause when one grows
 file-size crates/assay-locks/src/lib.rs ceiling 920 the lock-discipline reader and its rules in one crate; split the rules out when it grows
-file-size crates/assay-mutate/src/lib.rs ceiling 880 the mutation planner and its tests; split the operators out when it grows

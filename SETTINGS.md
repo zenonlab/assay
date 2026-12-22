@@ -59,6 +59,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | Setting | Value |
 |---|---|
 | `mutate-swaps` | Pairs `from to`, tried in order: a word matches whole words, a symbol matches between spaces. |
+| `mutate-drops` | Prefix symbols removed from the operand they stand against (`!x` => `x`), tried after every swap; never after a name (`vec!`), never before `=` or `[`, never in a string. |
 | `mutate-skip-lines` | A line starting with one of these (after indentation) is never mutated. |
 | `mutate-skip-containing` | A line holding one of these anywhere is never mutated. |
 | `mutate-chain-swaps`, `mutate-binding-words` | A swap among the chain operators is refused on a line starting with one of them or holding a binding word (`if let` chains). |

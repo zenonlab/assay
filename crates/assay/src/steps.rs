@@ -337,14 +337,14 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
                     return Ok(Some(RED));
                 }
                 Fate::Killed => {
-                    say(&format!("MUTATION SEEN RED ({m}, played by {})", front.join(" ")));
+                    say(&format!("{} ({m}, played by {})", fate_label(&m, &Fate::Killed), front.join(" ")));
                     seen_red(b)?;
                     return Ok(Some(GREEN));
                 }
                 Fate::Survived => {
                     b.fate = Some(Fate::Survived);
                     b.mutant_tests = front.join(" ");
-                    say(&format!("MUTATION BLIND ({m}, code {code}, played by {})", b.mutant_tests));
+                    say(&format!("{} ({m}, code {code}, played by {})", fate_label(&m, &Fate::Survived), b.mutant_tests));
                     return Ok(Some(RED));
                 }
             }
@@ -521,3 +521,32 @@ pub(crate) fn finish(b: &mut Bench, code: i32) -> i32 {
     code
 }
 
+
+/// What `mutate_all` names the original code of a file while its baseline plays (C14): never a mutant.
+pub(crate) const BASELINE: &str = ": unmutated baseline";
+
+/// The word of a played verdict: a mutant is SEEN RED or BLIND; the baseline (nothing swapped) is RED or GREEN on
+/// the original code. A green baseline once read "MUTATION BLIND", a red one "MUTATION SEEN RED" (2026-12-22).
+pub(crate) fn fate_label(mutation: &str, fate: &Fate) -> &'static str {
+    let words = if mutation.ends_with(BASELINE) {
+        ["BASELINE RED on the original code", "BASELINE GREEN on the original code"]
+    } else {
+        ["MUTATION SEEN RED", "MUTATION BLIND"]
+    };
+    // The FATE is passed, never a bool written at each caller: a literal `true` there was blind to mutation (22/12).
+    if matches!(fate, Fate::Killed) { words[0] } else { words[1] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_baseline_says_green_or_red_never_blind_or_seen() {
+        let base = format!("crates/a/src/x.rs{BASELINE}");
+        assert_eq!(fate_label(&base, &Fate::Survived), "BASELINE GREEN on the original code");
+        assert_eq!(fate_label(&base, &Fate::Killed), "BASELINE RED on the original code");
+        assert_eq!(fate_label("crates/a/src/x.rs:3 == => !=", &Fate::Killed), "MUTATION SEEN RED");
+        assert_eq!(fate_label("crates/a/src/x.rs:3 == => !=", &Fate::Survived), "MUTATION BLIND");
+    }
+}

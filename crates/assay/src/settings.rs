@@ -356,6 +356,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         idle: c.text("idle").ok().map(str::to_string),
         mutate: Rules {
             swaps: pairs(&c.words("mutate-swaps"), "mutate-swaps")?,
+            drops: c.words("mutate-drops"),
             skip_lines: c.words("mutate-skip-lines"),
             skip_containing: c.words("mutate-skip-containing"),
             chain_swaps: c.words("mutate-chain-swaps"),

@@ -248,7 +248,7 @@ pub(crate) fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Opti
     let hunk_files: Vec<(String, bool)> = p.hunks.iter().filter_map(|h| Some((h.first()?.file.clone(), h.iter().any(|m| killed.contains(&assay_mutate::identity(m)))))).collect();
     for file in plan::baseline_files(&hunk_files) {
         say(&format!("\n=== unmutated baseline of {file} (its mutants' tests, on the original code)"));
-        b.mutation = Some(format!("{file}: unmutated baseline"));
+        b.mutation = Some(format!("{file}{BASELINE}"));
         b.mutation_base = Some(before.clone());
         b.fate = None;
         b.mutant_tests.clear();

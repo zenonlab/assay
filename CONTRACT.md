@@ -123,7 +123,9 @@ C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so
     each file's judging tests play once on the original code, red or unbuilt there = the run is refused by name and
     no proof is written, test `a_mutant_is_judged_only_by_tests_green_without_it`; the mutated file counts as a
     changed path for the baseline too, though nothing differs, or a selection by changed paths plays no test there,
-    test `the_baseline_of_a_mutated_file_selects_by_that_file_though_nothing_differs`) ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
+    test `the_baseline_of_a_mutated_file_selects_by_that_file_though_nothing_differs`; after every swap, a
+    `mutate-drops` prefix (`!`) is removed from the operand it stands against, never `!=`, a macro or a string,
+    test `a_negation_against_its_operand_is_dropped_and_nothing_else_is`) ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
     SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
     `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's
     list (chain swaps refused on binding lines; a symbol only where an operand ends before it, so `move || x` or

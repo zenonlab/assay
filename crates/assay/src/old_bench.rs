@@ -423,6 +423,8 @@ fn old_sabotage(texts: &HashMap<String, String>, added: &[(String, usize, String
 fn the_sabotaged_line_equals_the_original_on_twenty_thousand_cases() {
     let rules = Rules {
         swaps: SWAPS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        // The old saboteur knew no drop (C20): the oracle keeps the original rule.
+        drops: vec![],
         skip_lines: vec!["//".into()],
         skip_containing: vec![MARKER.into(), "#[test]".into()],
         chain_swaps: vec!["&&".into(), "||".into()],
