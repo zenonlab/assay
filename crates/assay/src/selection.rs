@@ -37,6 +37,18 @@ pub(crate) fn universe(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Opt
         .collect())
 }
 
+/// The tests of EVERY queue step of the bench: what a bench-wide setting (`findings-allow`) may name.
+pub(crate) fn every_queue_test(
+    steps: &[StepSettings],
+    tests_of: &dyn Fn(&StepSettings) -> Result<Vec<String>, String>,
+) -> Result<std::collections::HashSet<String>, String> {
+    let mut all = std::collections::HashSet::new();
+    for s in steps.iter().filter(|s| s.kind == Kind::Queue) {
+        all.extend(tests_of(s)?);
+    }
+    Ok(all)
+}
+
 pub(crate) fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
     let files = assay_git::files(&b.root, &b.tree)?;
     let (picked, ids): (Vec<String>, Vec<String>) = files.into_iter().filter(|(p, _)| st.manifests.iter().any(|m| assay_select::matches(m, p))).unzip();
@@ -325,6 +337,19 @@ pub(crate) fn result(dir: &Path, a: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Paid 2026-12-22: a second queue step made every exception of the first one « dead », every pass refused.
+    #[test]
+    fn an_exception_lives_as_long_as_any_queue_step_has_its_test() {
+        let c = assay_config::parse(include_str!("../../../assay.conf")).unwrap();
+        let model = settings::read(&c).unwrap().steps[0].clone();
+        let step = |name: &str, kind: Kind| StepSettings { name: name.into(), kind, ..model.clone() };
+        let steps = [step("models", Kind::Queue), step("vm", Kind::Queue), step("static", Kind::Batch)];
+        let known = every_queue_test(&steps, &|s| Ok(vec![format!("{}-test", s.name)])).unwrap();
+        assert!(known.contains("models-test") && known.contains("vm-test"), "each queue step's tests: {known:?}");
+        assert!(!known.contains("static-test"), "a batch step's test is never played by the findings: {known:?}");
+        assert!(every_queue_test(&steps, &|_| Err("tree unreadable".into())).is_err(), "unreadable is refused, never empty");
+    }
 
     #[test]
     fn the_baseline_of_a_mutated_file_selects_by_that_file_though_nothing_differs() {

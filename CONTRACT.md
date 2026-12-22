@@ -289,8 +289,8 @@ C28 FINDINGS: what a test did BEYOND its verdict, one rule set for every project
     so the tests after it run on the delivered state; every repair command sees `ASSAY_KEY` and `ASSAY_BEFORE`; the last line a repair that worked printed is shown
     with the finding, `repaired, it said: …`, the only witness of why the state was left changed). A mode that means nothing for its kind is refused (a mute red is never
     repaired or skipped). Typed exceptions `findings-allow kind test key 'reason'` (key `-` for a contagion): an
-    allowed state change is still repaired, never a finding; an exception naming a test the step lacks is dead,
-    refused. Before the first test (`between <step> -`) the probe is read TWICE, nothing between (two `assay-probe`
+    allowed state change is still repaired, never a finding; an exception naming a test no queue step has is
+    dead, refused (`an_exception_lives_as_long_as_any_queue_step_has_its_test`). Before the first test (`between <step> -`) the probe is read TWICE, nothing between (two `assay-probe`
     lines): one read, or a key whose value differs, is refused by name (a program's chatter, never the state).
     `between` exits 0 go on, 1 the test is red (`assay-red:` line), 2 stop playing. A queue step declared
     `isolated 'reason'` plays each test on its OWN throwaway copy of the system, several at once: nothing crosses

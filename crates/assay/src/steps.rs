@@ -208,10 +208,13 @@ pub(crate) enum Front {
 pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Result<Option<i32>, String> {
     let tests = universe(b, st)?;
     let exists = |t: &str| tests.iter().any(|(c, _)| c.name == t);
-    // C28: an exception naming a test this step does not have is DEAD (it would silence the next one to take the name).
-    let dead = b.s.findings.dead_allows(&exists);
+    // C28: an exception naming a test NO queue step has is DEAD (it would silence the next one to take the name). The
+    // exceptions are the bench's, not this step's: judged against this step alone, a second queue step refused every
+    // pass (2026-12-22).
+    let known = every_queue_test(&b.s.steps, &|s| Ok(universe(b, s)?.into_iter().map(|(c, _)| c.name).collect()))?;
+    let dead = b.s.findings.dead_allows(&|t| known.contains(t));
     if !dead.is_empty() {
-        return Err(format!("REFUSED: findings-allow names tests step {} does not have (dead exceptions): {}", st.name, dead.join(", ")));
+        return Err(format!("REFUSED: findings-allow names tests no queue step has (dead exceptions): {}", dead.join(", ")));
     }
     let mark = b.state.read(assay_state::Name::step(&st.name)?);
     let base = changed(b, mark.as_deref());
