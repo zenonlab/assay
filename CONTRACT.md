@@ -205,7 +205,10 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     line: THE list other tools read (stack), never copied. Gate `heavy-door`: in a script or program (sh,
     ps1, rs, py, js...), a heavy program of `crates/assay-gates/heavy.txt` (a VM, a model server, a native
     build) started in COMMAND position outside every door of that list is red; a mention (a process list, a
-    log name) and a comment are not launches; a line continuing a command (`\` `` ` `` `^`) is never a comment. A door
+    log name) and a comment are not launches. In a script (sh, ps1) a program kept in a variable is red on the line
+    that starts the VARIABLE (`& $Bin`, `"$bin" -m`), when the same file gives it its value; a program asked a `light`
+    option of the list (`--version`) answers and leaves: no launch (tests
+    `a_heavy_program_kept_in_a_variable_is_red_where_it_starts`, `a_heavy_program_asked_a_question_is_light`). A line continuing a command (`\` `` ` `` `^`) is never a comment. A door
     asked to refuse at once (`--no-wait`, a Rust `wait: false`, outside quotes) is red too: the door waits, and
     refuses by itself only what can never fit the machine. Gate `ps-exit-code`: in PowerShell (ps1, psm1), a
     variable assigned from `Start-Process ... -PassThru` without `-Wait` whose `.ExitCode` is read must have its

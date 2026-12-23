@@ -7,6 +7,8 @@
 #                  or the argument of Start-Process, Command::new, spawn, Popen...), a `.exe` suffix and a folder
 #                  in front allowed. A name ending in `*` matches any suffix (qemu-system-*).
 # program <name> <first argument>   heavy only with that argument (cmake configures fast, `cmake --build` builds).
+# light <option>   asked with it, any program above answers and leaves: no launch.
+# A script (sh, ps1) that keeps a program in a variable is judged where the VARIABLE starts it (`& $Bin`, `"$bin" -m`).
 # door <marker>    a line holding it (or the line it continues with \ ` ^) starts the job through a door.
 program qemu-system-*
 program llama-server
@@ -20,6 +22,9 @@ program cmake --build
 program makepkg
 program installer-linux.ps1
 program ollama
+light --version
+light --help
+light --list-devices
 door admit run
 door admit::run
 door "$porte" run

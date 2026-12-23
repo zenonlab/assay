@@ -17,11 +17,13 @@ pub struct Program {
     pub prefix: bool,
     /// Heavy only when followed by this argument (`cmake --build`).
     pub arg: Option<String>,
+    /// Options that make it answer and leave (`light` lines of the list): asked with one, it holds nothing.
+    pub light: Vec<String>,
 }
 
 /// (programs, doors) of a list; an unknown line kind is refused BY NAME (a typo would silently drop a program).
 pub fn parse(list: &str) -> Result<(Vec<Program>, Vec<String>), String> {
-    let (mut progs, mut doors) = (Vec::new(), Vec::new());
+    let (mut progs, mut doors, mut light) = (Vec::<Program>::new(), Vec::new(), Vec::new());
     for (n, line) in list.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -38,14 +40,18 @@ pub fn parse(list: &str) -> Result<(Vec<Program>, Vec<String>), String> {
                 let first = w.next().unwrap_or("");
                 let arg = w.next().map(str::to_string);
                 let prefix = first.ends_with('*');
-                progs.push(Program { name: first.trim_end_matches('*').to_string(), prefix, arg });
+                progs.push(Program { name: first.trim_end_matches('*').to_string(), prefix, arg, light: Vec::new() });
             }
+            "light" => light.push(rest.to_string()),
             "door" => doors.push(rest.to_string()),
-            _ => return Err(format!("heavy.txt:{}: unknown kind `{kind}` (program or door)", n + 1)),
+            _ => return Err(format!("heavy.txt:{}: unknown kind `{kind}` (program, light or door)", n + 1)),
         }
     }
     if progs.is_empty() || doors.is_empty() {
         return Err("heavy.txt: no program or no door".into());
+    }
+    for p in &mut progs {
+        p.light.clone_from(&light);
     }
     Ok((progs, doors))
 }
@@ -161,11 +167,61 @@ fn launches_of(lang: Lang, line: &str, p: &Program) -> bool {
                 continue;
             }
         }
-        if launched_in(lang, &line[..i]) {
+        if !answers_and_leaves(rest, &p.light) && launched_in(lang, &line[..i]) {
             return true;
         }
     }
     false
+}
+
+/// Whether the command whose arguments are `rest` holds one of the `light` options, before the next command.
+fn answers_and_leaves(rest: &str, light: &[String]) -> bool {
+    let own = rest.split([';', '|', '&']).next().unwrap_or("");
+    own.split_whitespace().any(|w| light.iter().any(|l| w.trim_matches(['"', '\'', ',', ')']) == l))
+}
+
+fn name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The variable of a script that `line` gives the heavy program `p` as its value (`$Bin = 'x\llama-server.exe'`, a
+/// parameter's default, `bin=/usr/bin/llama-server`): the assignment nearest before the program's name.
+/// 2026-12-23: every bench script of the model server kept its program in a variable, and none was refused.
+fn holder_of(lang: Lang, line: &str, p: &Program) -> Option<String> {
+    let at = line.match_indices(&p.name).map(|(i, _)| i).find(|i| {
+        let rest = &line[i + p.name.len()..];
+        let rest = if p.prefix { rest.trim_start_matches(|c: char| name_char(c) || c == '-') } else { rest };
+        let rest = rest.strip_prefix(".exe").unwrap_or(rest);
+        let before = line[..*i].chars().last();
+        (word_end(rest.chars().next()) || rest.starts_with(['}', ';'])) && !before.is_some_and(|c| name_char(c) || c == '.')
+    })?;
+    let lead = line[..at].rsplit(';').next().unwrap_or("");
+    let (left, _) = lead.rsplit_once('=')?;
+    let left = left.trim_end();
+    let start = left.char_indices().rev().take_while(|(_, c)| name_char(*c)).last().map(|(i, _)| i)?;
+    let sigil = left[..start].ends_with('$');
+    // PowerShell writes `$name =`; a shell `name=`, never `$name=` (there it is a comparison or a text).
+    (sigil == (lang == Lang::PowerShell)).then(|| left[start..].to_string())
+}
+
+/// Whether `line` starts the program kept in the variable `name`. PowerShell runs a variable only after `&`,
+/// `Start-Process` and the like (alone on its line it is a value); a shell wherever a command may stand.
+fn launches_held(lang: Lang, line: &str, name: &str, light: &[String]) -> bool {
+    line.match_indices('$').any(|(i, _)| {
+        let word = line[i + 1..].trim_start_matches('{');
+        let end = word.find(|c: char| !name_char(c)).unwrap_or(word.len());
+        let same = if lang == Lang::PowerShell { word[..end].eq_ignore_ascii_case(name) } else { &word[..end] == name };
+        let rest = word[end..].trim_start_matches(['}', '"', '\'']);
+        if !same || !word_end(rest.chars().next()) || answers_and_leaves(rest, light) {
+            return false;
+        }
+        let lead = line[..i].strip_suffix('"').unwrap_or(&line[..i]);
+        if lang == Lang::PowerShell {
+            let text = lead.matches('"').count() % 2 == 1 || lead.matches('\'').count() % 2 == 1;
+            return !text && lead.split_whitespace().last().is_some_and(|w| w.ends_with('&') || LAUNCH_WORDS.contains(&w));
+        }
+        command_position(&line[..i])
+    })
 }
 
 fn holds_door(line: &str, doors: &[String]) -> bool {
@@ -206,6 +262,17 @@ fn outside_quotes(before: &str, quotes: &[char]) -> bool {
     open.is_none()
 }
 
+/// Every variable of a script that holds a heavy program, with the options that make that program light. A program
+/// language passes its program to a call the gate already reads; `cmake` is heavy by its argument, not by its name.
+fn held_programs(lang: Lang, text: &str, progs: &[Program], doors: &[String]) -> Vec<(String, Vec<String>)> {
+    if lang == Lang::Program {
+        return Vec::new();
+    }
+    let lines = text.lines().filter(|l| !is_comment(l) && !holds_door(l, doors));
+    let named = || progs.iter().filter(|p| p.arg.is_none());
+    lines.flat_map(|l| named().filter_map(move |p| Some((holder_of(lang, l, p)?, p.light.clone())))).collect()
+}
+
 /// Line numbers of `text` (file `path`) that start a heavy program outside every door, or through a door asked to
 /// refuse at once.
 pub fn outside_door(path: &str, text: &str, progs: &[Program], doors: &[String]) -> Vec<usize> {
@@ -213,6 +280,7 @@ pub fn outside_door(path: &str, text: &str, progs: &[Program], doors: &[String])
         return Vec::new();
     }
     let lang = lang(path);
+    let held = held_programs(lang, text, progs, doors);
     let mut out = Vec::new();
     let mut prev_open: Option<&str> = None;
     for (n, line) in text.lines().enumerate() {
@@ -224,7 +292,8 @@ pub fn outside_door(path: &str, text: &str, progs: &[Program], doors: &[String])
             continue;
         }
         let through_door = holds_door(line, doors) || prev_open.is_some_and(|p| holds_door(p, doors));
-        if !through_door && progs.iter().any(|p| launches_of(lang, line, p)) {
+        let starts = |line| progs.iter().any(|p| launches_of(lang, line, p)) || held.iter().any(|(v, light)| launches_held(lang, line, v, light));
+        if !through_door && starts(line) {
             out.push(n + 1);
         }
         // A door asked to REFUSE AT ONCE instead of waiting (2026-12-13: the bench VM was refused while a build held
@@ -334,6 +403,40 @@ mod tests {
         assert_eq!(bad("a.py", "subprocess.Popen([\"ollama\", \"serve\"])"), vec![1]);
         assert_eq!(bad("a.ps1", "cmake --build build-vulkan --config Release"), vec![1]);
         assert_eq!(bad("b.sh", "ok\nfoo && makepkg -s"), vec![2]);
+    }
+
+    /// 2026-12-23: eight bench scripts started a model server through `$Bin`, none was refused.
+    #[test]
+    fn a_heavy_program_kept_in_a_variable_is_red_where_it_starts() {
+        let ps = "param([int]$Port = 8090, [string]$Bin = 'b\\llama-server.exe')\n$p = Start-Process -FilePath $bin -ArgumentList $a\n";
+        assert_eq!(bad("a.ps1", ps), vec![2]);
+        assert_eq!(bad("a.ps1", "$x = Join-Path $d 'sd-cli.exe'\n& \"$x\" -m y"), vec![2]);
+        assert_eq!(bad("a.ps1", "$x = \"$d\\sd-cli.exe\"; $n = 1\n$r = & ${x} -m y"), vec![2]);
+        assert_eq!(bad("a.sh", "bin=/usr/bin/llama-server\n\"$bin\" -m y"), vec![2]);
+        assert_eq!(bad("a.sh", "bin=${LLAMA:-llama-server}\nexec ${bin} -m y"), vec![2]);
+        assert_eq!(bad("a.sh", "q=qemu-system-x86_64; n=1\nsudo $q -m 2G"), vec![2]);
+        // The door on the starting line, another variable, a value or a text that only names it: quiet.
+        assert!(bad("a.ps1", "$Bin = 'x\\llama-server.exe'\n$l = Get-LancementPorte 'texte' 9 $Bin $a\nStart-Process $l.Exe $l.Arguments").is_empty());
+        assert!(bad("a.ps1", "$l = Get-LancementPorte 'texte' 9 'llama-server.exe'\nStart-Process $l").is_empty());
+        assert!(bad("a.sh", "bin=llama-server\nadmit run --max 9 -- \"$bin\" -m y").is_empty());
+        assert!(bad("a.ps1", "$Bin = 'x\\llama-server.exe'\n& $Binary -m y\n& $Bin\\tool.exe\n$Bin\nif (Test-Path $Bin) { 'a & $Bin' }").is_empty());
+        assert!(bad("a.sh", "bin=llama-server\n[ -x \"$bin\" ] || echo \"$bin absent\"\n$binary -m y\n$BIN -m y").is_empty());
+        assert!(bad("a.ps1", "$log = 'llama-server.log'\n& $log").is_empty(), "a file named after the program");
+        assert!(bad("a.ps1", "$n = 'my.llama-server'\n& $n").is_empty(), "another program");
+        assert!(bad("a.sh", "[ \"$bin\" = llama-server ] && x\n$bin -m y").is_empty(), "a comparison gives no value");
+        assert!(bad("a.sh", "c=cmake\n$c --build x").is_empty(), "heavy by its argument, declared unseen through a variable");
+        assert!(bad("a.sh", "# bin=llama-server\n$bin -m y").is_empty());
+    }
+
+    /// 2026-12-23: `qemu-system-x86_64 --version` was refused as if it started a machine.
+    #[test]
+    fn a_heavy_program_asked_a_question_is_light() {
+        for ask in ["qemu-system-x86_64 --version", "llama-cli --list-devices 2>&1", "x=\"$(llama-server --help)\""] {
+            assert!(bad("a.sh", ask).is_empty(), "{ask}");
+        }
+        assert!(bad("a.ps1", "$c = 'llama-cli.exe'\n$t = & $c --list-devices").is_empty());
+        assert_eq!(bad("a.sh", "llama-server -m x; y --version"), vec![1], "the option of the NEXT command");
+        assert_eq!(bad("a.sh", "llama-server -m x --versions"), vec![1], "another option");
     }
 
     /// 2026-12-13: the bench VM asked the door with --no-wait and was refused while a build held the room.
