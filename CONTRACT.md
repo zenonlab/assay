@@ -132,6 +132,10 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     the kernel lock of one of `assay_os::BENCH_SLOTS` slots under `<user state>/benches/` and names its project
     there; slots are never deleted, so space stays bounded), then what the project's `load-check` names; test
     `another_live_bench_of_the_machine_is_load_never_slow`, `a_bench_sees_every_other_live_bench_of_the_machine_and_never_itself`.
+    The machine ITSELF is load when it is slow: an overrun times a fixed piece of work of assay's own (computing, a
+    program started) against the middle of the last 15 benches' starts here (`<user state>/benches/pace`); twice that or
+    more is named and the overrun is LOAD (`assay_os::MachineBench::slow_now`; fewer than 5 kept = nothing excused; test
+    `a_machine_is_slow_only_at_twice_its_usual_pace`).
     A slow foreground NAMES the tests over their past estimate, biggest gap first (`assay_queue::over_estimate`,
     test `a_slow_foreground_names_the_tests_over_their_estimate_biggest_first`).
     An overrun BESIDE foreign load is not judged: when `load-check` names heavy work at the step's start or at the
@@ -202,6 +206,8 @@ C16 Every RED test message repeated at the end of the bench; final line `ORDER:`
     line carries its cause (`plan::bench_red`, at most `RED_CAUSE_CHARS`): the last `panicked at` line, else the last
     line ending `FAILED`, else the last non-empty line (a runner goes on past its failing test): a reader that relays
     that line alone still has the cause. Test `a_red_step_names_its_cause_on_the_bench_red_line`.
+    A command cut at its limit names, on its last line, the programs its tree still ran (the deepest three), read
+    before the tree is stopped, in 5 s at most (`assay_os::tree`, test `a_cut_run_names_the_deepest_programs_of_its_own_tree`).
 C17 The bench reads its whole configuration before acting (refusal before any test runs). A setting nothing reads (a project setting written after a `step` line, which belongs to that step; a misspelt name) is refused by name: it would change nothing while the file says it does.
 C18 Detached launch of a long bench + `status` to read verdict, reds, ORDER, END.
 C19 A queue with nothing to play runs no preparation (no deployment for nothing; a preparation serves the NEXT queue

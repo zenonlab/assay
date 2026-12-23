@@ -619,6 +619,10 @@ mod tests {
         drop(other);
         b.machine = Some(assay_os::join_machine(&d.join("alone"), "admit").unwrap());
         assert_eq!(hold(&mut b, "test", "foreground", 41, 40), crate::plan::Budget::Slow, "alone again: an overrun is SLOW");
+        // A machine far below its usual pace is load too, named (23/12/2026). Sabotage: `hold` without `slow_now`.
+        std::fs::write(d.join("alone").join("pace"), "1 1\n".repeat(9)).unwrap();
+        assert_eq!(hold(&mut b, "test", "foreground", 41, 40), crate::plan::Budget::Load, "a slow machine is no slow test");
+        assert!(b.load[1].contains("beside a slow machine (computing takes"), "{:?}", b.load);
         b.machine = None;
         let _ = std::fs::remove_dir_all(&d);
     }

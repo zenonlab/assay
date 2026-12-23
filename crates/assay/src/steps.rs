@@ -12,7 +12,10 @@ pub(crate) fn join_machine(b: &mut Bench) {
     let Some(dir) = assay_os::user_state_dir() else { return say("load: no user state folder, this bench is not registered on the machine") };
     let name = b.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match assay_os::join_machine(&dir.join("benches"), &name) {
-        Ok(m) => b.machine = Some(m),
+        Ok(m) => {
+            m.keep_pace();
+            b.machine = Some(m);
+        }
         Err(e) => say(&format!("load: this bench is not registered on the machine ({e})")),
     }
 }
@@ -73,7 +76,9 @@ pub(crate) fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) 
         say(&format!("NOT JUDGED: {step} {what} ({ms} ms, budget {budget} ms): a mutation rebuilds what it broke, its time is not the step's"));
         return plan::Budget::Mutant;
     }
-    let beside = plan::load_beside(&b.load_start, &load_now(b));
+    let mut now = load_now(b);
+    now.extend(b.machine.as_ref().and_then(|m| m.slow_now()));
+    let beside = plan::load_beside(&b.load_start, &now);
     if !beside.is_empty() {
         say(&format!("LOAD: {step} {what} ({ms} ms, budget {budget} ms) beside {}: not judged, measured again next time", beside.join(", ")));
         b.load.push(format!("{step} {what} ({ms} ms for {budget}) beside {}", beside.join(", ")));

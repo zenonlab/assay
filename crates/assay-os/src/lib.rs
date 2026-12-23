@@ -6,6 +6,9 @@
 //! WARNING: the lock is the KERNEL's (`File::try_lock`): released by the kernel when the holder dies,
 //! never a "pid file" that a crash leaves behind.
 
+mod pace;
+mod tree;
+
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::Path;
@@ -144,8 +147,10 @@ impl Drop for WaitReport {
 
 /// The last line of a run cut at its limit: how long it ran and how much of that the memory door had DECLARED as a
 /// wait. 2026-12-22: a step was cut at 60 s beside a refused build, and nothing said whether its wait had counted.
-pub fn cut_line(limit_ms: u64, elapsed_ms: u64, waited_ms: u64) -> String {
-    format!("\ncut at its limit: {elapsed_ms} ms elapsed, {waited_ms} ms of them waiting at the memory door (taken off), limit {limit_ms} ms\n")
+/// `held` = the programs it still ran (`tree::still_running`): a quiet build cut at 60 s said only « no output ».
+pub fn cut_line(limit_ms: u64, elapsed_ms: u64, waited_ms: u64, held: &[String]) -> String {
+    let held = if held.is_empty() { "unknown".to_string() } else { held.join(" | ") };
+    format!("\ncut at its limit: {elapsed_ms} ms elapsed, {waited_ms} ms of them waiting at the memory door (taken off), limit {limit_ms} ms, still running: {held}\n")
 }
 
 /// Runs `line` in `dir` through `shell`, stopping its tree after `limit`. Input closed (a test never
@@ -177,6 +182,7 @@ pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, e
     let out = pipe(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = pipe(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let mut timed_out = false;
+    let mut held = Vec::new();
     // The child's exit is what we wait for; the poll step only bounds how late the limit is noticed.
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
@@ -186,6 +192,7 @@ pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, e
         // 60 s while it only waited for room). Read only past the limit, once a second while a wait is open.
         if start.elapsed() >= limit && !report.extends(start, limit) {
             timed_out = true;
+            held = tree::still_running(child.id());
             stop_tree(&mut child);
             break None;
         }
@@ -198,7 +205,7 @@ pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, e
     let mut output = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
     output.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
     if timed_out {
-        output.push_str(&cut_line(limit.as_millis() as u64, elapsed_ms, waited));
+        output.push_str(&cut_line(limit.as_millis() as u64, elapsed_ms, waited, &held));
     }
     Ok(Ran { code: status.and_then(|s| s.code()), timed_out, millis, output })
 }
@@ -632,12 +639,14 @@ mod tests {
         let r = run(&sh(), line, &d, &[], Duration::from_millis(300)).unwrap();
         assert!(r.timed_out);
         assert!(r.millis < 10_000, "stopped late: {} ms", r.millis);
-        assert!(r.output.contains("cut at its limit: "), "{}", r.output);
+        let held = r.output.split("still running: ").nth(1).unwrap_or_default();
+        assert!(r.output.contains("cut at its limit: ") && held.to_lowercase().contains(line.split(' ').next().unwrap()), "{}", r.output);
     }
 
     #[test]
     fn a_cut_says_how_much_of_the_time_was_a_wait_at_the_door() {
-        assert_eq!(cut_line(60_000, 75_000, 15_000), "\ncut at its limit: 75000 ms elapsed, 15000 ms of them waiting at the memory door (taken off), limit 60000 ms\n");
+        assert_eq!(cut_line(60_000, 75_000, 15_000, &["rustc a".into(), "cc b".into()]), "\ncut at its limit: 75000 ms elapsed, 15000 ms of them waiting at the memory door (taken off), limit 60000 ms, still running: rustc a | cc b\n");
+        assert!(cut_line(1, 2, 0, &[]).ends_with("still running: unknown\n"));
     }
 
     /// 2026-12-13: a bench step was cut at its 60 s limit while its build only waited at the memory door.
