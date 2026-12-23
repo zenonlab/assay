@@ -7,6 +7,7 @@
 //! never a "pid file" that a crash leaves behind.
 
 mod pace;
+pub mod signal;
 mod tree;
 
 use std::fs::{File, OpenOptions};
@@ -79,7 +80,7 @@ fn own_group(c: &mut Command) {
 /// Stops the child's whole tree, and only it.
 fn stop_tree(child: &mut Child) {
     #[cfg(unix)]
-    let _ = Command::new("kill").arg("-KILL").arg(format!("-{}", child.id())).status();
+    signal::group(child.id(), signal::KILL);
     #[cfg(windows)]
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     let _ = child.kill();
@@ -295,10 +296,9 @@ pub fn lock(path: &Path) -> Result<Lock, String> {
 /// never on a PID guessed or merely remembered.
 pub fn terminate(pid: u32) -> Result<(), String> {
     #[cfg(unix)]
-    let s = Command::new("kill").arg("-TERM").arg(pid.to_string()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    return if signal::one(pid, signal::TERM) { Ok(()) } else { Err(format!("cannot end process {pid}")) };
     #[cfg(windows)]
-    let s = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    match s {
+    match Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("cannot end process {pid} (code {:?})", s.code())),
         Err(e) => Err(format!("cannot end process {pid} ({e})")),
@@ -321,10 +321,9 @@ pub fn own_tree(c: &mut Command) {
 /// its children running (a test binary holding the build lock, a shell holding the log).
 pub fn terminate_tree(pid: u32) -> Result<(), String> {
     #[cfg(unix)]
-    let s = Command::new("kill").args(["-TERM", "--", &format!("-{pid}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    return if signal::group(pid, signal::TERM) { Ok(()) } else { Err(format!("cannot end process tree {pid}")) };
     #[cfg(windows)]
-    let s = Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    match s {
+    match Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status() {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("cannot end process tree {pid} (code {:?})", s.code())),
         Err(e) => Err(format!("cannot end process tree {pid} ({e})")),

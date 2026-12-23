@@ -269,7 +269,10 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     seen only at a fixed turn (judged per file, comments never count; a file that wakes in one loop and polls in
     another passes: known). Gate `network-rest`: a code line that pings the machine itself with a count, only to let
     time pass, is red (2026-12-23: Windows lost its IPv4 loopback, a 3 s rest lasted 9 and accused the code under
-    test): `sleep N`, or `waitfor /t N <unused name>`. Gate `lock-discipline`: the shell scripts of the repository judged as a whole by C32
+    test): `sleep N`, or `waitfor /t N <unused name>`. Gate `group-kill`:
+    the `kill` program given a negative number (a group) without `--` before it is red, in Rust and in shell: the one
+    of Ubuntu 24.04 (procps 4.0.4) reads `kill -KILL -1398999` as `-1`, every process of the machine (2026-12-23: a
+    server ended twice, as root); Rust calls kill(2) itself (`assay_os::signal`, admit's `end_group`). Gate `lock-discipline`: the shell scripts of the repository judged as a whole by C32
     against its `.assay-locks` (none = nothing declared, so any lock a script takes is red): every shared resource
     of every repository is declared at its commit; a malformed `.assay-locks` is red at line 0. Gate
     `concurrency-model` (C37): a code file that takes a point of `crates/assay-gates/concurrency.txt` is named by a
@@ -281,7 +284,7 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     against that ceiling, which only goes down: over it, under it (lower it), or back under the limit (remove it) =
     red. A ceiling is typed (`ceiling` for `file-size` only, a number above the limit). Why: assay's `main.rs` reached
     2,929 lines unbounded, one module per command never written.
-    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `netrest`, `the_repository_passes_its_own_gates`,
+    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `netrest`, `groupkill`, `the_repository_passes_its_own_gates`,
     `a_script_lock_is_declared_in_every_repository_or_the_gate_is_red`,
     `a_big_code_file_is_red_unless_its_ceiling_holds_it_and_the_ceiling_only_goes_down`,
     `a_code_file_over_the_limit_is_red_and_a_ceiling_only_goes_down`).
