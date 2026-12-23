@@ -15,6 +15,8 @@ use std::path::Path;
 use assay_state::State;
 
 mod cfg;
+mod test_only;
+pub use test_only::test_only_tree;
 mod swap;
 pub use cfg::*;
 pub use swap::mutate;
@@ -63,6 +65,26 @@ pub struct Plan {
     /// Hunks compiled only for ANOTHER system (`#[cfg(unix)]` code on Windows): no test here can see them, so
     /// they are named, written in the proof, and judged by a bench on their own system (2026-12-11).
     pub elsewhere: Vec<String>,
+    /// Hunks taken for test code (`file:line`), said in the run: 2026-12-20, a test marker read too wide took 650 lines
+    /// of shipped code for tests and no line anywhere named them.
+    pub tests: Vec<String>,
+}
+
+impl Plan {
+    /// This plan, drawn from the history window, naming too what the change itself (`base`, no mutant of its own) left
+    /// unjudged. ⚠️ Never the window's plan alone: the proof then says nothing of the lines just committed.
+    pub fn naming(mut self, base: Plan) -> Plan {
+        for (mine, theirs) in [(&mut self.bare, base.bare), (&mut self.elsewhere, base.elsewhere), (&mut self.tests, base.tests)] {
+            let new: Vec<String> = theirs.into_iter().filter(|x| !mine.contains(x)).collect();
+            mine.splice(0..0, new);
+        }
+        self
+    }
+
+    /// What the run says of the hunks it took for test code; nothing when there is none.
+    pub fn tests_said(&self) -> Option<String> {
+        (!self.tests.is_empty()).then(|| format!("TAKEN FOR TEST CODE, never broken: {} (one of them shipped = the test marker is read too wide)", self.tests.join(", ")))
+    }
 }
 
 
@@ -77,6 +99,11 @@ pub fn hunks(added: &[(String, usize, String)]) -> Vec<Vec<(String, usize, Strin
     }
     out
 }
+
+/// Lines of code one mutant speaks for. ⚠️ NEVER one mutant for a hunk whatever its size again: a new file of 500 lines
+/// is ONE hunk, broken in one place, and each repair showed the next blind line one run later (forge took four runs
+/// for one function, closed 2026-12-23).
+pub const LINES_PER_MUTANT: usize = 40;
 
 /// What the ledger of killed mutants knows a mutant by: file, swap, and the line's TEXT (never its number: a
 /// line moved by an edit above it is the same mutant). One identity per line of the ledger.
@@ -131,37 +158,44 @@ impl Rules {
         self.plan(added, in_tests, &|_, _| false, rank, matches).hunks.into_iter().next().and_then(|h| h.into_iter().next())
     }
 
-    /// The mutants of a change: every hunk of ADDED lines outside test files and test modules
+    /// The mutants of a change: every hunk (cut in slices of `LINES_PER_MUTANT` lines of code) of ADDED lines outside test files and test modules
     /// (`in_tests(file, line)`), lowest `rank` first (0 = cheapest to rebuild), then in diff order, so the
     /// mutants of one file follow each other and its build stays warm. A hunk of only blank, skipped (comment)
     /// or test lines is no code: neither a mutant nor `bare`. Lines built only for another system
     /// (`elsewhere(file, line)`) are never mutated here; a hunk of only such lines is named `elsewhere`.
     pub fn plan(&self, added: &[(String, usize, String)], in_tests: &dyn Fn(&str, usize) -> bool, elsewhere: &dyn Fn(&str, usize) -> bool, rank: &dyn Fn(&str) -> u8, matches: &dyn Fn(&str, &str) -> bool) -> Plan {
         let mut ranked: Vec<(u8, Vec<Mutation>)> = vec![];
-        let (mut bare, mut other) = (vec![], vec![]);
+        let (mut bare, mut other, mut tests) = (vec![], vec![], vec![]);
         for h in hunks(added) {
             let file = &h[0].0;
             if self.test_files.iter().any(|p| matches(p, file)) {
+                tests.push(format!("{file}:{}", h[0].1));
                 continue;
             }
             // Cheap tests first: blank and skipped lines; `in_tests` reads the file (git) last.
-            let code: Vec<&(String, usize, String)> = h.iter().filter(|(_, _, t)| !self.no_code(t)).filter(|(f, l, _)| !in_tests(f, *l)).collect();
-            let Some(first) = code.first() else { continue };
+            let written: Vec<&(String, usize, String)> = h.iter().filter(|(_, _, t)| !self.no_code(t)).collect();
+            let code: Vec<&(String, usize, String)> = written.iter().copied().filter(|(f, l, _)| !in_tests(f, *l)).collect();
+            let Some(first) = code.first() else {
+                tests.extend(written.first().map(|(f, l, _)| format!("{f}:{l}")));
+                continue;
+            };
             let code: Vec<&(String, usize, String)> = code.iter().copied().filter(|(f, l, _)| !elsewhere(f, *l)).collect();
             if code.is_empty() {
                 other.push(format!("{}:{}", first.0, first.1));
                 continue;
             }
-            let first = code[0];
-            let c: Vec<Mutation> = code.iter().filter_map(|(f, l, t)| self.swap(t).map(|(from, to)| Mutation { file: f.clone(), line: *l, from, to, text: t.clone() })).collect();
-            if c.is_empty() {
-                bare.push(format!("{}:{}", first.0, first.1));
-            } else {
-                ranked.push((rank(file), c));
+            for code in code.chunks(LINES_PER_MUTANT) {
+                let first = code[0];
+                let c: Vec<Mutation> = code.iter().filter_map(|(f, l, t)| self.swap(t).map(|(from, to)| Mutation { file: f.clone(), line: *l, from, to, text: t.clone() })).collect();
+                if c.is_empty() {
+                    bare.push(format!("{}:{}", first.0, first.1));
+                } else {
+                    ranked.push((rank(file), c));
+                }
             }
         }
         ranked.sort_by_key(|(r, _)| *r);
-        Plan { hunks: ranked.into_iter().map(|(_, c)| c).collect(), bare, elsewhere: other }
+        Plan { hunks: ranked.into_iter().map(|(_, c)| c).collect(), bare, elsewhere: other, tests }
     }
 
     /// A line that is no code to mutate: blank, or skipped by the project's rules (a comment, an attribute).
@@ -647,7 +681,42 @@ mod tests {
         let at: Vec<Vec<(&str, usize)>> = p.hunks.iter().map(|h| h.iter().map(|x| (x.file.as_str(), x.line)).collect()).collect();
         assert_eq!(at, vec![vec![("src/b.rs", 31)], vec![("src/a.rs", 4), ("src/a.rs", 5)]], "one entry per hunk, cheapest first, its candidates in order");
         assert_eq!(p.bare, ["src/a.rs:20"], "a hunk no swap can break is said, a comment hunk is not");
+        assert_eq!(p.tests, ["src/t/tests.rs:1"], "a hunk left out as test code is named, a comment hunk is not");
+        let p = rust().plan(&added, &|f, _| f.ends_with("b.rs"), &|_, _| false, &|_| 0, &m);
+        assert_eq!(p.tests, ["src/b.rs:31", "src/t/tests.rs:1"], "by its lines as by its file");
+        assert!(p.tests_said().unwrap().contains("src/b.rs:31, src/t/tests.rs:1"));
+        assert_eq!(Plan::default().tests_said(), None, "nothing set aside, nothing said");
         assert_eq!(hunks(&added).len(), 5, "line 31 of ANOTHER file opens a hunk even right after line 30");
+    }
+
+    /// Sabotages: the base's hunks dropped, a hunk both plans hold named twice, one of the three lists forgotten.
+    #[test]
+    fn a_plan_of_the_history_window_still_names_what_the_change_left_unjudged() {
+        let s = |x: &[&str]| x.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let m = Mutation { file: "a.rs".into(), line: 4, from: "==".into(), to: "!=".into(), text: "x == 1".into() };
+        let window = Plan { hunks: vec![vec![m]], bare: s(&["a.rs:9", "b.rs:1"]), elsewhere: s(&["u.rs:2"]), tests: vec![] };
+        let base = Plan { hunks: vec![], bare: s(&["c.rs:3", "a.rs:9"]), elsewhere: s(&["w.rs:7"]), tests: s(&["t.rs:1"]) };
+        let p = window.clone().naming(base);
+        assert_eq!(p.hunks, window.hunks);
+        assert_eq!((p.bare, p.elsewhere, p.tests), (s(&["c.rs:3", "a.rs:9", "b.rs:1"]), s(&["w.rs:7", "u.rs:2"]), s(&["t.rs:1"])));
+    }
+
+    /// Sabotages: one mutant for the whole hunk, a slice counted over blank lines, the last short slice dropped.
+    #[test]
+    fn a_long_hunk_is_broken_once_per_slice_and_every_blind_place_shows_in_one_run() {
+        let r = Rules { swaps: vec![("==".into(), "!=".into())], ..Default::default() };
+        let n = LINES_PER_MUTANT;
+        let lines = |code: usize| -> Vec<(String, usize, String)> {
+            (0..code * 2).map(|i| ("a.rs".to_string(), i + 1, if i % 2 == 0 { format!("x == {i}") } else { String::new() })).collect()
+        };
+        let plan = |added: &[(String, usize, String)]| r.plan(added, &|_, _| false, &|_, _| false, &|_| 0, &|a, b| a == b);
+        let firsts = |p: &Plan| p.hunks.iter().map(|h| h[0].line).collect::<Vec<_>>();
+        assert_eq!(firsts(&plan(&lines(n))), [1], "one slice exactly");
+        assert_eq!(firsts(&plan(&lines(2 * n + 1))), [1, 2 * n + 1, 4 * n + 1], "blank lines never count");
+        let mut half = lines(2 * n);
+        half[2 * n..].iter_mut().for_each(|l| l.2 = l.2.replace("==", "+="));
+        let p = plan(&half);
+        assert_eq!((firsts(&p), p.bare), (vec![1], vec![format!("a.rs:{}", 2 * n + 1)]), "a slice nothing breaks is named");
     }
 
     #[test]

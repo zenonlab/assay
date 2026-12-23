@@ -423,7 +423,7 @@ pub(crate) fn judge_run(b: &mut Bench, st: &StepSettings, outcomes: Vec<Outcome>
     }
     // The proof: the first slowed test, ALONE. One test replayed, only when a contagion is seen.
     let first = slowed[0].clone();
-    let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(std::slice::from_ref(&first)), &st.test_arg, &st.all_args));
+    let line = remote::remote_line(&b.s.shell, st.remote.as_deref(), &plan::command_line(&st.run, Some(std::slice::from_ref(&first)), &st.test_arg, &st.all_args));
     let alone = shell_queue(b, st, &line, st.remote.as_deref()).ok().and_then(|r| plan::green_millis(&plan::outcomes(&r.output), &first));
     let proof = alone.map(|ms| assay_findings::proven(ms, typ(&first), &p));
     let (l, r) = assay_findings::contagion_line(&p, &culprit, &slowed, proof);

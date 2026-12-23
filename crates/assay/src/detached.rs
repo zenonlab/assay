@@ -54,7 +54,7 @@ pub(crate) fn each(dir: &Path, args: &[String]) -> i32 {
             }
         };
         print!("{}", r.output);
-        if let Some(l) = plan::each_unknown(name, r.code, r.timed_out, r.millis) {
+        if let Some(l) = plan::each_unknown(name, &r) {
             say(&l);
             unknowns += 1;
             continue;
@@ -198,13 +198,13 @@ pub(crate) fn mutation_plan(b: &Bench) -> Result<(Option<String>, assay_mutate::
     let first = first_ranked(b)?;
     // C14: lines added since the last mutation SEEN RED (none yet: since the empty tree), never since the last green.
     let base = plan::mutation_base(b.state.read(assay_mutate::PROOF).as_deref()).or_else(|| assay_git::empty_tree(&b.root));
-    let (mut bare, mut elsewhere) = (vec![], vec![]);
+    let mut change = assay_mutate::Plan::default();
     if let Some(base) = base {
         if let Some(p) = plan_on(b, &first, &base, false) {
             if !p.hunks.is_empty() {
                 return Ok((Some(base), p));
             }
-            (bare, elsewhere) = (p.bare, p.elsewhere);
+            change = p;
         }
     }
     let history = assay_git::commits_touching(&b.root, b.s.mutate_history, &b.s.mutate_history_paths);
@@ -212,12 +212,12 @@ pub(crate) fn mutation_plan(b: &Bench) -> Result<(Option<String>, assay_mutate::
         for c in &history {
             if let Some(base) = assay_git::tree_of(&b.root, &format!("{c}^")) {
                 if let Some(p) = plan_on(b, &first, &base, only_first).filter(|p| !p.hunks.is_empty()) {
-                    return Ok((Some(base), p));
+                    return Ok((Some(base), p.naming(change)));
                 }
             }
         }
     }
-    Ok((None, assay_mutate::Plan { hunks: vec![], bare, elsewhere }))
+    Ok((None, change))
 }
 
 /// C11 hand-over: plays the queue of `dir`, then of every tree a bench wanted while it ran (`background-next`).
@@ -334,9 +334,9 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
     loop {
         let Some((name, waiting)) = assay_queue::next_owner(&memory(&b.state).queued, &owners, &stopped) else { break };
         let Some(st) = b.s.step(&name).cloned() else { break };
-        // C36: here one test per call; remote, the whole queue in one call (`plan::queue_call`).
-        let batch = plan::queue_call(&waiting, st.remote_background.is_some());
-        let t = plan::queue_label(&batch);
+        // C36: here one test per call; remote, the whole queue in one call (`remote::queue_call`).
+        let batch = remote::queue_call(&waiting, st.remote_background.is_some());
+        let t = remote::queue_label(&batch);
         if yields(&b) {
             return GREEN;
         }
@@ -345,7 +345,7 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
             return GREEN;
         }
         let _ = b.state.write(assay_state::name::LAST_RUN, &date());
-        let line = plan::remote_line(st.remote_background.as_deref(), &plan::command_line(&st.run, Some(&batch), &st.test_arg, &st.all_args));
+        let line = remote::remote_line(&b.s.shell, st.remote_background.as_deref(), &plan::command_line(&st.run, Some(&batch), &st.test_arg, &st.all_args));
         // C13, C36: waiting for a remote machine uses nothing here: this run is no load beside another bench, and a
         // build short of memory never stops it.
         let away = st.remote_background.is_some();
@@ -372,7 +372,7 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
             return GREEN;
         }
         let outcomes = plan::outcomes(&r.output);
-        if plan::queue_stops(outcomes.len(), plan::exit_of(r.code, r.timed_out, st.unknown_code)) {
+        if plan::queue_stops(outcomes.len(), plan::exit_of(&r, st.unknown_code)) {
             journal(&b, &format!("queue stopped before {t}: {}", unknown_cause(&r.output)), &r.output);
             stopped.insert(name);
             continue;

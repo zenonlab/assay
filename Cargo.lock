@@ -48,6 +48,7 @@ version = "0.0.0"
 dependencies = [
  "assay-locks",
  "assay-model",
+ "assay-mutate",
 ]
 
 [[package]]

@@ -27,6 +27,8 @@ pub struct Ran {
     pub code: Option<i32>,
     pub timed_out: bool,
     pub millis: u64,
+    /// Stopped by its limit while the memory door had granted it fewer cores than it asked: (granted, asked).
+    pub short_of_cores: Option<(u64, u64)>,
     /// stdout then stderr, lossy UTF-8.
     pub output: String,
 }
@@ -43,8 +45,23 @@ impl Ran {
 fn command(shell: &[String], line: &str) -> Result<Command, String> {
     let (prog, args) = shell.split_first().ok_or("REFUSED: assay.conf `shell` is empty")?;
     let mut c = Command::new(prog);
-    c.args(args).arg(line);
+    c.args(args);
+    #[cfg(windows)]
+    if is_cmd(prog) {
+        use std::os::windows::process::CommandExt;
+        // `cmd /C "<line>"` takes the outer quotes off and reads the rest as written. Through `arg`, each quote of the
+        // line arrived as `\"`, which `cmd` does not know (2026-12-23).
+        c.raw_arg(format!("\"{line}\""));
+        return Ok(c);
+    }
+    c.arg(line);
     Ok(c)
+}
+
+#[cfg(windows)]
+fn is_cmd(prog: &str) -> bool {
+    let name = prog.rsplit(['/', '\\']).next().unwrap_or(prog).to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name) == "cmd"
 }
 
 #[cfg(unix)]
@@ -95,6 +112,19 @@ pub fn waited_ms(report: &str, now_ms: u64) -> u64 {
     open.iter().fold(total, |t, (_, s)| t.saturating_add(now_ms.saturating_sub(*s)))
 }
 
+/// The first grant of HALF its request or less in a wait report, `cores <granted> <asked>` (the door's third word; one that does
+/// not know it writes none, `waited_ms` ignores it): (granted, asked). 2026-12-20: a build given 1 core of 7 was cut
+/// at its limit and called RED, every step behind it too; its code was never judged.
+/// ⚠️ Half, never one core fewer: like `pace`, only a machine at least twice slower excuses a cut; a build that always
+/// gets 11 cores of 12 would otherwise never be red, an endless test in it neither.
+pub fn short_of_cores(report: &str) -> Option<(u64, u64)> {
+    report.lines().find_map(|l| {
+        let mut w = l.trim_end().strip_prefix("cores ")?.split(' ').map(|n| n.parse::<u64>().ok());
+        let (granted, asked) = (w.next()??, w.next()??);
+        (granted.saturating_mul(2) <= asked && asked > 0 && w.next().is_none()).then_some((granted, asked))
+    })
+}
+
 /// May a run past `limit` go on? Yes while `limit` plus the waits still lies ahead (`elapsed < limit + waited`).
 pub fn within_limit(elapsed: Duration, limit: Duration, waited: Duration) -> bool {
     elapsed < limit.saturating_add(waited)
@@ -127,6 +157,10 @@ impl WaitReport {
         waited_ms(&std::fs::read_to_string(&self.path).unwrap_or_default(), now_ms)
     }
 
+    fn short_of_cores(&self) -> Option<(u64, u64)> {
+        short_of_cores(&std::fs::read_to_string(&self.path).unwrap_or_default())
+    }
+
     /// Past the limit: true while the waits reported so far keep the run within it.
     fn extends(&mut self, start: Instant, limit: Duration) -> bool {
         if self.next_read.is_some_and(|t| Instant::now() < t) {
@@ -148,9 +182,10 @@ impl Drop for WaitReport {
 /// The last line of a run cut at its limit: how long it ran and how much of that the memory door had DECLARED as a
 /// wait. 2026-12-22: a step was cut at 60 s beside a refused build, and nothing said whether its wait had counted.
 /// `held` = the programs it still ran (`tree::still_running`): a quiet build cut at 60 s said only « no output ».
-pub fn cut_line(limit_ms: u64, elapsed_ms: u64, waited_ms: u64, held: &[String]) -> String {
+pub fn cut_line(limit_ms: u64, elapsed_ms: u64, waited_ms: u64, held: &[String], cores: Option<(u64, u64)>) -> String {
+    let cores = cores.map(|(g, a)| format!(", LOAD: {g} core(s) granted of the {a} it asked")).unwrap_or_default();
     let held = if held.is_empty() { "unknown".to_string() } else { held.join(" | ") };
-    format!("\ncut at its limit: {elapsed_ms} ms elapsed, {waited_ms} ms of them waiting at the memory door (taken off), limit {limit_ms} ms, still running: {held}\n")
+    format!("\ncut at its limit: {elapsed_ms} ms elapsed, {waited_ms} ms of them waiting at the memory door (taken off), limit {limit_ms} ms{cores}, still running: {held}\n")
 }
 
 /// Runs `line` in `dir` through `shell`, stopping its tree after `limit`. Input closed (a test never
@@ -201,13 +236,14 @@ pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, e
     // The time the run's own work took: a wait at the door is neither its limit's nor its budget's (C13).
     let (elapsed_ms, waited) = (start.elapsed().as_millis() as u64, report.waited_ms());
     let millis = elapsed_ms.saturating_sub(waited);
+    let short = if timed_out { report.short_of_cores() } else { None };
     drop(report);
     let mut output = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
     output.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
     if timed_out {
-        output.push_str(&cut_line(limit.as_millis() as u64, elapsed_ms, waited, &held));
+        output.push_str(&cut_line(limit.as_millis() as u64, elapsed_ms, waited, &held, short));
     }
-    Ok(Ran { code: status.and_then(|s| s.code()), timed_out, millis, output })
+    Ok(Ran { code: status.and_then(|s| s.code()), timed_out, millis, short_of_cores: short, output })
 }
 
 /// A machine-wide exclusive lock on `path`, held while the value lives. `None` = someone holds it.
@@ -245,24 +281,6 @@ pub fn released_within(path: &Path, within: Duration) -> bool {
         let _ = tx.send(ok);
     });
     rx.recv_timeout(within).unwrap_or(false)
-}
-
-#[cfg(test)]
-mod held_tests {
-    use super::*;
-
-    #[test]
-    fn a_lock_is_held_while_its_holder_lives_and_free_after() {
-        let p = std::env::temp_dir().join(format!("assay-held-{}.lock", std::process::id()));
-        assert_eq!(held(&p), Some(false), "nobody holds it");
-        let holder = lock(&p).unwrap();
-        assert_eq!(held(&p), Some(true));
-        assert!(!released_within(&p, Duration::from_millis(200)), "still held at the limit: never « released »");
-        drop(holder);
-        assert!(released_within(&p, Duration::from_secs(5)), "released once its holder is gone");
-        assert_eq!(held(&p.join("no-such-dir").join("x.lock")), None, "unreadable is never « free »");
-        let _ = std::fs::remove_file(&p);
-    }
 }
 
 /// Same lock, WAITING for the holder to release it (or to die: the kernel releases it then).
@@ -310,39 +328,6 @@ pub fn terminate_tree(pid: u32) -> Result<(), String> {
         Ok(s) if s.success() => Ok(()),
         Ok(s) => Err(format!("cannot end process tree {pid} (code {:?})", s.code())),
         Err(e) => Err(format!("cannot end process tree {pid} ({e})")),
-    }
-}
-
-#[cfg(test)]
-mod tree_tests {
-    use super::*;
-
-    /// A child that started a grandchild: ending the TREE ends both. The grandchild holds the output pipe, so the read
-    /// ends only when it is gone too. Red with the root alone ended (`terminate`): the read waits for the grandchild.
-    #[test]
-    fn ending_a_tree_ends_the_programs_its_root_started() {
-        #[cfg(unix)]
-        let mut c = { let mut c = Command::new("sh"); c.args(["-c", "sleep 30 & echo up; wait"]); c };
-        #[cfg(windows)]
-        let mut c = { let mut c = Command::new("cmd"); c.args(["/c", "ping -n 30 127.0.0.1"]); c };
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        own_tree(&mut c);
-        let mut child = c.spawn().unwrap();
-        let mut out = child.stdout.take().unwrap();
-        // The grandchild exists once the first bytes arrive (Unix: `echo` after the background one; Windows: ping's
-        // own first line): no delay guessed.
-        let mut first = [0u8; 1];
-        assert_eq!(std::io::Read::read(&mut out, &mut first).unwrap(), 1);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut v = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut out, &mut v);
-            let _ = tx.send(());
-        });
-        terminate_tree(child.id()).unwrap();
-        let _ = child.wait();
-        // Bounded: 10 s declared, the grandchild would hold the pipe for about 30 s.
-        assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok(), "a program the root started is still running");
     }
 }
 
@@ -446,60 +431,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-#[cfg(test)]
-mod detach_tests {
-    use super::*;
-
-    #[test]
-    fn a_detached_run_has_a_hidden_console_never_none() {
-        assert_eq!(DETACH_FLAGS_WINDOWS & CREATE_NO_WINDOW, CREATE_NO_WINDOW, "hidden console, inherited by children");
-        assert_eq!(DETACH_FLAGS_WINDOWS & DETACHED_PROCESS, 0, "no console = one visible window per child");
-        assert_eq!(DETACH_FLAGS_WINDOWS & CREATE_NEW_PROCESS_GROUP, CREATE_NEW_PROCESS_GROUP, "no Ctrl+C from the terminal");
-    }
-
-    /// `assay start` read by a shell: assay's output is an INHERITABLE pipe its reader reads to the end; the detached
-    /// run must not keep it open. Red with `keep_own_std_handles_from_children` removed: the read ends with the run (4 s).
-    #[cfg(windows)]
-    #[test]
-    fn a_detached_run_never_keeps_the_output_pipe_of_its_caller() {
-        use std::io::Read;
-        use std::os::windows::io::FromRawHandle;
-        #[repr(C)]
-        struct Security { len: u32, descriptor: *mut u8, inherit: i32 }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn CreatePipe(read: *mut isize, write: *mut isize, attributes: *const Security, size: u32) -> i32;
-            fn GetStdHandle(which: u32) -> isize;
-            fn SetStdHandle(which: u32, handle: isize) -> i32;
-        }
-        const STD_ERROR: u32 = -12i32 as u32;
-        let dir = std::env::temp_dir().join(format!("assay-detach-pipe-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let attributes = Security { len: std::mem::size_of::<Security>() as u32, descriptor: std::ptr::null_mut(), inherit: 1 };
-        let (mut read, mut write) = (0isize, 0isize);
-        // SAFETY: the pipe's two ends are ours; standard error is swapped for the call only, then put back.
-        let before = unsafe {
-            assert_ne!(CreatePipe(&mut read, &mut write, &attributes, 0), 0);
-            let before = GetStdHandle(STD_ERROR);
-            SetStdHandle(STD_ERROR, write);
-            before
-        };
-        let args = ["/d".to_string(), "/c".to_string(), "ping -n 5 127.0.0.1 >nul".to_string()];
-        let pid = detach(Path::new("cmd"), &args, &dir, &dir.join("log"));
-        unsafe {
-            SetStdHandle(STD_ERROR, before);
-            drop(File::from_raw_handle(write as _)); // closes our write end
-        }
-        pid.expect("the run starts");
-        let started = std::time::Instant::now();
-        let mut rest = Vec::new();
-        // SAFETY: `read` is ours and handed over once.
-        let _ = unsafe { File::from_raw_handle(read as _) }.read_to_end(&mut rest);
-        let waited = started.elapsed();
-        assert!(waited < std::time::Duration::from_secs(2), "the detached run kept its caller's pipe open {waited:?}");
-    }
-}
-
 /// The folder where assay keeps state that belongs to the USER, not to a repository (the agent hooks'
 /// ledger and reports), by each system's own convention: Windows `%LOCALAPPDATA%\assay`, macOS
 /// `~/Library/Application Support/assay`, elsewhere `$XDG_STATE_HOME/assay` or `~/.local/state/assay`.
@@ -548,168 +479,6 @@ pub fn home() -> String {
     home_path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sh() -> Vec<String> {
-        if cfg!(windows) { vec!["cmd".into(), "/C".into()] } else { vec!["sh".into(), "-c".into()] }
-    }
-
-    /// WARNING: the tests that START a process and the lock test NEVER run at the same time. A `flock`
-    /// belongs to the open file description; a child forked by a neighbour test holds a copy of it until
-    /// its `exec`, so a lock just dropped is still held for that instant (macOS CI, 2026-12-04: the lock
-    /// test red once, green before and after on the same code). Not a bench defect: a bench holds its
-    /// lock while it starts commands, and a refused second bench is the intended answer.
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
-        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// C31 (spec/Stop.tla): an ended run keeps its number until it is collected. Sabotage: collecting in place.
-    /// 2026-12-23: a bench whose own binary was replaced while it ran started its queue under a dead name.
-    #[test]
-    fn a_program_replaced_while_it_runs_starts_again_from_its_path() {
-        let p = |s: &str| std::path::PathBuf::from(s);
-        let only = |there: &'static str| move |q: &std::path::Path| q == std::path::Path::new(there);
-        assert_eq!(replaced_exe(p("/bin/assay (deleted)"), only("/bin/assay")), p("/bin/assay"), "the file put in its place");
-        assert_eq!(replaced_exe(p("/bin/assay"), only("/bin/assay")), p("/bin/assay"));
-        assert_eq!(replaced_exe(p("/bin/x (deleted)"), only("/bin/x (deleted)")), p("/bin/x (deleted)"), "a file really named so");
-        assert_eq!(replaced_exe(p("/bin/gone (deleted)"), |_| false), p("/bin/gone (deleted)"), "nothing in its place: the refusal names it");
-    }
-
-    #[test]
-    fn a_service_without_home_finds_the_home_of_its_account() {
-        let p = |s: &str| Some(std::path::PathBuf::from(s));
-        assert_eq!(home_of(p("/named"), || p("/account")), p("/named"));
-        assert_eq!(home_of(None, || p("/account")), p("/account"), "no variable: the system's answer");
-        assert_eq!(home_of(p(""), || p("/account")), p("/account"), "an empty variable names no folder");
-        assert_eq!(home_of(None, || p("")), None);
-    }
-
-    #[test]
-    fn an_ended_run_keeps_its_number_until_it_is_collected() {
-        let _s = serial();
-        #[cfg(unix)]
-        let mut c = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
-        #[cfg(windows)]
-        let mut c = Command::new("cmd").args(["/C", "exit 3"]).spawn().unwrap();
-        wait_keeping_number(&mut c).unwrap();
-        #[cfg(unix)]
-        assert!(Command::new("kill").args(["-0", &c.id().to_string()]).status().unwrap().success(), "a zombie: the number is still the run's");
-        assert_eq!(c.wait().unwrap().code(), Some(3), "collected afterwards, with its own code");
-    }
-
-    /// Sabotage: a timed-out run, or one without a code, counted green.
-    #[test]
-    fn only_exit_zero_within_the_limit_is_success() {
-        let r = |code, timed_out| Ran { code, timed_out, millis: 0, output: String::new() };
-        assert!(r(Some(0), false).ok());
-        assert!(!r(Some(1), false).ok());
-        assert!(!r(Some(0), true).ok(), "stopped by its limit: never a success");
-        assert!(!r(None, false).ok(), "killed by a signal: never a success");
-    }
-
-    #[test]
-    fn a_run_reports_code_output_and_time() {
-        let _s = serial();
-        let d = std::env::temp_dir();
-        // CARGO_MANIFEST_DIR: given by cargo to every test it runs, so this test's caller always has it.
-        let var = "CARGO_MANIFEST_DIR";
-        assert!(std::env::var(var).is_ok(), "this test needs {var} from its caller");
-        let seen = |without: &[&str], env: &[(String, String)]| {
-            let line = if cfg!(windows) { format!("if defined {var} (echo seen %{var}%) else (echo hidden)") } else { format!("if test -n \"${var}\"; then echo seen ${var}; else echo hidden; fi") };
-            run_without(without, &sh(), &line, &d, env, Duration::from_secs(20)).unwrap().output
-        };
-        assert!(seen(&[], &[]).starts_with("seen"), "a caller's variable reaches the command");
-        assert!(seen(&[var], &[]).starts_with("hidden"), "a variable kept from the command never reaches it");
-        assert!(seen(&[var], &[(var.into(), "given".into())]).starts_with("seen given"), "what the run names wins");
-        let r = run(&sh(), "echo hello && exit 3", &d, &[("ASSAY_X".into(), "1".into())], Duration::from_secs(20)).unwrap();
-        assert_eq!(r.code, Some(3));
-        assert!(!r.timed_out);
-        assert!(r.output.contains("hello"), "{}", r.output);
-    }
-
-    #[test]
-    fn the_limit_stops_the_tree() {
-        let _s = serial();
-        let d = std::env::temp_dir();
-        let line = if cfg!(windows) { "ping -n 30 127.0.0.1 > NUL" } else { "sleep 30" };
-        let r = run(&sh(), line, &d, &[], Duration::from_millis(300)).unwrap();
-        assert!(r.timed_out);
-        assert!(r.millis < 10_000, "stopped late: {} ms", r.millis);
-        let held = r.output.split("still running: ").nth(1).unwrap_or_default();
-        assert!(r.output.contains("cut at its limit: ") && held.to_lowercase().contains(line.split(' ').next().unwrap()), "{}", r.output);
-    }
-
-    #[test]
-    fn a_cut_says_how_much_of_the_time_was_a_wait_at_the_door() {
-        assert_eq!(cut_line(60_000, 75_000, 15_000, &["rustc a".into(), "cc b".into()]), "\ncut at its limit: 75000 ms elapsed, 15000 ms of them waiting at the memory door (taken off), limit 60000 ms, still running: rustc a | cc b\n");
-        assert!(cut_line(1, 2, 0, &[]).ends_with("still running: unknown\n"));
-    }
-
-    /// 2026-12-13: a bench step was cut at its 60 s limit while its build only waited at the memory door.
-    #[test]
-    fn a_wait_the_door_reports_is_taken_off_the_limit() {
-        let _s = serial();
-        let d = std::env::temp_dir();
-        // An open wait since 1970: the run is never cut while it lasts, and ends by itself.
-        let line = if cfg!(windows) { "(echo wait t 0)>%ADMIT_WAIT_REPORT% & ping -n 2 127.0.0.1 > NUL" } else { "echo 'wait t 0' > \"$ADMIT_WAIT_REPORT\"; sleep 1.5" };
-        let r = run(&sh(), line, &d, &[], Duration::from_millis(300)).unwrap();
-        assert!(!r.timed_out && r.code == Some(0), "cut during a reported wait: {r:?}");
-        assert_eq!(r.millis, 0, "the wait is not the run's own time");
-    }
-
-    #[test]
-    fn a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them() {
-        let r = "wait 7-1 1000\nwait 8-2 1500\ndone 7-1 4000\n";
-        assert_eq!(waited_ms(r, 5000), 3000 + 3500, "one closed, one open up to now");
-        assert_eq!(waited_ms(&format!("{r}done 8-2 2500\r\n"), 9000), 3000 + 1000, "both closed (a CR tolerated)");
-        assert_eq!(waited_ms("done 9-9 100\nwait x\nnoise 1 2\nwait 1-1 10 extra\n", 50), 0, "unmatched and malformed lines count nothing");
-        assert_eq!(waited_ms("wait 1-1 100\n", 50), 0, "a clock that went back never underflows");
-        assert_eq!(waited_ms("wait a 1000\ndone b 5000\n", 6000), 5000, "a done closes its own request's wait only");
-        let s = Duration::from_secs;
-        assert!(within_limit(s(70), s(60), s(15)));
-        assert!(!within_limit(s(75), s(60), s(15)), "exactly the limit plus the waits: over");
-        assert!(!within_limit(s(61), s(60), s(0)));
-    }
-
-    #[test]
-    fn the_lock_is_exclusive_and_released_on_drop() {
-        let _s = serial();
-        let p =std::env::temp_dir().join(format!("assay-lock-{}", std::process::id()));
-        let a = try_lock(&p).unwrap();
-        assert!(a.is_some());
-        assert!(try_lock(&p).unwrap().is_none(), "second holder refused");
-        drop(a);
-        assert!(try_lock(&p).unwrap().is_some());
-        let _ = std::fs::remove_file(&p);
-    }
-
-    #[test]
-    fn terminate_ends_a_process_and_its_lock_comes_back() {
-        let _s = serial();
-        let mut c = if cfg!(windows) { Command::new("ping") } else { Command::new("sleep") };
-        if cfg!(windows) { c.args(["-n", "30", "127.0.0.1"]) } else { c.arg("30") };
-        let mut child = c.stdout(Stdio::null()).spawn().unwrap();
-        let start = Instant::now();
-        terminate(child.id()).unwrap();
-        child.wait().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(10), "not ended: {:?}", start.elapsed());
-        let p = std::env::temp_dir().join(format!("assay-wait-{}", std::process::id()));
-        drop(lock(&p).unwrap());
-        assert!(try_lock(&p).unwrap().is_some(), "a waited lock is released on drop");
-        let _ = std::fs::remove_file(&p);
-    }
-
-    #[test]
-    fn an_empty_shell_is_refused() {
-        assert!(run(&[], "x", Path::new("."), &[], Duration::from_secs(1)).unwrap_err().contains("shell"));
-        assert!(now() > 1_700_000_000);
-    }
-}
-
 /// C13: the SLOTS of the machine's live benches, under `<user state>/benches/`. A bench holds the kernel lock of the
 /// first free slot `slot-<i>.lock` for its whole life and writes its name to `slot-<i>.name` under it; another bench
 /// is load beside it while that lock is held. WARNING: slot files are NEVER deleted (a sweep racing a bench that
@@ -753,3 +522,6 @@ impl MachineBench {
 }
 
 // The slots' test lives ALONE in its own test binary (`tests/bench_slots.rs`): see there why.
+
+#[cfg(test)]
+mod tests;

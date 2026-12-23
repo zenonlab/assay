@@ -121,8 +121,8 @@ pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>, judg
         Choice::All => None,
     };
     say(&format!("selection: {}", names.as_ref().map(|n| n.join(" ")).unwrap_or_else(|| "all".into())));
-    let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, names.as_deref(), &st.test_arg, &st.all_args));
-    let r = shell(b, &line, plan::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
+    let line = remote::remote_line(&b.s.shell, st.remote.as_deref(), &plan::command_line(&st.run, names.as_deref(), &st.test_arg, &st.all_args));
+    let r = shell(b, &line, remote::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
     let ms = r.millis;
     let n = st.count_word.as_ref().map(|w| plan::counted(&r.output, w));
     say(&format!("{}({ms} ms)", n.map(|n| format!("{n} tests run ")).unwrap_or_default()));
@@ -186,7 +186,7 @@ fn built_for(b: &mut Bench, st: &StepSettings, r: &assay_os::Ran) -> Option<i32>
 
 /// The step exited with its declared « target unreachable » code (`plan::exit_of`, every step kind): said, unknown.
 pub(crate) fn unreachable(st: &StepSettings, r: &assay_os::Ran) -> bool {
-    if plan::exit_of(r.code, r.timed_out, st.unknown_code) != plan::Exit::Unknown {
+    if plan::exit_of(r, st.unknown_code) != plan::Exit::Unknown {
         return false;
     }
     say(&red_lines(&r.output, None));
@@ -204,7 +204,7 @@ pub(crate) fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, S
     if b.state.read(assay_state::Name::step(&st.name)?).as_deref() == Some(fp.as_str()) {
         return Ok(None);
     }
-    let r = shell(b, &plan::remote_line(st.remote.as_deref(), &st.run), plan::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
+    let r = shell(b, &remote::remote_line(&b.s.shell, st.remote.as_deref(), &st.run), remote::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
     let ms = r.millis;
     if unreachable(st, &r) {
         return Ok(Some(UNKNOWN));
@@ -371,14 +371,14 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
     if waiting > 0 {
         say(&format!("background queue: {waiting} tests (played detached, one at a time; a red replays first next bench)"));
     }
-    let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args));
+    let line = remote::remote_line(&b.s.shell, st.remote.as_deref(), &plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args));
     b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
     let r = shell_queue(b, st, &line, st.remote.as_deref())?;
     let ms = r.millis;
     print!("{}", r.output);
     // C28: the findings `assay between` said during the run, recalled before the verdict.
     b.findings.extend(assay_findings::lines(&r.output));
-    let mut code = match plan::exit_of(r.code, r.timed_out, st.unknown_code) {
+    let mut code = match plan::exit_of(&r, st.unknown_code) {
         plan::Exit::Green => GREEN,
         plan::Exit::Unknown => UNKNOWN,
         plan::Exit::Red => RED,
@@ -635,14 +635,14 @@ mod tests {
         let d = std::env::temp_dir().join(format!("assay-door-step-{}", std::process::id()));
         // An open wait since 1970: the whole second the step lasts is a wait.
         let (shell, run) = if cfg!(windows) {
-            ("cmd /C", "(echo wait t 0)>%ADMIT_WAIT_REPORT% & ping -n 2 127.0.0.1 > NUL")
+            ("cmd /C", format!("(echo wait t 0)>%ADMIT_WAIT_REPORT% & waitfor /t 1 assaystep{} >NUL 2>NUL & exit 0", std::process::id()))
         } else {
-            ("sh -c", "echo 'wait t 0' > \"$ADMIT_WAIT_REPORT\"; sleep 1")
+            ("sh -c", "echo 'wait t 0' > \"$ADMIT_WAIT_REPORT\"; sleep 1".to_string())
         };
         let mut s = settings::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
         s.shell = shell.split(' ').map(String::from).collect();
         let mut step = s.steps[0].clone();
-        (step.kind, step.fingerprint, step.run) = (settings::Kind::Prepare, Some("echo x".into()), run.into());
+        (step.kind, step.fingerprint, step.run) = (settings::Kind::Prepare, Some("echo x".into()), run);
         (step.budget_ms, step.limit_ms, step.remote) = (200, 60_000, None);
         std::fs::create_dir_all(&d).unwrap();
         let mut b = Bench::new(d.clone(), State::new(&d).unwrap(), s);

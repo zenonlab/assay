@@ -184,6 +184,20 @@ fn name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// The commands of a shell that answer the PROGRAM they were given (its path): their result is still that program.
+const PROGRAM_ANSWERS: [&str; 9] = ["command", "which", "type", "whence", "realpath", "readlink", "echo", "printf", "cygpath"];
+
+/// Whether `value` (from the `=` of an assignment to the heavy name) stands inside `$(reader ...`: the variable then
+/// holds what the reader ANSWERS, not the program (2026-12-23: `x=$(count installer.ps1)` refused, a false red). A
+/// command that answers its argument's path (`PROGRAM_ANSWERS`) still hands the program over.
+fn answer_of_a_reader(value: &str) -> bool {
+    let Some((_, inside)) = value.rsplit_once("$(") else {
+        return false;
+    };
+    let first = inside.split_whitespace().next().unwrap_or("");
+    !inside.contains(')') && !first.is_empty() && !PROGRAM_ANSWERS.contains(&first)
+}
+
 /// The variable of a script that `line` gives the heavy program `p` as its value (`$Bin = 'x\llama-server.exe'`, a
 /// parameter's default, `bin=/usr/bin/llama-server`): the assignment nearest before the program's name.
 /// 2026-12-23: every bench script of the model server kept its program in a variable, and none was refused.
@@ -200,6 +214,9 @@ fn holder_of(lang: Lang, line: &str, p: &Program) -> Option<String> {
     let left = left.trim_end();
     let start = left.char_indices().rev().take_while(|(_, c)| name_char(*c)).last().map(|(i, _)| i)?;
     let sigil = left[..start].ends_with('$');
+    if lang == Lang::Shell && answer_of_a_reader(&lead[left.len()..]) {
+        return None;
+    }
     // PowerShell writes `$name =`; a shell `name=`, never `$name=` (there it is a comparison or a text).
     (sigil == (lang == Lang::PowerShell)).then(|| left[start..].to_string())
 }
@@ -426,6 +443,11 @@ mod tests {
         assert!(bad("a.sh", "[ \"$bin\" = llama-server ] && x\n$bin -m y").is_empty(), "a comparison gives no value");
         assert!(bad("a.sh", "c=cmake\n$c --build x").is_empty(), "heavy by its argument, declared unseen through a variable");
         assert!(bad("a.sh", "# bin=llama-server\n$bin -m y").is_empty());
+        // The answer of a command that READS the name is no program; one that answers its path still is.
+        assert!(bad("a.sh", "x=$(count_lines llama-server)\n$x -m y").is_empty(), "a reader's answer");
+        assert_eq!(bad("a.sh", "x=$(command -v llama-server)\n$x -m y"), vec![2]);
+        assert_eq!(bad("a.sh", "x=$(cat y)/llama-server\n$x -m y"), vec![2], "the name stands after the answer");
+        assert_eq!(bad("a.sh", "x=\"$(which llama-server)\"\n\"$x\" -m y"), vec![2]);
     }
 
     /// 2026-12-23: `qemu-system-x86_64 --version` was refused as if it started a machine.

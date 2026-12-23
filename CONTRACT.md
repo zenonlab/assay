@@ -150,6 +150,10 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     that time alone is judged against the step's budget (no step reads a clock of its own). Tests:
     `a_wait_at_the_door_never_makes_a_step_slow`, `no_step_reads_a_clock_beside_the_runs_own`,
     `assay_os::tests::a_wait_the_door_reports_is_taken_off_the_limit`, `…a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them`.
+    A step cut at its limit while the door had granted it half the cores it asked or fewer (`cores <granted> <asked>` in the
+    wait report; one core fewer excuses nothing: a build that never gets them all must still be able to end red) is the machine's LOAD, unknown with the grant named, never red (tests
+    `a_step_cut_short_of_cores_is_the_machines_load_never_a_red`,
+    `a_run_cut_short_of_cores_says_the_grant_and_a_finished_one_never_does`).
 C14 `--mutate <test>`: the test plays in the queue step that OWNS it, the other queue steps and their preparations are not
     asked; a batch step with `mutation judge` plays first, because it builds what the test plays on, but its red tests
     never give the verdict (test `a_named_mutation_builds_first_and_only_its_test_judges`); nobody owns it, or its step is not played = a NAMED refusal. Automatic: a mutant one step does not see goes
@@ -163,7 +167,9 @@ C14 `--mutate <test>`: the test plays in the queue step that OWNS it, the other 
     changed path for the baseline too, though nothing differs, or a selection by changed paths plays no test there,
     test `the_baseline_of_a_mutated_file_selects_by_that_file_though_nothing_differs`; after every swap, a
     `mutate-drops` prefix (`!`) is removed from the operand it stands against, never `!=`, a macro or a string,
-    test `a_negation_against_its_operand_is_dropped_and_nothing_else_is`) ONE mutant per HUNK (a run of consecutive lines of one file) ADDED since the last mutation
+    test `a_negation_against_its_operand_is_dropped_and_nothing_else_is`) ONE mutant per HUNK (a run of consecutive lines of one file, cut every
+    `LINES_PER_MUTANT` = 40 lines of code: a new file of 500 lines is broken in every part, not once, test
+    `a_long_hunk_is_broken_once_per_slice_and_every_blind_place_shows_in_one_run`) ADDED since the last mutation
     SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
     `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's
     list (chain swaps refused on binding lines; a symbol only where an operand ends before it, so `move || x` or
@@ -178,19 +184,24 @@ C14 `--mutate <test>`: the test plays in the queue step that OWNS it, the other 
     `elsewhere`, said and recorded, judged by a bench on that system (test
     `code_built_for_another_system_is_set_aside_by_its_braces`). Tests = test files
     (`mutate-test-files`), lines of the ITEM a test marker gates, from the marker to that item's `;` or closing brace, never the rest of the file (the marker counts only where it starts the line: one quoted in a comment marks nothing), and files a parent module declares
-    under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it). Mutants play in the
+    under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it). Each hunk so set aside is
+    named in the run (`TAKEN FOR TEST CODE`), so a marker read too wide shows itself. Mutants play in the
     bench's OWN copy of the tree, never in the working folder (the way a CI checks out a commit): the copy
     (`mutate-copy`, read from the project root when relative, default `mutants` beside the bench state, on the project's own disk) is brought to exactly the tree,
     rewriting only the files that differ, before the first mutant; its commands see `mutate-env`; the copy is a
     linked worktree with its own git folder (`<copy>.git`: index, detached HEAD), so a command in it, or a repository a
     test creates, never writes the user's index, their branch or a shared one (test
-    `a_command_in_the_copy_touches_only_the_copys_own_index_and_head`); a blind note goes to the working folder's work list; editing the working folder during
+    `a_command_in_the_copy_touches_only_the_copys_own_index_and_head`); a path dependency that leaves the repository
+    refuses the default copy by name and asks for `mutate-copy` (test
+    `a_dependency_outside_the_repository_refuses_the_default_copy`); a blind note goes to the working folder's work list; editing the working folder during
     a run changes nothing (tests `the_copy_becomes_exactly_the_tree_and_rewrites_only_what_differs`,
     `mutants_play_in_one_stable_copy_per_project_never_the_working_folder`). Original kept, put back on EVERY exit
     and at the next entry, in the folder the mutant was written in (state `mutation-where`); a mutation with no
     effect = refused; red REQUIRED; never a
     full suite on mutated code. Nothing added since then: the most recent change of the window
-    (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed.
+    (`mutate-history`) that offers one, first-ranked files over the whole window first; renames followed; the proof
+    still names what the change itself left unjudged (`Plan::naming`, test
+    `a_plan_of_the_history_window_still_names_what_the_change_left_unjudged`).
     Proof: every run on a tree that did not move writes state `mutation-proof` = the tree BEFORE the mutants, then
     one `blind <mutation>` per hunk no test saw and one `unbuilt <mutation>` per hunk no swap built (first, so line 2
     names them), one `red <mutation>` per hunk seen red (`none` when nothing at all could be broken), one
@@ -234,7 +245,8 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     ps1, rs, py, js...), a heavy program of `crates/assay-gates/heavy.txt` (a VM, a model server, a native
     build) started in COMMAND position outside every door of that list is red; a mention (a process list, a
     log name) and a comment are not launches. In a script (sh, ps1) a program kept in a variable is red on the line
-    that starts the VARIABLE (`& $Bin`, `"$bin" -m`), when the same file gives it its value; a program asked a `light`
+    that starts the VARIABLE (`& $Bin`, `"$bin" -m`), when the same file gives it its value (what a
+    command that READS the name answers, `$(count x.ps1)`, is no program; `$(command -v x)`, `$(which x)` still are); a program asked a `light`
     option of the list (`--version`) answers and leaves: no launch (tests
     `a_heavy_program_kept_in_a_variable_is_red_where_it_starts`, `a_heavy_program_asked_a_question_is_light`). A line continuing a command (`\` `` ` `` `^`) is never a comment. A door
     asked to refuse at once (`--no-wait`, a Rust `wait: false`, outside quotes) is red too: the door waits, and
@@ -255,19 +267,21 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     skip here-string bodies (known). Gate `yield-wake`: a Rust file that reads `asked_to_yield` and never names a
     ledger wake (`LedgerWake`, `wait_ledger_change`) is red: a job asked to give way is woken by the kernel, never
     seen only at a fixed turn (judged per file, comments never count; a file that wakes in one loop and polls in
-    another passes: known). Gate `lock-discipline`: the shell scripts of the repository judged as a whole by C32
+    another passes: known). Gate `network-rest`: a code line that pings the machine itself with a count, only to let
+    time pass, is red (2026-12-23: Windows lost its IPv4 loopback, a 3 s rest lasted 9 and accused the code under
+    test): `sleep N`, or `waitfor /t N <unused name>`. Gate `lock-discipline`: the shell scripts of the repository judged as a whole by C32
     against its `.assay-locks` (none = nothing declared, so any lock a script takes is red): every shared resource
     of every repository is declared at its commit; a malformed `.assay-locks` is red at line 0. Gate
     `concurrency-model` (C37): a code file that takes a point of `crates/assay-gates/concurrency.txt` is named by a
     model's `\* covers:` line, or excused by type (`serialized`: one point serializes every writer, named). A point
     counts outside a `"…"` literal and, when it starts with a letter, at the start of a word (a checker that looks for
-    the word takes no lock); a lock sent as text is not seen (said). `fcntl(` is not a point: it also sets fd flags.
+    the word takes no lock); a lock sent as text is not seen (said); a test module in its own file is judged as inline. `fcntl(` is not a point: it also sets fd flags.
     Gate `file-size`: a code file (closed list of extensions, `size::CODE_EXTENSIONS`) holds at most
     `size::MAX_CODE_LINES` (800) lines; above, it is declared `file-size <path> ceiling <lines> <reason>` and judged
     against that ceiling, which only goes down: over it, under it (lower it), or back under the limit (remove it) =
     red. A ceiling is typed (`ceiling` for `file-size` only, a number above the limit). Why: assay's `main.rs` reached
     2,929 lines unbounded, one module per command never written.
-    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `the_repository_passes_its_own_gates`,
+    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `netrest`, `the_repository_passes_its_own_gates`,
     `a_script_lock_is_declared_in_every_repository_or_the_gate_is_red`,
     `a_big_code_file_is_red_unless_its_ceiling_holds_it_and_the_ceiling_only_goes_down`,
     `a_code_file_over_the_limit_is_red_and_a_ceiling_only_goes_down`).
@@ -315,7 +329,7 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     `crates/assay-json`.
 C27 A GREEN prepare step's output is dropped, except its `assay-note <text>` lines, said in the bench log after
     `<step> done`: a step that splits its own time (a VM start: door, boot) is read in the verdict.
-    Tests: `crates/assay/src/plan.rs` (`notes`).
+    Tests: `crates/assay/src/plan/tests.rs` (`notes`).
 
 C28 FINDINGS: what a test did BEYOND its verdict, one rule set for every project (`crates/assay-findings`, pure).
     Three questions, four kinds: inputs up to date (`stale`: the project's `stale-check` names what is older than
@@ -387,6 +401,9 @@ C31 STOP: `assay stop` ends the detached bench (`assay start`) with every progra
     waits for the body's end. Model `spec/Stop.tla` (TLC: stop never ends a stranger that reused the number);
     `StopOldOrder.cfg` (collect, then remove) and `StopNoLock.cfg` MUST fail. Test
     `an_ended_run_keeps_its_number_until_it_is_collected`.
+    `assay wait [<seconds>]` (540 when not said) blocks until that lock is released, never a poll, then says what
+    `assay status` says and exits with the run's own code; still running at the limit, or ended without an END = 3
+    (unknown). Test `a_wait_ends_with_the_run_and_says_its_own_verdict`.
     Tests: `stop_ends_only_a_run_written_under_a_held_lock`, `ending_a_tree_ends_the_programs_its_root_started`,
     `a_stop_is_proven_by_the_bodys_end_never_by_the_kills_code`.
 C32 LOCK DISCIPLINE: `assay locks [<script>...]` judges the shell scripts of a project (default: every `*.sh` of the
@@ -425,6 +442,12 @@ C34 RULES: a step's `select rules <file>` decides its selection from the project
     coverage (the project's coverage command, about the TREE: asked once per tree whatever the number of bases, told
     no base, test `coverage_is_asked_once_per_tree_whatever_the_bases`; failed or the all-word = everything), callers sh|slint (declarations
     around the changed lines, from git's `-U0` hunks; no base or a line outside every declaration = everything).
+    `tests-only <line>` (one per marker, a whole line such as `#[cfg(test)]`): a Rust file every `mod x;` of which stands
+    under such a line, and all it declares, never reaches the shipped program: `skip` whatever its path, and named to the
+    coverage command (`ASSAY_TESTS_ONLY`, one path per line) which sets its lines aside; sources not read = every file
+    ships (`assay_mutate::test_only_tree`, tests `a_file_every_declaration_of_which_is_gated_never_ships`,
+    `a_file_that_never_ships_starts_nothing_where_the_rules_say_so`,
+    `a_file_that_never_ships_is_set_aside_and_named_to_the_projects_map`).
     During a mutation, `owner-format` names the Cargo package owning the mutated file (exact root, longest module
     folder, then the module tree), unless the rules `skip` the mutated path (a package outside the workspace:
     cargo refuses `-p` on it). An empty selection with a `fresh-when` step in the pass runs `fresh-check`;
@@ -451,7 +474,9 @@ C36 REMOTE: a step says WHERE its command runs. `remote <template>` (read as it 
     command line (prepare, batch and queue alike) as ONE shell word, so `ssh <host> cd <dir> '&&' {run}` hands the
     remote shell the exact line; its stdout comes back and the verdicts are written HERE by the same code as a local
     run (results, marks, durations, queue). The line is quoted for the local shell only (ssh joins its words, the
-    remote shell reads them once). Sending the tree is the step's `before`, which runs here; the remote machine plays
+    remote shell reads them once), in the words of the project's own `shell` (`remote::quotes_of`): `'...'` for sh, bash,
+    dash, zsh, ksh; for `cmd`, a `"..."` whose every special character is held by `^`. Another shell with a `remote` =
+    REFUSED. Sending the tree is the step's `before`, which runs here; the remote machine plays
     the tree it was sent, never a folder of its own. A template without `{run}` = REFUSED before any test. The
     environment assay gives a step (`ASSAY_LANES`, `ASSAY_TREE`) stays here: a template that needs it names it.
     A remote machine that cannot run the step (no KVM for a step that boots a machine) exits with the step's
@@ -459,18 +484,19 @@ C36 REMOTE: a step says WHERE its command runs. `remote <template>` (read as it 
     `remote-for background` (queue step only; `all` = default): the detached queue alone leaves, the foreground stays
     here in its budget (a remote machine may need minutes to get ready). Refused: another value, without `remote`.
     `remote-limit N` (milliseconds, REQUIRED with `remote`, refused without it or at 0) bounds ONE remote call; the
-    step's `limit` keeps bounding what runs here (`plan::call_limit`). The detached queue sends its WHOLE queue in
-    one remote call (`plan::queue_call`): each call prepares a machine (minutes); here it still plays one test per
+    step's `limit` keeps bounding what runs here (`remote::call_limit`). The detached queue sends its WHOLE queue in
+    one remote call (`remote::queue_call`): each call prepares a machine (minutes); here it still plays one test per
     call. Tests the runner printed no verdict for go back to the queue, unknown. While it waits for the remote machine
     the queue is no load here (its machine slot released, C13), says so in the state `background-away` (a `make-room`
     script never stops it), and a bench that took over never costs it the verdicts that came back
     (`a_live_bench_costs_a_local_verdict_never_a_remote_one`).
-    Pure (`plan::remote_line`, `plan::remote_refusal`, `plan::remote_split`, `plan::remote_for_of`, `plan::remote_limit_of`,
-    `plan::call_limit`, `plan::queue_call`). Tests:
+    Pure (`remote::remote_line`, `remote::remote_refusal`, `remote::remote_split`, `remote::remote_for_of`, `remote::remote_limit_of`,
+    `remote::call_limit`, `remote::queue_call`). Tests:
     `a_remote_queue_plays_every_queued_test_in_one_call_bounded_by_its_own_limit`,
     `a_background_only_remote_never_takes_a_foreground_run_and_is_refused_where_it_means_nothing`,
     `a_remote_step_hands_its_exact_line_as_one_word_and_a_template_without_run_is_refused`,
-    `a_line_sent_through_a_shell_template_prints_what_it_prints_here` (Unix).
+    `a_line_sent_through_a_shell_template_prints_what_it_prints_here` (the real `sh`, and the real `cmd` on Windows),
+    `a_line_for_cmd_is_held_whole`, `a_remote_step_needs_a_shell_whose_quoting_is_known`.
 C37 MODELS: a protocol shared between processes (a lock, a state rewritten by several, a detached child) is proven
     by a TLA+ model checked by TLC, and assay checks it: `assay model <dir>/<Name>.tla...`. The model's own comment
     lines declare `\* counter-examples: A B` (each `<dir>/A.cfg`, against `<dir>/A.tla` when that module exists,
@@ -485,14 +511,17 @@ C37 MODELS: a protocol shared between processes (a lock, a state rewritten by se
     been found »; each counter-example must fail BY A VIOLATION (an invariant or property violated, a deadlock):
     passing = BLIND, failing otherwise (syntax, a missing constant, the limit) = BROKEN, both red. A `.cfg` or a
     `.tla` of the folder that no model names is red (a check nobody runs); a header-less module that is a model's
-    counter-example answers « checked with <model> ». The jar is `TLA2TOOLS`, else `tla2tools.jar` in assay's user state folder; Java is `$JAVA_HOME/bin/java`, else
-    the PATH's. Exit 0 every check good, 1 red or refused, 3 unknown (no jar, Java too old: never green, never red),
+    counter-example answers « checked with <model> ». The jar is `TLA2TOOLS`, else `tla2tools.jar` in assay's user state folder, else the
+    pinned release fetched there once (`curl`, kept only when `git hash-object` names it `JAR_BLOB`); Java is `$JAVA_HOME/bin/java`, else
+    the PATH's. Exit 0 every check good, 1 red or refused, 3 unknown (no jar and none fetched, Java too old: never green, never red),
     2 usage. `assay each` passes the unknown on: a part ending with 3 says `unknown`, the next part still plays.
     The bench step `models` of the template (`tests spec/*.tla`, `select covers`, `covers-tag '\* covers:'`,
     `all-if spec/`) replays a model when it, a file of `spec/` or the code it covers changes. The shared gate
-    `concurrency-model` (C21) refuses a lock taken in code no model covers, and a cover naming no file.
+    `concurrency-model` (C21) refuses a lock taken in code no model covers, a cover naming no file, and an
+    anchor whose file no longer names its test.
     Pure (`assay_model::{plan, header, verdict, anchor_refusals, checks, orphans, missing_configs, java_of, jar_of, exit_code}`,
     `plan::each_unknown`, `assay_gates::concurrency::findings`). Tests:
+    `an_anchor_whose_file_no_longer_names_its_test_is_red_at_commit` (assay-gates),
     `a_model_header_names_its_counter_examples_anchors_and_covers_or_is_refused_by_name`,
     `a_tlc_run_is_green_only_when_tlc_says_so_and_a_counter_example_only_by_a_violation`,
     `an_anchor_holds_only_when_its_file_names_the_test_as_a_whole_word`,
@@ -502,6 +531,7 @@ C37 MODELS: a protocol shared between processes (a lock, a state rewritten by se
     `the_exit_says_red_before_unknown_and_unknown_before_green`,
     `java_comes_from_java_home_when_it_holds_one_else_from_the_path`,
     `the_jar_is_the_variables_else_the_one_in_assays_state_folder`,
+    `the_checker_is_fetched_once_and_only_with_its_pinned_content`,
     `an_unknown_part_is_said_unknown_never_red_and_the_rest_still_plays`,
     `a_lock_taken_in_code_no_model_covers_is_red_and_a_dead_cover_too`.
 

@@ -1,6 +1,6 @@
 -------------------------------- MODULE Stop ---------------------------------
 \* counter-examples: StopOldOrder StopNoLock
-\* anchored-by: crates/assay/src/plan.rs stop_ends_only_a_run_written_under_a_held_lock
+\* anchored-by: crates/assay/src/plan/tests.rs stop_ends_only_a_run_written_under_a_held_lock
 \* covers: crates/assay/src/main.rs crates/assay/src/commands.rs crates/assay/src/detached.rs crates/assay/src/plan.rs crates/assay-os/src/lib.rs
 (***************************************************************************)
 (* `assay stop` ends only the detached bench's OWN run (CONTRACT C31),     *)

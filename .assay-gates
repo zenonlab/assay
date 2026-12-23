@@ -3,5 +3,3 @@ phone crates/assay-gates/src/personal.rs fixture the phone detector and its test
 iban crates/assay-gates/src/personal.rs fixture the IBAN detector tests carry published sample IBANs with valid check digits
 concurrency-model crates/assay/src/agent.rs serialized every read-change-write of the agent state runs inside with_lock, one kernel lock around the only writer
 concurrency-model crates/assay-os/src/pace.rs serialized the pace file is read, changed and written only by keep_pace, inside one kernel lock taken without waiting
-file-size crates/assay/src/plan.rs ceiling 1351 every pure decision of the binary with its test; split by clause when one grows
-file-size crates/assay-locks/src/lib.rs ceiling 920 the lock-discipline reader and its rules in one crate; split the rules out when it grows

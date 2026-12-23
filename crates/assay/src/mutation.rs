@@ -17,12 +17,23 @@ pub(crate) fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32,
     if p.hunks.is_empty() {
         return mutate_in_copy(b, chosen, base, p, &before, &live);
     }
+    let project = live.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(refusal) = assay_select::copy_refusal(b.s.mutate_copy.as_deref(), &cargo_manifests(&live, &before)?, &project) {
+        return Err(refusal);
+    }
     let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &b.root, &b.state.path(assay_state::name::MUTANTS));
     assay_git::sync_copy(&b.root, &before, &copy)?;
     say(&format!("AUTOMATIC MUTATION: mutants play in the bench's copy {} (the working folder is never written)", copy.display()));
     let r = within_copy(b, copy, |b| mutate_in_copy(b, chosen, base, p, &before, &live));
     let _ = measure(b);
     r
+}
+
+/// Every Cargo manifest of `tree`: (its folder, its text).
+fn cargo_manifests(root: &Path, tree: &str) -> Result<Vec<(String, String)>, String> {
+    let (paths, ids): (Vec<String>, Vec<String>) = assay_git::files(root, tree)?.into_iter().filter(|(p, _)| assay_select::rules::is_manifest(p)).unzip();
+    let folders = paths.iter().map(|p| p.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string());
+    Ok(folders.zip(assay_git::show_objects(root, &ids)?).collect())
 }
 
 /// C14: `work` done with the bench in its copy (its root, `mutate-env`, no caller's git repository), then the bench given
@@ -47,6 +58,9 @@ pub(crate) fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Opti
     }
     for x in &p.elsewhere {
         say(&format!("NOT JUDGED HERE: hunk at {x} is built only for another system (recorded `elsewhere`: its bench on that system judges it)"));
+    }
+    if let Some(l) = p.tests_said() {
+        say(&l);
     }
     if p.hunks.is_empty() {
         say("AUTOMATIC MUTATION: no line added since the last mutation seen red carries a swappable operator (nothing to break)");

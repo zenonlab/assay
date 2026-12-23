@@ -108,6 +108,8 @@ mod tests {
     /// Sabotages: a reader waited for without end; its answer dropped.
     #[test]
     fn a_silent_reader_is_cut_and_an_answer_kept() {
+        let _s = crate::tests::serial();
+        let silent = format!("assaysilent{}", std::process::id());
         let of = |win: &[&str], unix: &[&str]| {
             let w = if cfg!(windows) { win } else { unix };
             let mut c = Command::new(w[0]);
@@ -115,7 +117,7 @@ mod tests {
             c
         };
         let start = std::time::Instant::now();
-        assert_eq!(read_within(of(&["ping", "-n", "30", "-w", "1", "127.0.0.1"], &["sleep", "30"]), Duration::from_millis(200)), None);
+        assert_eq!(read_within(of(&["waitfor", "/t", "30", &silent], &["sleep", "30"]), Duration::from_millis(200)), None);
         assert!(start.elapsed() < Duration::from_secs(8), "cut late");
         let (_, said) = read_within(of(&["cmd", "/C", "echo held"], &["echo", "held"]), READ_LIMIT).unwrap();
         assert_eq!(said.trim(), "held");

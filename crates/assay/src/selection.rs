@@ -184,7 +184,7 @@ pub(crate) fn rules_ready<'a>(b: &'a Bench, st: &'a StepSettings, file: &str, ba
     let r = rules::parse_rules(&assay_git::show(&b.root, &b.tree, file).map_err(|e| format!("REFUSED: rules file {file} not read ({e})"))?)?;
     let files = assay_git::files(&b.root, &b.tree)?;
     let ids = files.iter().cloned().collect();
-    let facts = TreeFacts { b, st, base, files, ids, coverage: r.coverage.clone(), check: r.fresh.as_ref().map(|f| f.1.clone()), tests: Default::default() };
+    let facts = TreeFacts { b, st, base, files, ids, coverage: r.coverage.clone(), markers: r.tests_only.clone(), check: r.fresh.as_ref().map(|f| f.1.clone()), tests: Default::default() };
     let units = match &r.units_from {
         Some((pre, suf, from)) => {
             let texts = facts.texts(from).ok_or_else(|| format!("REFUSED: rules file {file}: the unit files {from:?} not read"))?;
@@ -213,6 +213,8 @@ pub(crate) struct TreeFacts<'a> {
     /// Path ⇒ object id: one lookup per asked text, never a scan of the tree.
     ids: std::collections::BTreeMap<String, String>,
     coverage: Option<String>,
+    /// `tests-only` lines of the rules file.
+    markers: Vec<String>,
     check: Option<String>,
     /// The step's tests, read once (headers of every test file) and only if a rule asks.
     tests: std::cell::OnceCell<Option<Vec<(String, Vec<String>, String)>>>,
@@ -222,6 +224,21 @@ impl TreeFacts<'_> {
     fn command(&self, line: &str, env: Vec<(String, String)>) -> Option<String> {
         let line = line.replace("{root}", &self.b.root.display().to_string()).replace("{tree}", &self.b.tree);
         shell_with(self.b, &line, self.st.limit_ms, env).ok().filter(|r| r.ok()).map(|r| r.output)
+    }
+
+    /// C34: the sources of the tree that never ship. Not read = none: every change is then judged.
+    fn unshipped(&self) -> std::collections::BTreeSet<String> {
+        if self.markers.is_empty() {
+            return Default::default();
+        }
+        read_once(&self.b.unshipped_read, format!("{} {:?}", self.b.tree, self.markers), || {
+            use assay_select::rules::Facts;
+            let sources: Vec<String> = self.files.iter().map(|f| f.0.clone()).filter(|p| p.ends_with(".rs")).collect();
+            let texts = self.texts(&sources).ok_or("sources not read")?;
+            let files: Vec<(String, String)> = sources.into_iter().zip(texts).map(|(p, t)| (p, t.unwrap_or_default())).collect();
+            Ok(assay_mutate::test_only_tree(&files, &self.markers))
+        })
+        .unwrap_or_default()
     }
 }
 
@@ -236,6 +253,9 @@ pub(crate) fn once<T: Clone>(kept: &std::cell::RefCell<Option<(String, T)>>, key
 }
 
 impl assay_select::rules::Facts for TreeFacts<'_> {
+    fn test_only(&self, path: &str) -> bool {
+        self.unshipped().contains(path)
+    }
     fn coverage(&self) -> Option<String> {
         // Outside a pass (`assay select`: no base) the project's coverage command never runs: it reads the state a
         // pass owns, and a query must not write it. `None` = everything, like a selector given no tree.
@@ -243,7 +263,11 @@ impl assay_select::rules::Facts for TreeFacts<'_> {
         // WARNING: about the TREE, so asked ONCE per tree and told no base: the selector runs once per distinct base,
         // and one project's map took minutes each time, 17 min before its first test (2026-12-23).
         let line = self.coverage.as_deref()?;
-        once(&self.b.coverage_said, format!("{} {line}", self.b.tree), || self.command(line, vec![]))
+        once(&self.b.coverage_said, format!("{} {line}", self.b.tree), || {
+            // The map diffs the whole tree by itself: told which files never ship, it sets their lines aside too.
+            let only = self.unshipped().into_iter().collect::<Vec<_>>().join("\n");
+            self.command(line, vec![("ASSAY_TESTS_ONLY".to_string(), only)])
+        })
     }
     fn texts(&self, paths: &[String]) -> Option<Vec<Option<String>>> {
         let ids: Vec<Option<&String>> = paths.iter().map(|p| self.ids.get(p)).collect();
@@ -429,7 +453,7 @@ mod tests {
         let mut b = Bench::new(d.clone(), State::new(&d).unwrap(), s);
         b.tree = "t1".into();
         let ask = |b: &Bench, base: &str| {
-            let facts = TreeFacts { b, st: &st, base: Some(base), files: vec![], ids: Default::default(), coverage: Some(line.into()), check: None, tests: Default::default() };
+            let facts = TreeFacts { b, st: &st, base: Some(base), files: vec![], ids: Default::default(), coverage: Some(line.into()), markers: vec![], check: None, tests: Default::default() };
             facts.coverage().map(|o| o.trim().to_string())
         };
         assert_eq!((ask(&b, "B1"), ask(&b, "B2")), (Some("01-a".into()), Some("01-a".into())));
@@ -477,6 +501,39 @@ mod tests {
         assert!(covered(&b, &other).is_err() && crates(&b, &other).is_err(), "another step reads its own");
         b.tree = "t2".into();
         assert!(covered(&b, &st).is_err() && crates(&b, &st).is_err(), "another tree is read");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(b.state.dir());
+    }
+
+    /// Paid 2026-12-23: a retouch of a test module replayed 104 routes. The real chain: a tree, its rules file, the
+    /// project's map told which files never ship.
+    #[test]
+    fn a_file_that_never_ships_is_set_aside_and_named_to_the_projects_map() {
+        let d = std::env::temp_dir().join(format!("assay-unshipped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&d).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        let (shell, map) = if cfg!(windows) { ("cmd /C", "echo %ASSAY_TESTS_ONLY%") } else { ("sh -c", "echo $ASSAY_TESTS_ONLY") };
+        std::fs::write(d.join("rules.txt"), format!("tests-only #[cfg(test)]\ncoverage {map}\npath src/* coverage\ndefault all\n")).unwrap();
+        std::fs::write(d.join("src/lib.rs"), "mod real;\n#[cfg(test)]\nmod proof;\n").unwrap();
+        std::fs::write(d.join("src/real.rs"), "").unwrap();
+        std::fs::write(d.join("src/proof.rs"), "").unwrap();
+        std::fs::write(d.join("01-a.sh"), "# covers: x\n").unwrap();
+        git(&["add", "-A"]);
+        let mut s = settings::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
+        s.shell = shell.split(' ').map(String::from).collect();
+        let mut st = s.steps[0].clone();
+        (st.tests, st.covers_tag, st.all_word) = (vec!["*.sh".into()], "# covers:".into(), "tout".into());
+        let mut b = Bench::new(d.clone(), State::new(&std::env::temp_dir().join(format!("assay-unshipped-state-{}", std::process::id()))).unwrap(), s);
+        b.tree = git(&["write-tree"]);
+        let chosen = |p: &str| assay_select::choice_line(&by_rules(&b, &st, "rules.txt", &[p.to_string()], Some("base")).unwrap(), "tout");
+        assert_eq!(chosen("src/proof.rs"), "", "never shipped: nothing to replay");
+        assert_eq!(chosen("src/real.rs"), "src/proof.rs", "the map is asked, and told the file that never ships");
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(b.state.dir());
     }

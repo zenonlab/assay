@@ -168,6 +168,35 @@ pub fn read_manifest(dir: &str, text: &str) -> Crate {
     Crate { name, dir: dir.to_string(), depends_on }
 }
 
+/// C14: the first `path = "..."` of a Cargo manifest (its folder `dir`, from the repository root) that LEAVES the
+/// repository. The mutants' copy, inside the repository by default, would look for it in the wrong place.
+fn path_outside(dir: &str, text: &str) -> Option<String> {
+    let lines = text.lines().map(str::trim).filter(|l| !l.starts_with('#'));
+    let paths = lines.filter_map(|l| l[l.find("path")?..].split('"').nth(1));
+    paths.map(str::to_string).find(|p| {
+        let mut depth = 0i32;
+        dir.split('/').chain(p.split('/')).any(|part| {
+            depth += match part {
+                "" | "." => 0,
+                ".." => -1,
+                _ => 1,
+            };
+            depth < 0
+        })
+    })
+}
+
+/// C14: why the mutants cannot build in the DEFAULT copy (2026-12-19: every hunk « did not build », a pass lost), or
+/// none. `manifests` = (folder, text) of the tree; `setting` = `mutate-copy`: set, the project has chosen its place.
+pub fn copy_refusal(setting: Option<&str>, manifests: &[(String, String)], project: &str) -> Option<String> {
+    if setting.is_some() {
+        return None;
+    }
+    let (dir, path) = manifests.iter().find_map(|(d, t)| Some((d, path_outside(d, t)?)))?;
+    let file = if dir.is_empty() { "Cargo.toml".to_string() } else { format!("{dir}/Cargo.toml") };
+    Some(format!("REFUSED: {file} depends on {path}, outside the repository: no mutant builds in the default copy; write `mutate-copy ../{project}-mutants` in assay.conf"))
+}
+
 fn normalize(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for p in path.split('/') {
@@ -682,6 +711,20 @@ mod tests {
         assert_eq!(header_words(h, "# covers:"), v(&["a.lua", "shell/src", "*.css"]));
         assert_eq!(header_seconds(h, "# ceiling:"), Some(20_000));
         assert_eq!(header_seconds("nothing", "# ceiling:"), None);
+    }
+
+    /// Sabotages: a path that stays inside refused (`depth < 0` turned `<=`), a chosen copy refused too.
+    #[test]
+    fn a_dependency_outside_the_repository_refuses_the_default_copy() {
+        let m = |d: &str, deps: &str| (d.to_string(), format!("[package]\nname = \"x\"\n[dependencies]\n{deps}\n"));
+        let inside = [m("", "a = { path = \"crates/a\" }"), m("crates/a", "b = { path = \"../b\" }"), m("crates/b", "r = { path = \"../..\" }")];
+        assert_eq!(copy_refusal(None, &inside, "p"), None);
+        assert_eq!(copy_refusal(None, &[m("crates/a", "# b = { path = \"../../../b\" }")], "p"), None, "a comment depends on nothing");
+        let outside = [inside[0].clone(), m("crates/a", "s = { version = \"1\", path = \"../../../sib/x\" }")];
+        let said = copy_refusal(None, &outside, "p").expect("refused");
+        assert!(said.contains("crates/a/Cargo.toml depends on ../../../sib/x") && said.contains("`mutate-copy ../p-mutants`"), "{said}");
+        assert!(copy_refusal(None, &[m("", "s = { path = \"../sib\" }")], "p").is_some_and(|t| t.starts_with("REFUSED: Cargo.toml ")));
+        assert_eq!(copy_refusal(Some("../p-mutants"), &outside, "p"), None, "the project chose its place");
     }
 
     #[test]

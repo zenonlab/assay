@@ -16,6 +16,7 @@
 //! fresh-when vm                                  with step vm in the pass, an EMPTY selection runs `fresh-check`
 //! fresh-check sh vm_build.sh --fresh             … and, when it fails, becomes `fresh-select`
 //! fresh-select -p app
+//! tests-only #[cfg(test)]                        a Rust file declared `mod x;` under this line only is `skip`, whatever its path
 //! path *.md skip                                 actions: skip, all, unit, covers, covers-as <template>, test,
 //! path app/src/{unit}/* unit                       smoke, coverage, callers sh|slint tests,
 //! default covers                                   callers sh|slint units <dir with {unit}> <file ending>
@@ -62,6 +63,8 @@ pub struct Rules {
     pub always: String,
     pub owner_format: Option<String>,
     pub coverage: Option<String>,
+    /// Whole lines that gate a module out of the shipped program: a file declared only under them is `skip`.
+    pub tests_only: Vec<String>,
     pub fresh: Option<(String, String, String)>,
     pub paths: Vec<(String, Action)>,
     pub default: Option<Action>,
@@ -90,6 +93,7 @@ pub fn parse_rules(text: &str) -> Result<Rules, String> {
             "unit-format" => r.unit_format = rest.to_string(),
             "always" => r.always = rest.to_string(),
             "owner-format" => r.owner_format = Some(rest.to_string()),
+            "tests-only" => r.tests_only.push(rest.to_string()),
             "coverage" => r.coverage = Some(rest.to_string()),
             "fresh-when" => when = Some(rest.to_string()),
             "fresh-check" => check = Some(rest.to_string()),
@@ -174,6 +178,8 @@ fn captured(pattern: &str, path: &str, units: &BTreeSet<String>, strip: &str) ->
 
 /// What the disk and the project's commands say, asked only when a rule needs it.
 pub trait Facts {
+    /// Whether a changed file never reaches the shipped program (`tests-only`); unread = it ships.
+    fn test_only(&self, path: &str) -> bool;
     /// The coverage command's output; `None` = it failed.
     fn coverage(&self) -> Option<String>;
     /// Files' texts in the bench's tree, in order, read in ONE go (never one git process per file); an inner `None` =
@@ -193,9 +199,14 @@ pub trait Facts {
 
 /// The step's answer for these changed paths: the all-word, or the words to give the runner (possibly none).
 pub fn decide(r: &Rules, units: &BTreeSet<String>, changed: &[String], all_word: &str, owner: Option<&str>, f: &dyn Facts) -> Choice {
-    let action_of = |p: &str| match r.paths.iter().find_map(|(pat, a)| captured(pat, p, units, &r.strip).map(|u| (a, u))) {
-        Some((a, u)) => (a.clone(), u),
-        None => (r.default.clone().unwrap_or(Action::All), None),
+    let action_of = |p: &str| {
+        if !r.tests_only.is_empty() && p.ends_with(".rs") && f.test_only(p) {
+            return (Action::Skip, None);
+        }
+        match r.paths.iter().find_map(|(pat, a)| captured(pat, p, units, &r.strip).map(|u| (a, u))) {
+            Some((a, u)) => (a.clone(), u),
+            None => (r.default.clone().unwrap_or(Action::All), None),
+        }
     };
     // WARNING: a path the rules leave OUT of the step (`skip`, e.g. a package outside the workspace) is never
     // judged by its owner: `-p <outside package>` is refused by cargo, and the old owner script only owned
@@ -556,6 +567,9 @@ mod tests {
         broken: bool,
     }
     impl Facts for Fake {
+        fn test_only(&self, path: &str) -> bool {
+            path.ends_with("/tests.rs") || path.ends_with("/probe.rs")
+        }
         fn coverage(&self) -> Option<String> {
             self.coverage.clone()
         }
@@ -681,6 +695,7 @@ mod tests {
         let gone = |f: &Fake, p: &[&str]| {
             struct Blind<'a>(&'a Fake, bool);
             impl Facts for Blind<'_> {
+                fn test_only(&self, p: &str) -> bool { self.0.test_only(p) }
                 fn coverage(&self) -> Option<String> { self.0.coverage() }
                 fn texts(&self, p: &[String]) -> Option<Vec<Option<String>>> { if self.1 && p.len() > 1 { None } else { self.0.texts(p) } }
                 fn hunks(&self, p: &str) -> Option<Vec<(usize, usize)>> { self.0.hunks(p) }
@@ -693,6 +708,16 @@ mod tests {
             decide(&r, &units, &c, "tout", None, &Blind(f, true))
         };
         assert_eq!(gone(&half, &["t/commun.sh"]), Choice::All, "the tests' texts not read: everything, never nothing");
+    }
+
+    /// 2026-12-23: a retouch of a test module under a socle's folder replayed every route, 104 for nothing.
+    #[test]
+    fn a_file_that_never_ships_starts_nothing_where_the_rules_say_so() {
+        let f = fake();
+        let vm = format!("tests-only #[cfg(test)]\n{VM}");
+        assert_eq!(run(&vm, &f, &["k/src/probe.rs", "k/src/bar/tests.rs"]), "", "neither the map nor the headers are asked");
+        assert_eq!(run(&vm, &f, &["k/src/probe.rs", "k/src/bar/mod.rs"]), run(VM, &f, &["k/src/bar/mod.rs"]), "the shipped file still decides");
+        assert_ne!(run(VM, &f, &["k/src/probe.rs"]), "", "no `tests-only` line: judged by its path");
     }
 
     #[test]

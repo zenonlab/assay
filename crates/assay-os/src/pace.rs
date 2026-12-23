@@ -108,6 +108,7 @@ mod tests {
     /// Sabotage: `slow_now` or `keep_pace` not measuring (the planted file decides alone).
     #[test]
     fn the_machine_is_timed_against_the_paces_it_kept() {
+        let _s = crate::tests::serial();
         let d = std::env::temp_dir().join(format!("assay-pace-{}", std::process::id()));
         let m = super::super::join_machine(&d, "x").unwrap();
         assert_eq!(m.slow_now(), None, "nothing kept yet");

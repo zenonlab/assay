@@ -19,6 +19,7 @@ mod init;
 #[cfg(test)]
 mod old_bench;
 mod plan;
+mod remote;
 mod settings;
 mod commands;
 mod detached;
@@ -93,12 +94,14 @@ struct Bench {
     /// (`selection::read_once`).
     tests_read: std::cell::RefCell<Option<(String, selection::Tests)>>,
     crates_read: std::cell::RefCell<Option<(String, Vec<Crate>)>>,
+    /// C34 `tests-only`: the files of the tree under test that never ship, read once.
+    unshipped_read: std::cell::RefCell<Option<(String, std::collections::BTreeSet<String>)>>,
 }
 
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default() }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default(), unshipped_read: Default::default() }
     }
 }
 
@@ -123,9 +126,9 @@ fn shell(b: &Bench, line: &str, limit_ms: u64) -> Result<assay_os::Ran, String> 
 /// source: the plan counts wall time on it, C4). WARNING: every queue run goes through here (foreground, contagion
 /// replay, background queue), never `shell` alone: a runner told nothing would play one at a time, planned for N.
 /// A queue step's call: bounded by `remote-limit` when it leaves (`remote` = the template it went through), by the
-/// step's `limit` here (C36, `plan::call_limit`).
+/// step's `limit` here (C36, `remote::call_limit`).
 fn shell_queue(b: &Bench, st: &StepSettings, line: &str, remote: Option<&str>) -> Result<assay_os::Ran, String> {
-    shell_with(b, line, plan::call_limit(remote, st.limit_ms, st.remote_limit_ms), vec![("ASSAY_LANES".to_string(), st.lanes.to_string())])
+    shell_with(b, line, remote::call_limit(remote, st.limit_ms, st.remote_limit_ms), vec![("ASSAY_LANES".to_string(), st.lanes.to_string())])
 }
 
 /// Every project command sees the bench's tree, state folder and steps; a selector also sees its base.
@@ -230,6 +233,7 @@ fn main() {
         Some("body") if args.len() >= 3 => body(Path::new(&args[1]), &args[2], &args[3..]),
         Some("status") => status(&dir),
         Some("stop") => stop(&dir),
+        Some("wait") => wait(&dir, &args[1..]),
         // C30: a verdict is asked by test AND tree, never read in a log.
         Some("result") => result(&dir, &args[1..]),
         Some("next") => next(&dir),
@@ -307,7 +311,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | result <step> <test> --tree <tree> | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | model <model.tla>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | wait [<seconds>] | result <step> <test> --tree <tree> | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | model <model.tla>...");
             REFUSED
         }
     };
@@ -397,7 +401,7 @@ mod tests {
         // The binary's whole code: main.rs before its tests, then EVERY module it declares (a module left out would
         // hide a `save(` outside the lock): the count of `mod` lines is checked, a new module must be read here.
         let src = include_str!("main.rs");
-        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("plan.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
+        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("plan.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
         let code = [&src[..src.find("mod tests {").unwrap()], &modules.concat()].concat();
         let code = code.as_str();
         let declared = src[..src.find("mod tests {").unwrap()].lines().filter(|l| l.starts_with("mod ")).count();
@@ -485,7 +489,7 @@ mod tests {
         let s = super::settings::read(&assay_config::parse(text).unwrap()).unwrap();
         let mut st = s.steps[0].clone();
         st.unknown_code = Some(3);
-        let ran = |code| assay_os::Ran { code, timed_out: false, millis: 1, output: String::new() };
+        let ran = |code| assay_os::Ran { code, timed_out: false, millis: 1, short_of_cores: None, output: String::new() };
         assert!(super::unreachable(&st, &ran(Some(3))));
         assert!(!super::unreachable(&st, &ran(Some(1))), "another code stays red");
         assert!(!super::unreachable(&st, &ran(Some(0))));
@@ -740,13 +744,13 @@ mod tests {
     /// A failed selector is never a mute refusal: cause, time and output (or its absence) are named.
     #[test]
     fn selector_refusal_names_its_cause() {
-        let r = assay_os::Ran { code: None, timed_out: true, millis: 60_012, output: String::new() };
+        let r = assay_os::Ran { code: None, timed_out: true, millis: 60_012, short_of_cores: None, output: String::new() };
         let m = selector_refusal("statique", &r, 60_000);
         assert!(m.contains("time limit 60000 ms reached") && m.contains("after 60012 ms") && m.ends_with("(no output)"), "{m}");
-        let r = assay_os::Ran { code: Some(2), timed_out: false, millis: 15, output: "bad pattern\n".into() };
+        let r = assay_os::Ran { code: Some(2), timed_out: false, millis: 15, short_of_cores: None, output: "bad pattern\n".into() };
         let m = selector_refusal("vm", &r, 60_000);
         assert!(m.contains("exit code 2") && m.ends_with("bad pattern"), "{m}");
-        let r = assay_os::Ran { code: None, timed_out: false, millis: 9, output: String::new() };
+        let r = assay_os::Ran { code: None, timed_out: false, millis: 9, short_of_cores: None, output: String::new() };
         assert!(super::cause_of(&r, 1).starts_with("stopped from outside"), "a step killed by a signal is named, never \"code None\"");
     }
 }

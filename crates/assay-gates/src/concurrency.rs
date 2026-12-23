@@ -1,7 +1,9 @@
 //! Gate `concurrency-model` (CONTRACT C37): a lock shared between processes is a protocol, and a protocol is proven
 //! by a TLA+ model whose counter-examples were seen red (`assay model`), never by reading the code once.
 //! A code file that takes one of the points of `concurrency.txt` must be named by a `\* covers:` line of a tracked
-//! `.tla` of the same repository; a cover that names no file is dead and red (it would excuse tomorrow's file).
+//! `.tla` of the same repository; a cover that names no file is dead and red (it would excuse tomorrow's file), and so
+//! is an anchor whose file no longer names its test (2026-12-23: tests moved to their own file, committed green, seen
+//! only by the background mutation).
 //! Line based: comments, Rust test modules, test folders and prose files are not code; a lock taken through a name
 //! the list does not hold is not seen (said, never guessed).
 
@@ -59,14 +61,22 @@ fn covered_by(cover: &str, file: &str) -> bool {
     if cover.ends_with('/') { file.starts_with(cover) } else { file == cover }
 }
 
-/// (path, line) of each finding: the first point of each code file no model covers, then each dead cover (on its
-/// `.tla` line).
+/// The files a parent declares test-only (`#[cfg(test)]` then `mod tests;`), by mutation's ONE rule: a test module
+/// moved to its own file (the remedy of `file-size`) is judged as it was inline.
+fn test_files(files: &[(String, String)]) -> std::collections::HashSet<String> {
+    let rules = assay_mutate::Rules { test_marker: Some("#[cfg(test)]".into()), ..Default::default() };
+    files.iter().filter(|(p, _)| p.ends_with(".rs")).flat_map(|(p, t)| rules.test_only_files(p, t)).collect()
+}
+
+/// (path, line) of each finding: the first point of each code file no model covers, then each dead cover and each
+/// dead anchor (on its `.tla` line).
 pub fn findings(files: &[(String, String)]) -> Vec<(String, usize)> {
     let pts = points();
     let covers: Vec<(&str, usize, String)> =
         files.iter().filter(|(p, _)| p.ends_with(".tla")).flat_map(|(p, t)| assay_model::covers_of(t).into_iter().map(move |(n, c)| (p.as_str(), n, c))).collect();
+    let tests = test_files(files);
     let mut out = Vec::new();
-    for (path, text) in files.iter().filter(|(p, _)| judged(p)) {
+    for (path, text) in files.iter().filter(|(p, _)| judged(p) && !tests.contains(p)) {
         if covers.iter().any(|(_, _, c)| covered_by(c, path)) {
             continue;
         }
@@ -79,6 +89,13 @@ pub fn findings(files: &[(String, String)]) -> Vec<(String, usize)> {
             out.push((tla.to_string(), *n));
         }
     }
+    for (tla, text) in files.iter().filter(|(p, _)| p.ends_with(".tla")) {
+        for (n, file, test) in assay_model::anchors_of(text) {
+            if !files.iter().any(|(p, t)| *p == file && assay_model::names_word(t, &test)) {
+                out.push((tla.clone(), n));
+            }
+        }
+    }
     out
 }
 
@@ -88,6 +105,16 @@ mod tests {
 
     fn f(v: &[(&str, &str)]) -> Vec<(String, String)> {
         v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn an_anchor_whose_file_no_longer_names_its_test_is_red_at_commit() {
+        let tla = "x\n\\* anchored-by: src/a.rs the_stop_holds\n";
+        assert!(findings(&f(&[("spec/A.tla", tla), ("src/a.rs", "fn the_stop_holds() {}\n")])).is_empty());
+        let red = [("spec/A.tla".to_string(), 2)];
+        assert_eq!(findings(&f(&[("spec/A.tla", tla), ("src/a.rs", "mod tests;\n"), ("src/a/tests.rs", "fn the_stop_holds() {}\n")])), red, "moved away");
+        assert_eq!(findings(&f(&[("spec/A.tla", tla), ("src/a.rs", "fn the_stop_holds_too() {}\n")])), red, "a longer name is another test");
+        assert_eq!(findings(&f(&[("spec/A.tla", tla)])), red, "no such file");
     }
 
     #[test]
@@ -104,6 +131,9 @@ mod tests {
         assert!(findings(&f(&[("src/a.rs", "// with_lock( is how\n/// flock\n")])).is_empty());
         assert!(findings(&f(&[("tests/a.rs", lock), ("crates/x/tests/b.rs", lock), ("README.md", lock), ("spec/x.sh", "flock 9\n")])).is_empty());
         assert!(findings(&f(&[("src/a.rs", "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() { with_lock(x); }\n}\n")])).is_empty());
+        // The same module in its own file, declared by its parent; the same file declared without the marker is code.
+        assert!(findings(&f(&[("src/lib.rs", "#[cfg(test)]\nmod checks;\n"), ("src/checks.rs", lock)])).is_empty());
+        assert_eq!(findings(&f(&[("src/lib.rs", "mod checks;\n"), ("src/checks.rs", lock)])), [("src/checks.rs".to_string(), 2)]);
         // A test-only item before the module does not end the code (the gardes-module-tests rule).
         assert_eq!(findings(&f(&[("src/a.rs", "#[cfg(test)]\nconst X: u8 = 1;\nfn b() { try_lock(p); }\n")])), [("src/a.rs".to_string(), 3)]);
         // A checker that looks for the word takes no lock; the same word outside the literal does.

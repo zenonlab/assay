@@ -47,6 +47,11 @@ pub fn covers_of(text: &str) -> Vec<(usize, String)> {
     words_after(text, COVERS_TAG).flat_map(|(n, w)| w.into_iter().map(move |p| (n, p.to_string()))).collect()
 }
 
+/// The well-formed anchors of a text (`file`, `test`), with their line: the shared gate judges them at every commit.
+pub fn anchors_of(text: &str) -> Vec<(usize, String, String)> {
+    words_after(text, ANCHOR_TAG).filter_map(|(n, w)| if let [f, t] = w[..] { Some((n, f.to_string(), t.to_string())) } else { None }).collect()
+}
+
 /// Reads the header of a model; every refusal is NAMED (a model without a negative check, an anchor or a cover is
 /// refused, never run: it would be green and prove nothing).
 pub fn header(text: &str) -> Result<Header, String> {
@@ -304,6 +309,13 @@ pub fn java_of(java_home: Option<&str>, suffix: &str, is_file: &dyn Fn(&str) -> 
         .filter(|j| is_file(j))
         .unwrap_or_else(|| "java".to_string())
 }
+
+/// The release `assay model` fetches by itself when this machine holds no TLC (2026-12-23: the jar was gone from the
+/// state folder a day after a green run, every model UNKNOWN until a hand copied it back).
+pub const JAR_URL: &str = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar";
+/// Its exact content, as `git hash-object` names it (git is on every machine that benches; no tool per system).
+/// WARNING: both move together, after the release's SHA-256 was checked by hand (the CI job `model` holds it).
+pub const JAR_BLOB: &str = "fed0509682d1db8eb9abf20afc38ff779b08d8e0";
 
 /// The TLC jar: `TLA2TOOLS` when it names a file, else `tla2tools.jar` in assay's user state folder (one install
 /// per machine, found by a service without the variable too); `None` = no TLC here (unknown, said).

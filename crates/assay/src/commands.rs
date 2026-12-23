@@ -1,4 +1,4 @@
-//! `assay stop`, `status`, `gates`, `locks`, `model` and `copies`: the commands around a pass.
+//! `assay stop`, `wait`, `status`, `gates`, `locks`, `model` and `copies`: the commands around a pass.
 
 use super::*;
 
@@ -66,6 +66,49 @@ pub(crate) fn restore_said(root: &Path, state: &assay_state::State) {
         Ok(Some(m)) => say(&m),
         Ok(None) => {}
         Err(e) => say(&e),
+    }
+}
+
+/// `assay wait [<seconds>]` (C31): blocks until the detached run ENDS (the kernel gives `body.lock` back), never a poll,
+/// then says what `assay status` says and exits with the run's own code. Still running at the limit = said, unknown.
+pub(crate) fn wait(dir: &Path, rest: &[String]) -> i32 {
+    let Some(within) = wait_limit(rest) else {
+        say("usage: assay wait [<seconds>]");
+        return REFUSED;
+    };
+    match load(dir) {
+        Ok((_, state, _)) => {
+            let (code, lines) = ended(&state, within);
+            lines.iter().for_each(|l| say(l));
+            code
+        }
+        Err(e) => {
+            say(&e);
+            REFUSED
+        }
+    }
+}
+
+/// C31: how long `assay wait` waits when nothing is said (declared: a mutation of a big change is many builds).
+const WAIT_DEFAULT_S: u64 = 540;
+
+fn wait_limit(rest: &[String]) -> Option<Duration> {
+    match rest {
+        [] => Some(Duration::from_secs(WAIT_DEFAULT_S)),
+        [s] => s.parse().ok().map(Duration::from_secs),
+        _ => None,
+    }
+}
+
+/// The end of the detached run of `state`, waited for at most `within`: its exit code and the lines to say.
+fn ended(state: &assay_state::State, within: Duration) -> (i32, Vec<String>) {
+    if !assay_os::released_within(&state.path(assay_state::name::BODY_LOCK), within) {
+        return (UNKNOWN, vec![format!("STILL RUNNING after {} s: no verdict yet", within.as_secs())]);
+    }
+    let log = std::fs::read_to_string(state.path(assay_state::name::BENCH_LOG)).unwrap_or_default();
+    match log.lines().rev().find_map(|l| l.strip_prefix("END ")).and_then(|c| c.trim().parse().ok()) {
+        Some(code) => (code, verdict_lines(&log).collect()),
+        None => (UNKNOWN, vec!["no detached run holds `body.lock` here and its log has no END: it died, or it plays on another system (no verdict)".into()]),
     }
 }
 
@@ -217,6 +260,36 @@ pub(crate) fn locks(dir: &Path, rest: &[String]) -> i32 {
     i32::from(!found.is_empty())
 }
 
+/// C37: `url` fetched once into the state folder as `tla2tools.jar`, kept only when git names its content `blob`. Under
+/// a name of its own until then: a cut or altered download never becomes the jar, two runs never share a file.
+fn fetch_jar(state: Option<&str>, url: &str, blob: &str) -> Result<String, String> {
+    let state = Path::new(state.ok_or("no state folder on this machine")?);
+    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let (jar, part) = (state.join("tla2tools.jar"), state.join(format!("tla2tools.jar.fetched-{}", std::process::id())));
+    let part_text = part.to_string_lossy().into_owned();
+    let program = |words: &[&str], last: &str| {
+        let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        assay_os::run(&words, last, state, &[], FETCH_LIMIT).map_err(|e| format!("{}: {e}", words[0]))
+    };
+    let fetched = program(&["curl", "-fsSL", "-o", &part_text], url).and_then(|r| {
+        if !r.ok() {
+            return Err(format!("{url} not fetched ({})", r.output.trim()));
+        }
+        let named = program(&["git", "hash-object", "--no-filters"], &part_text)?.output.trim().to_string();
+        if named != blob {
+            return Err(format!("{url} is not the pinned release ({named}, wanted {blob}): not kept"));
+        }
+        std::fs::rename(&part, &jar).map_err(|e| format!("{}: {e}", jar.display()))
+    });
+    let _ = std::fs::remove_file(&part);
+    fetched?;
+    say(&format!("assay model: TLC fetched once from {url}, content checked"));
+    Ok(jar.to_string_lossy().into_owned())
+}
+
+/// Declared (a distant server, nobody to ask): a 2 MB file, then the machine is said without TLC.
+const FETCH_LIMIT: Duration = Duration::from_secs(60);
+
 /// `assay model <model.tla>...` (C37): each TLA+ model checked by TLC, today's rules green and each counter-example
 /// red by a violation, its anchors and its folder checked first. Paths from the project root (the bench runs it as
 /// `assay each 'assay model <dir>/{}.tla' {tests}`). The jar is `TLA2TOOLS`, Java is `JAVA_HOME`'s or the PATH's.
@@ -227,12 +300,16 @@ pub(crate) fn model(dir: &Path, rest: &[String]) -> i32 {
         return REFUSED;
     }
     let state = assay_os::user_state_dir().map(|d| d.to_string_lossy().into_owned());
-    let Some(jar) = m::jar_of(std::env::var("TLA2TOOLS").ok().as_deref(), state.as_deref(), &|j| Path::new(j).is_file()) else {
-        say(&format!(
-            "assay model: CANNOT MEASURE: no TLC: set TLA2TOOLS to tla2tools.jar, or put it in {} (no verdict, never green)",
-            state.as_deref().unwrap_or("assay's state folder")
-        ));
-        return m::UNKNOWN;
+    let held = m::jar_of(std::env::var("TLA2TOOLS").ok().as_deref(), state.as_deref(), &|j| Path::new(j).is_file());
+    let jar = match held.map(Ok).unwrap_or_else(|| fetch_jar(state.as_deref(), m::JAR_URL, m::JAR_BLOB)) {
+        Ok(jar) => jar,
+        Err(e) => {
+            say(&format!(
+                "assay model: CANNOT MEASURE: no TLC: {e}; set TLA2TOOLS to tla2tools.jar, or put it in {} (no verdict, never green)",
+                state.as_deref().unwrap_or("assay's state folder")
+            ));
+            return m::UNKNOWN;
+        }
     };
     let java = m::java_of(std::env::var("JAVA_HOME").ok().as_deref(), std::env::consts::EXE_SUFFIX, &|p| Path::new(p).is_file());
     let (mut verdicts, mut refusals) = (Vec::new(), 0usize);
@@ -457,6 +534,53 @@ mod tests {
         let shown: Vec<String> = verdict_lines(log).collect();
         assert_eq!(shown.len(), 4, "{shown:?}");
         assert!(shown[0].contains("a.rs:1") && shown[1].contains("b.rs:2") && shown[3] == "END 1");
+    }
+
+    /// 2026-12-20: an agent waiting for a proof had no event to wait on and polled. Sabotages: a red run answered green,
+    /// a run still alive answered as ended, a dead one as green.
+    #[test]
+    fn a_wait_ends_with_the_run_and_says_its_own_verdict() {
+        let d = std::env::temp_dir().join(format!("assay-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let state = assay_state::State::new(&d).unwrap();
+        let log = |t: &str| std::fs::write(state.path(assay_state::name::BENCH_LOG), t).unwrap();
+        log("step\nBENCH RED: x\nEND 1\n");
+        assert_eq!(ended(&state, Duration::from_secs(8)), (1, vec!["BENCH RED: x".to_string(), "END 1".to_string()]));
+        log("step\n");
+        assert_eq!(ended(&state, Duration::from_secs(8)).0, UNKNOWN, "dead without a verdict: never green");
+        let held = assay_os::lock(&state.path(assay_state::name::BODY_LOCK)).unwrap();
+        log("END 0\n");
+        let (code, said) = ended(&state, Duration::from_millis(50));
+        assert!(code == UNKNOWN && said[0].starts_with("STILL RUNNING"), "{said:?}");
+        drop(held);
+        assert_eq!(wait_limit(&[]), Some(Duration::from_secs(WAIT_DEFAULT_S)));
+        assert_eq!(wait_limit(&["8".into()]), Some(Duration::from_secs(8)));
+        assert!(wait_limit(&["x".into()]).is_none() && wait_limit(&["8".into(), "9".into()]).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The real `curl` and the real `git`, on a file of this machine. Sabotages: the content never compared, the part kept.
+    #[test]
+    fn the_checker_is_fetched_once_and_only_with_its_pinned_content() {
+        let d = std::env::temp_dir().join(format!("assay-fetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("release"), "a release\r\n").unwrap();
+        let path = d.join("release").to_string_lossy().replace('\\', "/");
+        let url = format!("file:///{}", path.trim_start_matches('/'));
+        let state = d.join("state");
+        let at = state.to_string_lossy().into_owned();
+        let out = std::process::Command::new("git").args(["hash-object", "--no-filters"]).arg(d.join("release")).output().unwrap();
+        let blob = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        let altered = fetch_jar(Some(&at), &url, "0000").unwrap_err();
+        assert!(altered.contains("not the pinned release"), "{altered}");
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0, "nothing kept of a refused file");
+        assert!(fetch_jar(Some(&at), &format!("{url}-absent"), &blob).unwrap_err().contains("not fetched"));
+        let jar = fetch_jar(Some(&at), &url, &blob).unwrap();
+        assert_eq!(std::fs::read_to_string(&jar).unwrap(), "a release\r\n");
+        assert_eq!(std::fs::read_dir(&state).unwrap().count(), 1, "the jar alone");
+        assert!(fetch_jar(None, &url, &blob).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

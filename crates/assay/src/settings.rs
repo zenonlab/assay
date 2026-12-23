@@ -87,12 +87,12 @@ pub struct StepSettings {
     /// pass; past them the smaller groups replay whole. Lower = cheaper selection, more replays.
     pub marks_bases: usize,
     /// C36 `remote <template>`: WHERE the step's FOREGROUND runs go (`{run}` = the command line as one shell
-    /// word, `plan::remote_line`); absent = here. Refused without `{run}` (`plan::remote_refusal`). `None` under
-    /// `remote-for background` (`plan::remote_split`): the foreground reads THIS field only.
+    /// word, `remote::remote_line`); absent = here. Refused without `{run}` (`remote::remote_refusal`). `None` under
+    /// `remote-for background` (`remote::remote_split`): the foreground reads THIS field only.
     pub remote: Option<String>,
     /// C36: where the DETACHED QUEUE's runs go: `remote`, under `remote-for all` (default) or `background`.
     pub remote_background: Option<String>,
-    /// C36 `remote-limit`: milliseconds of ONE remote call, required with `remote` (`plan::remote_limit_of`).
+    /// C36 `remote-limit`: milliseconds of ONE remote call, required with `remote` (`remote::remote_limit_of`).
     pub remote_limit_ms: Option<u64>,
 }
 
@@ -168,7 +168,7 @@ fn pairs(words: &[String], name: &str) -> Result<Vec<(String, String)>, String> 
     Ok(words.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect())
 }
 
-fn step(s: &Step) -> Result<StepSettings, String> {
+fn step(s: &Step, shell: &[String]) -> Result<StepSettings, String> {
     let kind = match s.text("kind")? {
         "batch" => Kind::Batch,
         "queue" => Kind::Queue,
@@ -197,16 +197,16 @@ fn step(s: &Step) -> Result<StepSettings, String> {
         .into_iter()
         .map(|(n, v)| v.parse().map(|ms| (n.clone(), ms)).map_err(|_| format!("REFUSED: step {}: exception {n} is not a whole number", s.name)))
         .collect::<Result<_, _>>()?;
-    let remote_for = crate::plan::remote_for_of(&s.name, opt(s, "remote-for").as_deref(), s.has("remote"), matches!(kind, Kind::Queue))?;
+    let remote_for = crate::remote::remote_for_of(&s.name, opt(s, "remote-for").as_deref(), s.has("remote"), matches!(kind, Kind::Queue))?;
     let remote = match opt(s, "remote") {
         None => None,
-        Some(t) => match crate::plan::remote_refusal(&s.name, &t) {
+        Some(t) => match crate::remote::remote_refusal(&s.name, &t, shell) {
             Some(refusal) => return Err(refusal),
             None => Some(t),
         },
     };
-    let remote_limit_ms = crate::plan::remote_limit_of(&s.name, remote.is_some(), opt(s, "remote-limit").as_deref())?;
-    let (remote, remote_background) = crate::plan::remote_split(remote, remote_for);
+    let remote_limit_ms = crate::remote::remote_limit_of(&s.name, remote.is_some(), opt(s, "remote-limit").as_deref())?;
+    let (remote, remote_background) = crate::remote::remote_split(remote, remote_for);
     Ok(StepSettings {
         name: s.name.clone(),
         select: select.clone(),
@@ -293,20 +293,20 @@ fn step(s: &Step) -> Result<StepSettings, String> {
 }
 
 pub fn read(c: &Config) -> Result<Settings, String> {
-    let steps = c.steps.iter().map(step).collect::<Result<Vec<_>, _>>()?;
-    if steps.is_empty() {
+    if c.steps.is_empty() {
         return Err("REFUSED: assay.conf declares no step".into());
     }
+    let shell = c.words("shell");
+    if shell.is_empty() {
+        return Err("REFUSED: setting \"shell\" missing from assay.conf (project)".into());
+    }
+    let steps = c.steps.iter().map(|s| step(s, &shell)).collect::<Result<Vec<_>, _>>()?;
     for s in &steps {
         // A step's marker is a state file named after it: a step called like a state file would overwrite it.
         assay_state::Name::step(&s.name)?;
         if let Some(u) = s.only_with.iter().find(|u| !steps.iter().any(|t| &t.name == *u)) {
             return Err(format!("REFUSED: step {}: only-with names unknown step {u}", s.name));
         }
-    }
-    let shell = c.words("shell");
-    if shell.is_empty() {
-        return Err("REFUSED: setting \"shell\" missing from assay.conf (project)".into());
     }
     let ratio = c.number("ratio")?;
     // WARNING `quota` has no default (C7): `on` or `off`, anything else refused by name.
@@ -416,6 +416,19 @@ mod step_tests {
         assert_eq!(s.step("build").map(|x| x.name.as_str()), Some("build"));
         assert_eq!(s.step("test").map(|x| x.name.as_str()), Some("test"));
         assert!(s.step("tes").is_none() && s.step("").is_none(), "a near name is no step");
+    }
+
+    /// C36: a `remote` step under a shell whose quoting nobody proved is refused when the settings are read.
+    #[test]
+    fn a_remote_step_needs_a_shell_whose_quoting_is_known() {
+        let conf = |shell: &str, remote: &str| {
+            let text = include_str!("../../../assay.conf").replacen("shell sh -c", shell, 1).replacen("select crates\n", &format!("select crates\n{remote}"), 1);
+            super::read(&assay_config::parse(&text).unwrap()).map(|_| ())
+        };
+        let remote = "remote ssh h {run}\nremote-limit 1000\n";
+        assert_eq!((conf("shell sh -c", remote), conf("shell cmd /C", remote)), (Ok(()), Ok(())));
+        assert_eq!(conf("shell fish -c", ""), Ok(()), "no remote: any shell");
+        assert!(conf("shell fish -c", remote).unwrap_err().contains("`shell fish -c`"));
     }
 
     /// A rules step without a covers tag still reads its all-word (its answer may be it). Sabotage: `||` turned `&&`.
