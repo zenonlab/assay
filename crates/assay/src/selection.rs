@@ -82,6 +82,17 @@ pub(crate) fn owned(owners: &Owners, test: &str) -> bool {
     owners.iter().any(|(_, tests)| tests.contains(test))
 }
 
+/// C14 `--mutate <test>`: for each step of the bench, true when it has nothing to do with the named test (a queue step
+/// that does not own it). A test nobody owns, or whose step this bench does not play, is refused by name.
+/// 🛑 Paid 2026-12-23: the name went to EVERY queue step; the first one lacking it refused the whole run.
+pub(crate) fn strangers(owners: &Owners, steps: &[&str], test: &str) -> Result<Vec<bool>, String> {
+    let (owner, _) = owners.iter().find(|(_, tests)| tests.contains(test)).ok_or(format!("REFUSED: unknown test {test}"))?;
+    if !steps.contains(&owner.as_str()) {
+        return Err(format!("REFUSED: test {test} belongs to step {owner}, which this bench does not play"));
+    }
+    Ok(steps.iter().map(|s| s != owner && owners.iter().any(|(o, _)| o == s)).collect())
+}
+
 pub(crate) fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
     read_once(&b.crates_read, format!("{} {}", b.tree, st.name), || read_crates(b, st))
 }

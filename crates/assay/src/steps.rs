@@ -63,10 +63,15 @@ pub(crate) fn hold_judged(b: &mut Bench, step: &str, what: &str, ms: u64, budget
 }
 
 /// Budget held or ALARM (C13): the bench goes on and ends RED. Beside foreign load named by `load-check` (at the
-/// step's start or now), the overrun is LOAD: not judged, mark not set, the bench ends UNKNOWN.
+/// step's start or now), the overrun is LOAD: not judged, mark not set, the bench ends UNKNOWN. A mutation's overrun is
+/// said, never judged: its verdict is « seen or blind », and it sets no mark.
 pub(crate) fn hold(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> plan::Budget {
     if ms <= budget {
         return plan::Budget::Held;
+    }
+    if b.mutation.is_some() {
+        say(&format!("NOT JUDGED: {step} {what} ({ms} ms, budget {budget} ms): a mutation rebuilds what it broke, its time is not the step's"));
+        return plan::Budget::Mutant;
     }
     let beside = plan::load_beside(&b.load_start, &load_now(b));
     if !beside.is_empty() {
@@ -96,7 +101,8 @@ pub(crate) fn seen_red(b: &mut Bench, reds: String) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> Result<Option<i32>, String> {
+/// `judge`: may this step's red tests give the mutant's verdict? False for `--mutate <test>`: the step only builds for it.
+pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>, judge: bool) -> Result<Option<i32>, String> {
     let choice = select(b, st, base.as_deref())?;
     let names = match &choice {
         Choice::These(n) if n.is_empty() => {
@@ -115,6 +121,9 @@ pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> R
     let ms = r.millis;
     let n = st.count_word.as_ref().map(|w| plan::counted(&r.output, w));
     say(&format!("{}({ms} ms)", n.map(|n| format!("{n} tests run ")).unwrap_or_default()));
+    if !judge {
+        return Ok(built_for(b, st, &r));
+    }
     if b.mutation.is_some() {
         if r.code != Some(0) && st.red_word.as_ref().is_some_and(|w| r.output.contains(w.as_str())) {
             say(&format!("\nMUTATION SEEN RED by step {} ({}): code put back on exit", st.name, b.mutation.clone().unwrap_or_default()));
@@ -152,6 +161,22 @@ pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> R
         b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
     }
     Ok(None)
+}
+
+/// C14 `--mutate <test>`: what the build step's end means for the named test. Its red tests are said, never the verdict.
+fn built_for(b: &mut Bench, st: &StepSettings, r: &assay_os::Ran) -> Option<i32> {
+    let named = b.mutation.clone().unwrap_or_default();
+    if unreachable(st, r) {
+        return Some(UNKNOWN);
+    }
+    if r.ok() || st.red_word.as_ref().is_some_and(|w| r.output.contains(w.as_str())) {
+        say(&format!("step {} {}: {named} judges", st.name, if r.ok() { "built the mutation" } else { "sees the mutation too" }));
+        return None;
+    }
+    say(&red_lines(&r.output, None));
+    say(&plan::mutation_unbuilt(&st.name, &named, &r.output));
+    b.fate = Some(Fate::Unbuilt);
+    Some(RED)
 }
 
 /// The step exited with its declared « target unreachable » code (`plan::exit_of`, every step kind): said, unknown.

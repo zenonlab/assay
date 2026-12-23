@@ -89,6 +89,13 @@ pub(crate) fn next(dir: &Path) -> i32 {
     }
 }
 
+/// What `assay status` shows of an ended bench: its verdict lines, and every hunk a mutation could not prove (2026-12-23:
+/// « 3 of 12 hunks no test sees » named none, the proof file had to be opened).
+fn verdict_lines(log: &str) -> impl Iterator<Item = String> + '_ {
+    let shown = ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION", "   BLIND ", "   UNBUILT ", "STOPPED"];
+    log.lines().filter(move |l| shown.iter().any(|p| l.starts_with(p))).map(|l| l.chars().take(400).collect())
+}
+
 pub(crate) fn status(dir: &Path) -> i32 {
     let (root, state, s) = match load(dir) {
         Ok(x) => x,
@@ -102,9 +109,7 @@ pub(crate) fn status(dir: &Path) -> i32 {
         return UNKNOWN;
     };
     if t.lines().any(|l| l.starts_with("END ")) {
-        for l in t.lines().filter(|l| ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION", "STOPPED"].iter().any(|p| l.starts_with(p))) {
-            say(&l.chars().take(400).collect::<String>());
-        }
+        verdict_lines(&t).for_each(|l| say(&l));
     } else {
         // 🛑 C22: a running bench is NEVER watched (2026-12-06: hours lost polling it). No verdict yet = UNKNOWN, and
         // the answer is the work to do meanwhile, never its progress.
@@ -444,6 +449,15 @@ pub(crate) fn walk_copies(full: &Path, rel: &str, skip: &dyn Fn(&str) -> bool, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-23: a blind mutation said how many hunks, never which. Sabotage: the hunk lines left out.
+    #[test]
+    fn status_names_every_hunk_a_mutation_could_not_prove() {
+        let log = "== build\n   BLIND a.rs:1 x => y (played by: t)\n   UNBUILT b.rs:2 x => y: no line builds\ncompiling BLIND\nMUTATION BLIND: 1 of 2\nEND 1\n";
+        let shown: Vec<String> = verdict_lines(log).collect();
+        assert_eq!(shown.len(), 4, "{shown:?}");
+        assert!(shown[0].contains("a.rs:1") && shown[1].contains("b.rs:2") && shown[3] == "END 1");
+    }
 
     #[test]
     fn gates_reads_each_form_of_its_words_and_refuses_any_other() {

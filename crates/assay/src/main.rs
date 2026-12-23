@@ -22,6 +22,7 @@ mod plan;
 mod settings;
 mod commands;
 mod detached;
+mod mutation;
 mod passes;
 mod selection;
 mod steps;
@@ -38,6 +39,7 @@ use settings::{Kind, Select, Settings, StepSettings};
 use plan::{Fate, GREEN, QUOTA, RED, REFUSED, UNKNOWN};
 use commands::*;
 use detached::*;
+use mutation::*;
 use passes::*;
 use selection::*;
 use steps::*;
@@ -78,6 +80,8 @@ struct Bench {
     front_lock: Option<assay_os::Lock>,
     /// C14: what every command sees while mutants play in the bench's copy (`mutate-env`, the copy's own index).
     copy_env: Vec<(String, String)>,
+    /// C14: true while the mutants play: a command then never sees a caller's git repository.
+    in_copy: bool,
     /// C1 `--again`: `(step, test)` replayed on this pass whatever changed (`plan::again_of`).
     again: Vec<(String, String)>,
     /// C13: this bench's slot among the machine's live benches (`join_machine`); None in unit tests and when no
@@ -94,7 +98,7 @@ struct Bench {
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default() }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default() }
     }
 }
 
@@ -134,7 +138,8 @@ fn shell_with(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String
     env.extend(b.copy_env.iter().cloned());
     // C14: during a mutation every project command (the selector first) knows the broken file.
     env.extend(plan::mutation_env(b.mutation.as_deref()));
-    assay_os::run(&b.s.shell, line, &b.root, &env, Duration::from_millis(limit_ms))
+    let without: &[&str] = if b.in_copy { &assay_git::TIED_VARS } else { &[] };
+    assay_os::run_without(without, &b.s.shell, line, &b.root, &env, Duration::from_millis(limit_ms))
 }
 
 fn load(dir: &Path) -> Result<(PathBuf, State, Settings), String> {
@@ -392,7 +397,7 @@ mod tests {
         // The binary's whole code: main.rs before its tests, then EVERY module it declares (a module left out would
         // hide a `save(` outside the lock): the count of `mod` lines is checked, a new module must be read here.
         let src = include_str!("main.rs");
-        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("old_bench.rs"), include_str!("plan.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
+        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("plan.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
         let code = [&src[..src.find("mod tests {").unwrap()], &modules.concat()].concat();
         let code = code.as_str();
         let declared = src[..src.find("mod tests {").unwrap()].lines().filter(|l| l.starts_with("mod ")).count();
@@ -587,6 +592,12 @@ mod tests {
         assert_eq!(hold(&mut b, "test", "after", 50, 30), crate::plan::Budget::Load, "an overrun beside load sets no mark");
         assert_eq!(b.slow.len(), 1, "an overrun beside load is never SLOW");
         assert_eq!(b.load, vec!["test after (50 ms for 30) beside os install".to_string()]);
+        // C14 (17/12/2026): a mutant's step rebuilds what the mutant broke: its time says nothing of the step's, and
+        // « the bench ends RED » was said by runs that ended 0.
+        b.load_start.clear();
+        b.mutation = Some("x.rs:1 a => b".into());
+        assert_eq!(hold(&mut b, "test", "foreground", 31, 30), crate::plan::Budget::Mutant);
+        assert_eq!((b.slow.len(), b.load.len()), (1, 1), "a mutant's time is neither SLOW nor LOAD");
         let _ = std::fs::remove_dir_all(&d);
     }
 

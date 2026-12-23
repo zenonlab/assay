@@ -126,6 +126,8 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     Choosing the tests of a queue step (`marks test`) is judged against the step's budget too, its time on the
     `selection` line: over = `<step> selection` SLOW (2026-12-23: 17 min of choice, said nowhere; test
     `choosing_the_tests_over_the_steps_budget_is_said_and_ends_red`).
+    A step played by a mutation (C14) is never judged on its time: it rebuilds what the mutant broke; its overrun says
+    `NOT JUDGED:` (test `a_step_at_its_budget_holds_and_one_over_is_slow`).
     Foreign load = every OTHER live assay bench of the machine (each bench, foreground, mutation or queue, holds
     the kernel lock of one of `assay_os::BENCH_SLOTS` slots under `<user state>/benches/` and names its project
     there; slots are never deleted, so space stays bounded), then what the project's `load-check` names; test
@@ -144,7 +146,12 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     that time alone is judged against the step's budget (no step reads a clock of its own). Tests:
     `a_wait_at_the_door_never_makes_a_step_slow`, `no_step_reads_a_clock_beside_the_runs_own`,
     `assay_os::tests::a_wait_the_door_reports_is_taken_off_the_limit`, `…a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them`.
-C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,
+C14 `--mutate <test>`: the test plays in the queue step that OWNS it, the other queue steps and their preparations are not
+    asked; a batch step with `mutation judge` plays first, because it builds what the test plays on, but its red tests
+    never give the verdict (test `a_named_mutation_builds_first_and_only_its_test_judges`); nobody owns it, or its step is not played = a NAMED refusal. Automatic: a mutant one step does not see goes
+    to the next step that can judge it, blind only once every judge missed it (test
+    `a_mutation_reaches_the_step_that_owns_or_sees_the_test`).
+    Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,
     test `a_selector_is_told_the_mutated_file_only_during_a_mutation`; before any mutant, the UNMUTATED BASELINE:
     each file's judging tests play once on the original code, red or unbuilt there = the run is refused, its
     red tests named with their cause (test `a_red_baseline_names_its_tests_and_their_cause`), and
@@ -170,8 +177,10 @@ C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so
     under the marker (`#[cfg(test)]` then `mod name;`: test-only, and every file below it). Mutants play in the
     bench's OWN copy of the tree, never in the working folder (the way a CI checks out a commit): the copy
     (`mutate-copy`, read from the project root when relative, default `mutants` beside the bench state, on the project's own disk) is brought to exactly the tree,
-    rewriting only the files that differ, before the first mutant; its commands see `mutate-env` and the copy's own
-    index (`GIT_INDEX_FILE`); a blind note goes to the working folder's work list; editing the working folder during
+    rewriting only the files that differ, before the first mutant; its commands see `mutate-env`; the copy is a
+    linked worktree with its own git folder (`<copy>.git`: index, detached HEAD), so a command in it, or a repository a
+    test creates, never writes the user's index, their branch or a shared one (test
+    `a_command_in_the_copy_touches_only_the_copys_own_index_and_head`); a blind note goes to the working folder's work list; editing the working folder during
     a run changes nothing (tests `the_copy_becomes_exactly_the_tree_and_rewrites_only_what_differs`,
     `mutants_play_in_one_stable_copy_per_project_never_the_working_folder`). Original kept, put back on EVERY exit
     and at the next entry, in the folder the mutant was written in (state `mutation-where`); a mutation with no

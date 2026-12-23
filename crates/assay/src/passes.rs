@@ -1,4 +1,4 @@
-//! One pass: its detached start, `run`, the bench of steps, the mutation, `play`, the judge of a run.
+//! One pass: its detached start, `run`, the bench of steps, `play`, the judge of a run.
 
 use super::*;
 
@@ -208,144 +208,6 @@ pub(crate) fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<Strin
     play(b, &chosen, &front)
 }
 
-/// C14: ONE mutant per hunk of the change, played one after the other (never two at once: a red could not say
-/// which one it saw), cheapest files first and a file's mutants together (its build stays warm). A mutant seen red
-/// is written to the ledger at once (`mutation-killed`) and never replayed against the same base: an interrupted
-/// run resumes, a rerun after a fix replays only the blind hunks. Every blind hunk is named in ONE run. The proof
-/// is written only when every hunk was seen red, on the tree BEFORE the mutants, and only if that tree did not move.
-pub(crate) fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32, String> {
-    let (base, p) = mutation_plan(b)?;
-    let before = b.tree.clone();
-    // C14: mutants play in the bench's OWN copy of `before`, the way a CI checks out a commit; the working folder
-    // is never written, so editing it during a run changes nothing (2026-12-17, operator: mutating in place is not
-    // how professional tools work). ⚠️ NEVER back to `b.root`: a killed run left mutated code in the user's work.
-    let live = b.root.clone();
-    if p.hunks.is_empty() {
-        return mutate_in_copy(b, chosen, base, p, &before, &live);
-    }
-    let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &b.root, &b.state.path(assay_state::name::MUTANTS));
-    let index = assay_git::sync_copy(&b.root, &before, &copy)?;
-    say(&format!("AUTOMATIC MUTATION: mutants play in the bench's copy {} (the working folder is never written)", copy.display()));
-    b.root = copy;
-    b.copy_env = b.s.mutate_env.clone();
-    b.copy_env.push(("GIT_INDEX_FILE".to_string(), index.display().to_string()));
-    let r = mutate_in_copy(b, chosen, base, p, &before, &live);
-    b.root = live;
-    b.copy_env.clear();
-    let _ = measure(b);
-    r
-}
-
-/// C14: the mutants of `mutate_all`, played with `b.root` = the bench's copy (synced to `before`); `live` = the
-/// working folder, where the work list is written (never the copy: a note there would be lost).
-pub(crate) fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Option<String>, p: assay_mutate::Plan, before: &str, live: &Path) -> Result<i32, String> {
-    let before = before.to_string();
-    for x in &p.bare {
-        say(&format!("NOT JUDGED: hunk at {x} carries no swappable operator (recorded `bare` in the proof)"));
-    }
-    for x in &p.elsewhere {
-        say(&format!("NOT JUDGED HERE: hunk at {x} is built only for another system (recorded `elsewhere`: its bench on that system judges it)"));
-    }
-    if p.hunks.is_empty() {
-        say("AUTOMATIC MUTATION: no line added since the last mutation seen red carries a swappable operator (nothing to break)");
-        // C14: « nothing to break » is a proof too, for THIS tree only (a commit gate reads it).
-        b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&before, &[], &[], &[], &p.bare, &p.elsewhere, None)).map_err(|e| e.to_string())?;
-        return Ok(REFUSED);
-    }
-    let key = base.unwrap_or_default();
-    let mut killed = assay_mutate::ledger_killed(b.state.read(assay_state::name::MUTATION_KILLED).as_deref(), &key);
-    let describe = |m: &assay_mutate::Mutation| format!("{}:{} {} => {}", m.file, m.line, m.from, m.to);
-    let (mut red, mut blind, mut unbuilt) = (vec![], vec![], vec![]);
-    say(&format!("AUTOMATIC MUTATION: {} hunks, one mutant each", p.hunks.len()));
-    // C14: a mutant is seen red only by tests GREEN without it (the unmutated baseline of cargo-mutants): each file's
-    // judging tests play once on the original first (same selection as its mutants: `b.mutation` names the file, the
-    // code is NOT swapped). ⚠️ NEVER remove it: a test red on the original « saw » every mutant (2026-12-21).
-    let hunk_files: Vec<(String, bool)> = p.hunks.iter().filter_map(|h| Some((h.first()?.file.clone(), h.iter().any(|m| killed.contains(&assay_mutate::identity(m)))))).collect();
-    for file in plan::baseline_files(&hunk_files) {
-        say(&format!("\n=== unmutated baseline of {file} (its mutants' tests, on the original code)"));
-        b.mutation = Some(format!("{file}{BASELINE}"));
-        b.mutation_base = Some(before.clone());
-        b.fate = None;
-        b.mutant_tests.clear();
-        play(b, chosen, &Front::Auto(before.clone()))?;
-        if let Some(refusal) = plan::baseline_refusal(&file, b.fate, &b.mutant_tests) {
-            b.mutation = None;
-            say(&format!("\n{refusal}"));
-            return Ok(REFUSED);
-        }
-    }
-    for h in &p.hunks {
-        if let Some(m) = h.iter().find(|m| killed.contains(&assay_mutate::identity(m))) {
-            say(&format!("already seen red against this base: {}", describe(m)));
-            red.push(describe(m));
-            continue;
-        }
-        let mut fate = Fate::Unbuilt;
-        let mut last = String::new();
-        for m in h {
-            last = describe(m);
-            say(&format!("\n=== mutant {last}"));
-            say(&assay_mutate::apply(&b.root, &b.state, m)?);
-            b.mutation = Some(last.clone());
-            b.mutation_base = Some(before.clone());
-            b.fate = None;
-            b.mutant_tests.clear();
-            measure(b)?;
-            let played = play(b, chosen, &Front::Auto(before.clone()));
-            if let Some(x) = assay_mutate::restore(&b.root, &b.state)? {
-                say(&x);
-            }
-            measure(b)?;
-            played?;
-            fate = b.fate.unwrap_or(Fate::Survived);
-            let (record, stop) = plan::after_mutant(fate);
-            if record {
-                killed.push(assay_mutate::identity(m));
-                b.state.write(assay_state::name::MUTATION_KILLED, &assay_mutate::ledger_text(&key, &killed)).map_err(|e| e.to_string())?;
-                red.push(last.clone());
-            }
-            if stop {
-                break;
-            }
-        }
-        match fate {
-            Fate::Survived => blind.push((last, b.mutant_tests.clone())),
-            Fate::Unbuilt => unbuilt.push(last),
-            Fate::Killed => {}
-        }
-    }
-    if b.tree != before {
-        say("\nMUTATION REFUSED: the bench's copy changed during the run (no proof for a tree nobody mutated)");
-        return Ok(REFUSED);
-    }
-    // C14: the proof is written for EVERY run on an unmoved tree, one verdict per hunk: a commit gate refuses the
-    // files of a blind or unbuilt hunk and passes the others. ⚠️ NEVER back to « written only when all are red »:
-    // 2026-12-11, one old blind hunk (dictation) refused a commit of another file (login screen) that was proven.
-    let blind_lines: Vec<String> = blind.iter().map(|(m, _)| m.clone()).collect();
-    b.state.write(assay_mutate::PROOF, &assay_mutate::proof_text(&before, &red, &blind_lines, &unbuilt, &p.bare, &p.elsewhere, Some(&key))).map_err(|e| e.to_string())?;
-    if blind.is_empty() && unbuilt.is_empty() {
-        say(&format!("\nMUTATION SEEN RED: every hunk ({}) is seen by a test; proof written", red.len()));
-        return Ok(GREEN);
-    }
-    say("\nPARTIAL PROOF written: the files of the hunks below cannot be committed; every other file of this tree can");
-    if !blind.is_empty() && !b.s.blind_note.is_empty() {
-        let list = live.join(&b.s.work_list);
-        let mut t = std::fs::read_to_string(&list).unwrap_or_default();
-        for (m, tests) in &blind {
-            t.push_str(&format!("{} {}\n", b.s.work_item, b.s.blind_note.replace("{mutation}", m).replace("{tests}", tests)));
-        }
-        std::fs::write(&list, t).map_err(|e| e.to_string())?;
-    }
-    say(&format!("\nMUTATION BLIND: {} of {} hunks no test sees (write the test that turns each red, then run again: hunks already seen red are not replayed)", blind.len(), p.hunks.len()));
-    for (m, tests) in &blind {
-        say(&format!("   BLIND {m} (played by: {})", if tests.is_empty() { "no test" } else { tests }));
-    }
-    for m in &unbuilt {
-        say(&format!("   UNBUILT {m}: no line of this hunk builds once swapped (fix the project's mutate-swaps)"));
-    }
-    Ok(RED)
-}
-
 /// C19: this queue step has nothing to play: no selected test, none of ITS tests waiting.
 fn queue_idle(b: &mut Bench, q: &StepSettings) -> Result<bool, String> {
     let mine: std::collections::HashSet<String> = universe(b, q)?.into_iter().map(|(c, _)| c.name).collect();
@@ -367,6 +229,18 @@ fn goes_on_without(code: i32, kinds: &[&Kind], i: usize, normal: bool) -> bool {
     normal && code == UNKNOWN && *kinds[i] == Kind::Queue && serves_queue(kinds, i + 1).is_some()
 }
 
+/// C14: a mutant step `i` did not see goes on to the next step that can judge it: blind only once EVERY judge missed
+/// it. 🛑 Paid 2026-12-23: a first queue step without a test for the file ended the run blind, the others never asked.
+/// Automatic mutation only: a named test has ONE judge, its own step.
+fn next_judge(auto: bool, fate: Option<Fate>, judges: &[bool], i: usize) -> bool {
+    auto && fate == Some(Fate::Survived) && judges[i + 1..].contains(&true)
+}
+
+/// C14: can a step of this kind judge a mutant? Every queue step; a batch step that declares `mutation judge`.
+fn can_judge(kind: &Kind, declared: bool) -> bool {
+    *kind == Kind::Queue || declared
+}
+
 /// The steps of one bench (or of one mutant, `front`), in order; the first verdict ends it.
 pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Result<i32, String> {
     report(b);
@@ -382,6 +256,10 @@ pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Re
             idle[i] = queue_idle(b, q)?;
         }
     }
+    if let Front::Named(t) = front {
+        idle = strangers(&owners(b)?, &chosen.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), t)?;
+    }
+    let judges: Vec<bool> = chosen.iter().map(|s| can_judge(&s.kind, s.judges_mutation)).collect();
     let takeover = plan::takeover_at(&kinds, plan::queue_at(&kinds).is_some_and(|q| idle[q]));
     for (i, st) in chosen.iter().copied().enumerate() {
         let serves = serves_queue(&kinds, i);
@@ -395,18 +273,29 @@ pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Re
             }
             b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
         }
+        if idle[i] && matches!(front, Front::Named(_)) {
+            continue;
+        }
         say(&format!("\n== {}", st.name));
         b.load_start = load_now(b);
         let result = match (&st.kind, front) {
-            (Kind::Batch, Front::Normal | Front::Repair) => batch(b, st, b.state.read(assay_state::Name::step(&st.name)?))?,
+            (Kind::Batch, Front::Normal | Front::Repair) => batch(b, st, b.state.read(assay_state::Name::step(&st.name)?), true)?,
             (Kind::Batch, Front::Auto(before)) if st.judges_mutation => {
-                batch(b, st, Some(before.clone()))?
+                batch(b, st, Some(before.clone()), true)?
+            }
+            // C14: it BUILDS what the named test plays on. 🛑 Paid 2026-12-23: skipped here while the deployment only
+            // places what it built (since 2026-12-08), every named mutation of a route ended « programme missing ».
+            (Kind::Batch, Front::Named(_)) if st.judges_mutation => {
+                batch(b, st, b.state.read(assay_state::Name::step(&st.name)?), false)?
             }
             (Kind::Batch, _) => None,
             (Kind::Prepare, _) => prepare(b, st)?,
             (Kind::Queue, f) => queue(b, st, f)?,
         };
         if let Some(c) = result {
+            if next_judge(matches!(front, Front::Auto(_)), b.fate, &judges, i) {
+                continue;
+            }
             // C19: a queue step without a verdict never stops ANOTHER queue step (its target is not theirs): the bench
             // goes on and ends UNKNOWN. A preparation without its target still ends it: what follows needs it.
             if goes_on_without(c, &kinds, i, matches!(front, Front::Normal | Front::Repair)) {
@@ -579,11 +468,22 @@ mod tests {
         assert!(!goes_on_without(UNKNOWN, &k, 2, true), "a preparation without its target: what follows needs it");
         assert!(!goes_on_without(UNKNOWN, &k, 3, true), "no queue step after it");
         assert!(!goes_on_without(UNKNOWN, &k, 0, false), "a mutant's run ends there");
+        assert!(next_judge(true, Some(Fate::Survived), &[true, false, true], 0), "missed here: the next judge is asked");
+        assert!(!next_judge(true, Some(Fate::Survived), &[true, false, false], 0), "no judge left: blind");
+        assert!(!next_judge(true, Some(Fate::Killed), &[true, true], 0), "seen: the run ends");
+        assert!(!next_judge(true, Some(Fate::Unbuilt), &[true, true], 0), "not built: no other step can judge it");
+        assert!(!next_judge(false, Some(Fate::Survived), &[true, true], 0), "a named test: its own step is its one judge");
+        assert_eq!([can_judge(&Kind::Queue, false), can_judge(&Kind::Batch, true), can_judge(&Kind::Batch, false), can_judge(&Kind::Prepare, false)], [true, true, false, false]);
         assert_eq!((serves_queue(&k, 2), serves_queue(&k, 4)), (Some(3), None), "a preparation serves the next queue step");
     }
 
     /// A bench on its own small project: a deployment, a queue step whose target is away, a queue step that plays.
     fn small_bench(name: &str) -> Bench {
+        small_bench_with(name, "")
+    }
+
+    /// `small_bench` with one more step, played before the deployment.
+    fn small_bench_with(name: &str, step: &str) -> Bench {
         let d = std::env::temp_dir().join(format!("assay-play-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -591,7 +491,7 @@ mod tests {
         let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
         let queue = |name: &str, tests: &str, run: &str| format!("step {name}\nkind queue\nselect covers\ntests {tests}\ncovers-tag '# covers:'\nceiling-tag '# seconds:'\nall-word all\nrun {run}\nunknown-code 3\nbudget 60000\nreserve 0\nceiling 1000\nlimit 60000\n");
         let deploy = "step deploy\nkind prepare\nfingerprint echo one\nrun echo x> deployed\nbudget 60000\nlimit 60000\n";
-        let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\nfindings state=off contagion=off mute=off stale=off\ndetach echo\nwork-list todo\nwork-item -\nfirst-rank-budgets 4\n{}{deploy}{}", queue("away", "*.o", "echo checker away&& exit 3"), queue("q", "*.q", "echo assay: a green 1&& echo assay: b green 1"));
+        let conf = format!("shell {shell}\nratio 30\nfull 1\nquota on\nfindings state=off contagion=off mute=off stale=off\ndetach echo\nwork-list todo\nwork-item -\nfirst-rank-budgets 4\n{}{step}{deploy}{}", queue("away", "*.o", "echo checker away&& exit 3"), queue("q", "*.q", "echo assay: a green 1&& echo assay: b green 1"));
         for f in ["a.q", "b.q", "c.o"] {
             std::fs::write(d.join(f), "# covers: x\n# seconds: 1\n").unwrap();
         }
@@ -617,6 +517,81 @@ mod tests {
             b.s.steps.iter_mut().for_each(|s| s.budget_ms = budget);
             played(&mut b, &["q"]);
             assert_eq!(b.slow.iter().chain(&b.load).any(|s| s.starts_with("q selection ")), said, "budget {budget}: {:?} {:?}", b.slow, b.load);
+            let _ = std::fs::remove_dir_all(&b.root);
+        }
+    }
+
+    /// C14 (2026-12-23): a test named for the mutation plays in ITS step only; a mutant one queue step cannot see is
+    /// shown to the next one. Sabotages: the name asked of every step; the run ended at the first blind step.
+    #[test]
+    fn a_mutation_reaches_the_step_that_owns_or_sees_the_test() {
+        let mut b = small_bench("named");
+        let steps = b.s.steps.clone();
+        let all: Vec<&StepSettings> = steps.iter().collect();
+        b.mutation = Some("a".into());
+        assert_eq!(play(&mut b, &all, &Front::Named("a".into())).unwrap(), RED, "green on the broken code: blind");
+        assert_eq!(b.played.iter().map(|o| o.test.as_str()).collect::<Vec<_>>(), ["a", "b"], "its own step played");
+        assert!(b.unknown.is_empty(), "the other queue step was never asked: {:?}", b.unknown);
+        let e = play(&mut b, &all, &Front::Named("z".into())).unwrap_err();
+        assert_eq!(e, "REFUSED: unknown test z");
+        let e = play(&mut b, &all[..1], &Front::Named("a".into())).unwrap_err();
+        assert!(e.starts_with("REFUSED: test a belongs to step q"), "{e}");
+        b.played.clear();
+        b.mutation = Some("x:1 a => b".into());
+        b.mutation_base = Some(b.tree.clone());
+        let base = b.tree.clone();
+        std::fs::write(b.root.join("a.q"), "# covers: x\n# seconds: 2\n").unwrap();
+        measure(&mut b).unwrap();
+        assert_eq!(play(&mut b, &all, &Front::Auto(base)).unwrap(), RED);
+        assert_eq!(b.played.iter().map(|o| o.test.as_str()).collect::<Vec<_>>(), ["a", "b"], "the step that sees the file played");
+        assert_eq!(b.fate, Some(Fate::Survived));
+        let _ = std::fs::remove_dir_all(&b.root);
+    }
+
+    /// A small bench whose batch step builds, judges mutants, and ends as `end` says.
+    fn bench_with_a_build(name: &str, end: &str) -> Bench {
+        let step = format!("step build\nkind batch\nselect covers\ntests *.b\ncovers-tag '# covers:'\nall-word all\nrun echo x> built&& {end}\nmutation judge\nred-word test failed\nunknown-code 3\nbudget 60000\nlimit 60000\n");
+        let mut b = small_bench_with(name, &step);
+        std::fs::write(b.root.join("w.b"), "# covers: x\n").unwrap();
+        measure(&mut b).unwrap();
+        b
+    }
+
+    /// C14: outside `--mutate <test>`, the build step's own tests DO judge: a red ends a normal bench, a green is marked,
+    /// and it kills an automatic mutant. Sabotage: either call told not to judge.
+    #[test]
+    fn the_build_step_judges_a_normal_bench_and_an_automatic_mutant() {
+        for (end, code, marked) in [("exit 0", GREEN, true), ("echo test failed&& exit 1", RED, false)] {
+            let mut b = bench_with_a_build("judges", end);
+            assert_eq!(played(&mut b, &["build"]), code, "{end}");
+            assert_eq!(b.state.read(assay_state::Name::step("build").unwrap()).is_some(), marked, "{end}");
+            let _ = std::fs::remove_dir_all(&b.root);
+        }
+        let mut b = bench_with_a_build("judges", "echo test failed&& exit 1");
+        b.mutation = Some("w.b:1 a => b".into());
+        let base = b.tree.clone();
+        b.mutation_base = Some(base.clone());
+        std::fs::write(b.root.join("w.b"), "# covers: w.b\n").unwrap();
+        measure(&mut b).unwrap();
+        let steps = b.s.steps.clone();
+        assert_eq!(play(&mut b, &steps.iter().collect::<Vec<_>>(), &Front::Auto(base)).unwrap(), GREEN);
+        assert_eq!(b.fate, Some(Fate::Killed), "seen by the build step's tests");
+        let _ = std::fs::remove_dir_all(&b.root);
+    }
+
+    /// C14 (2026-12-23): the batch step that builds plays before the named test; its own red tests never end the run, a
+    /// failed build and an unreachable machine do. Sabotages: the step skipped; its red taken for the verdict.
+    #[test]
+    fn a_named_mutation_builds_first_and_only_its_test_judges() {
+        for (end, code, tests) in [("exit 0", RED, 2), ("echo test failed&& exit 1", RED, 2), ("echo no such crate&& exit 1", RED, 0), ("exit 3", UNKNOWN, 0)] {
+            let mut b = bench_with_a_build("builds", end);
+            let steps = b.s.steps.clone();
+            b.mutation = Some("a".into());
+            assert_eq!(play(&mut b, &steps.iter().collect::<Vec<_>>(), &Front::Named("a".into())).unwrap(), code, "{end}");
+            assert!(b.root.join("built").exists(), "{end}: the build step did not play");
+            assert_eq!(b.played.len(), tests, "{end}");
+            assert_ne!(b.fate, Some(Fate::Killed), "{end}: the build step's tests are not the verdict");
+            assert_eq!(b.state.read(assay_state::Name::step("build").unwrap()), None, "{end}: nothing is marked on broken code");
             let _ = std::fs::remove_dir_all(&b.root);
         }
     }

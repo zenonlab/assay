@@ -294,37 +294,74 @@ pub fn state_key(dir: &Path) -> Option<String> {
     Some(format!("{h:016x}"))
 }
 
+/// The variables that tie git to ONE repository, as a git hook hands them to whatever it starts. A command played in
+/// the bench's copy never sees them (`assay_os::run_without`): the copy has its own git folder.
+pub const TIED_VARS: [&str; 5] = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"];
+
 /// C14: brings `dest` to EXACTLY `tree` of the repository at `root`, the way a CI checks out a commit: the bench
 /// plays its mutants there, never in the working folder (2026-12-17: mutating in place forbade every edit during a
-/// run). Incremental: a persistent index beside it (`<dest>.index`, returned) remembers what was written, so only
-/// files that differ are rewritten (an unchanged file keeps its write time: the build stays warm), files gone from
-/// the tree are removed, a file left modified (a killed mutant) is written back. `dest/.git` points at the real
-/// repository: a command in the copy sees the same history; give it the returned index (`GIT_INDEX_FILE`) so it
-/// never refreshes the user's index with the copy's files. Ignored files (build output) are left alone.
-pub fn sync_copy(root: &Path, tree: &str, dest: &Path) -> Result<std::path::PathBuf, String> {
-    std::fs::create_dir_all(dest).map_err(|e| format!("REFUSED: copy folder {} not created ({e})", dest.display()))?;
-    let gd = {
+/// run). Incremental: its persistent index remembers what was written, so only files that differ are rewritten (an
+/// unchanged file keeps its write time: the build stays warm), files gone from the tree are removed, a file left
+/// modified (a killed mutant) is written back. Ignored files (build output) are left alone.
+/// ⚠️ The copy is a linked worktree in git's own layout: `dest/.git` names `<dest>.git`, which holds ITS index, its
+/// detached HEAD, and `commondir`, the real repository (same objects, same history). NEVER an environment variable
+/// (`GIT_INDEX_FILE`) handed to the commands instead: every repository a project's tests create inherits it and writes
+/// into that one index (2026-12-23: tests green alone, red together on `idx.lock: File exists`, a proof refused).
+/// The links are relative where they can be: Windows and WSL read the same copy.
+pub fn sync_copy(root: &Path, tree: &str, dest: &Path) -> Result<(), String> {
+    let own = std::path::PathBuf::from(format!("{}.git", dest.display()));
+    for d in [dest, own.as_path()] {
+        std::fs::create_dir_all(d).map_err(|e| format!("REFUSED: copy folder {} not created ({e})", d.display()))?;
+    }
+    let name = own.file_name().ok_or_else(|| format!("REFUSED: copy folder {} has no name", dest.display()))?.to_string_lossy().into_owned();
+    let ask = |args: &[&str]| {
         let mut c = git(root);
-        c.args(["rev-parse", "--absolute-git-dir"]);
-        output(c, "rev-parse --absolute-git-dir")?
+        c.args(args);
+        output(c, "rev-parse (copy)")
     };
-    let index = std::path::PathBuf::from(format!("{}.index", dest.display()));
+    // Detached, as a CI checks out: a commit made in the copy never moves the user's branch. No commit yet: its name.
+    let head = ask(&["rev-parse", "--verify", "-q", "HEAD"]).or_else(|_| ask(&["symbolic-ref", "HEAD"]).map(|r| format!("ref: {r}")))?;
+    let common = link_from(&own, &common_dir(root)?);
+    for (file, text) in [(own.join("HEAD"), head), (own.join("commondir"), common), (dest.join(".git"), format!("gitdir: ../{name}"))] {
+        let text = format!("{text}\n");
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&file, text).map_err(|e| format!("REFUSED: {} not written ({e})", file.display()))?;
+        }
+    }
     let at = |args: &[&str]| {
-        let mut c = Command::new("git");
-        c.args(["-c", "safe.directory=*"]).arg(format!("--git-dir={gd}")).arg(format!("--work-tree={}", dest.display()));
-        c.env("GIT_INDEX_FILE", &index).args(args);
+        let mut c = git(dest);
+        TIED_VARS.iter().for_each(|v| {
+            c.env_remove(v);
+        });
+        c.args(args);
         c
     };
     // ⚠️ Refresh FIRST: `read-tree --reset -u` rewrites every entry whose stat moved, even with the same content
     // (seen: a file only touched was rewritten, its build gone cold). Refreshed, only a real difference stays dirty,
     // and `--reset -u` writes it back (a leftover mutant included) with every file the tree changed or removed.
     let _ = at(&["update-index", "-q", "--refresh"]).output();
-    output(at(&["read-tree", "--reset", "-u", tree]), "read-tree (copy)")?;
-    let link = format!("gitdir: {gd}\n");
-    if std::fs::read_to_string(dest.join(".git")).ok().as_deref() != Some(link.as_str()) {
-        std::fs::write(dest.join(".git"), link).map_err(|e| e.to_string())?;
+    output(at(&["read-tree", "--reset", "-u", tree]), "read-tree (copy)").map(|_| ())
+}
+
+/// `to` as seen from the folder `from`: relative when both hang from one root, so a system that names that root
+/// otherwise (a Windows drive under WSL) reads the same link; `to` unchanged when they share none.
+fn link_from(from: &Path, to: &str) -> String {
+    let (Ok(f), Ok(t)) = (std::fs::canonicalize(from), std::fs::canonicalize(to)) else { return to.to_string() };
+    relative(&f, &t).unwrap_or_else(|| to.to_string())
+}
+
+/// The path from the folder `from` to `to`, `/` separated; `None` when they do not start at the same root.
+fn relative(from: &Path, to: &Path) -> Option<String> {
+    let (f, t): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
+    let same = f.iter().zip(&t).take_while(|(a, b)| a == b).count();
+    let root = f.iter().take_while(|c| !matches!(c, std::path::Component::Normal(_))).count();
+    if same < root || root == 0 {
+        return None;
     }
-    Ok(index)
+    let up = f[same..].iter().map(|_| "..".to_string());
+    let down = t[same..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned());
+    let parts: Vec<String> = up.chain(down).collect();
+    Some(if parts.is_empty() { ".".to_string() } else { parts.join("/") })
 }
 
 #[cfg(test)]
@@ -362,6 +399,61 @@ mod tests {
         assert_eq!(tree(&copy, &tmp).unwrap(), t2, "the copy measures as the very tree");
         assert!(live.join("c.txt").exists() && !live.join("b.txt").exists(), "the working folder is untouched");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 2026-12-23: two tests of a project, each `git add` in its OWN new repository, met in the copy's index. The copy
+    /// answers from its git folder alone: a repository born inside or beside it keeps its own index, an `add` or a
+    /// commit in the copy reaches neither the user's index nor their branch, and the history is the same.
+    #[test]
+    fn a_command_in_the_copy_touches_only_the_copys_own_index_and_head() {
+        let d = std::env::temp_dir().join(format!("assay-copy-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (live, born) = (d.join("live"), d.join("born"));
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::create_dir_all(&born).unwrap();
+        let g = |dir: &Path, args: &[&str]| {
+            let o = git(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap();
+            assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        g(&live, &["init", "-q"]);
+        std::fs::write(live.join("a"), "a1").unwrap();
+        g(&live, &["add", "-A"]);
+        g(&live, &["commit", "-qm", "one"]);
+        let (head, index) = (g(&live, &["rev-parse", "HEAD"]), std::fs::read(live.join(".git/index")).unwrap());
+        for copy in [live.join(".git/assay/mutants"), d.join("beside")] {
+            sync_copy(&live, &g(&live, &["rev-parse", "HEAD^{tree}"]), &copy).unwrap();
+            assert_eq!(g(&copy, &["rev-parse", "HEAD"]), head, "the same history");
+            assert_eq!(g(&copy, &["status", "--porcelain"]), "", "the copy is clean against its own index");
+            let own = std::fs::canonicalize(format!("{}.git", copy.display())).unwrap();
+            assert_eq!(std::fs::canonicalize(g(&copy, &["rev-parse", "--absolute-git-dir"])).unwrap(), own);
+            assert!(!std::fs::read_to_string(own.join("commondir")).unwrap().contains(':'), "a link both systems read");
+            let before = std::fs::read(own.join("index")).unwrap();
+            g(&born, &["init", "-q"]);
+            std::fs::write(born.join("b"), "b").unwrap();
+            g(&born, &["add", "-A"]);
+            assert_eq!(std::fs::read(own.join("index")).unwrap(), before, "a repository of a test keeps its own index");
+            std::fs::write(copy.join("new"), "n").unwrap();
+            g(&copy, &["add", "-A"]);
+            g(&copy, &["commit", "-qm", "in the copy"]);
+            assert_eq!(g(&live, &["rev-parse", "HEAD"]), head, "the user's branch never moves");
+            assert_eq!(std::fs::read(live.join(".git/index")).unwrap(), index, "the user's index is never written");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_link_is_relative_only_under_one_root() {
+        let r = |a: &str, b: &str| relative(Path::new(a), Path::new(b));
+        assert_eq!(r("/p/.git/assay/m.git", "/p/.git").as_deref(), Some("../.."));
+        assert_eq!(r("/w/p-mutants.git", "/w/p/.git").as_deref(), Some("../p/.git"));
+        assert_eq!(r("/p", "/p").as_deref(), Some("."));
+        assert_eq!(r("p", "q"), None, "no root: nothing to hang from");
+        #[cfg(windows)]
+        {
+            let on = |drive: char| format!("{drive}:/a");
+            assert_eq!(r(&on('x'), &on('y')), None, "another drive");
+        }
     }
 
     /// One batch reads what one `show` per file read, in order, an absent path empty. Sabotage: the size or the

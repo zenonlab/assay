@@ -186,14 +186,14 @@ pub fn load_beside(start: &str, end: &str) -> Vec<String> {
     start.lines().chain(end.lines()).map(str::trim).filter(|l| !l.is_empty() && seen.insert(*l)).map(str::to_string).collect()
 }
 
-/// A step's time against its budget (C13): held, over it beside foreign load (LOAD: not judged), or over it (SLOW).
-/// 🛑 ONE verdict carries both the mark and the words' label (19/12/2026: `hold` said `LOAD:` but its words were
-/// printed `SLOW <step> said:`, and a project reading `^SLOW` called an excused overrun red).
+/// A step's time against its budget (C13): held, over it beside foreign load (LOAD: not judged), over it (SLOW), or a
+/// mutant's (never judged). 🛑 ONE verdict carries the mark and the words' label (19/12/2026: `LOAD:` said `SLOW` words).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {
     Held,
     Load,
     Slow,
+    Mutant,
 }
 
 impl Budget {
@@ -204,7 +204,7 @@ impl Budget {
     /// The prefix every line about an overrun carries: `LOAD` (excused, not judged) or `SLOW` (the alarm); none held.
     pub fn label(self) -> Option<&'static str> {
         match self {
-            Budget::Held => None,
+            Budget::Held | Budget::Mutant => None,
             Budget::Load => Some("LOAD"),
             Budget::Slow => Some("SLOW"),
         }

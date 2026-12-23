@@ -21,3 +21,11 @@ incremental = true
 # (rendering, parsing) is several times faster. `stack check` requires it (stack-plan dev_libraries).
 [profile.dev.package."*"]
 opt-level = 3
+
+# Our two pure libraries that the brute forces run millions of times (20 000 cases each): optimised, or one test
+# alone holds 6.5 s of the suite's 9 (2026-12-23). They change rarely; the other crates stay debug.
+[profile.dev.package.assay-mutate]
+opt-level = 2
+
+[profile.dev.package.assay-select]
+opt-level = 2

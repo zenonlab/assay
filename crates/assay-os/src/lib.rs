@@ -151,7 +151,15 @@ pub fn cut_line(limit_ms: u64, elapsed_ms: u64, waited_ms: u64) -> String {
 /// Runs `line` in `dir` through `shell`, stopping its tree after `limit`. Input closed (a test never
 /// waits on a keyboard). Output read by threads, so a chatty test never blocks on a full pipe.
 pub fn run(shell: &[String], line: &str, dir: &Path, env: &[(String, String)], limit: Duration) -> Result<Ran, String> {
+    run_without(&[], shell, line, dir, env, limit)
+}
+
+/// `run`, the variables named in `without` kept from the command (then `env` applies: what it names wins).
+pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, env: &[(String, String)], limit: Duration) -> Result<Ran, String> {
     let mut c = command(shell, line)?;
+    without.iter().for_each(|v| {
+        c.env_remove(v);
+    });
     c.current_dir(dir).envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut c);
     let mut report = WaitReport::name(&mut c);
@@ -600,6 +608,16 @@ mod tests {
     fn a_run_reports_code_output_and_time() {
         let _s = serial();
         let d = std::env::temp_dir();
+        // CARGO_MANIFEST_DIR: given by cargo to every test it runs, so this test's caller always has it.
+        let var = "CARGO_MANIFEST_DIR";
+        assert!(std::env::var(var).is_ok(), "this test needs {var} from its caller");
+        let seen = |without: &[&str], env: &[(String, String)]| {
+            let line = if cfg!(windows) { format!("if defined {var} (echo seen %{var}%) else (echo hidden)") } else { format!("if test -n \"${var}\"; then echo seen ${var}; else echo hidden; fi") };
+            run_without(without, &sh(), &line, &d, env, Duration::from_secs(20)).unwrap().output
+        };
+        assert!(seen(&[], &[]).starts_with("seen"), "a caller's variable reaches the command");
+        assert!(seen(&[var], &[]).starts_with("hidden"), "a variable kept from the command never reaches it");
+        assert!(seen(&[var], &[(var.into(), "given".into())]).starts_with("seen given"), "what the run names wins");
         let r = run(&sh(), "echo hello && exit 3", &d, &[("ASSAY_X".into(), "1".into())], Duration::from_secs(20)).unwrap();
         assert_eq!(r.code, Some(3));
         assert!(!r.timed_out);
