@@ -185,11 +185,20 @@ pub(crate) struct TreeFacts<'a> {
 }
 
 impl TreeFacts<'_> {
-    fn command(&self, line: &str) -> Option<String> {
+    fn command(&self, line: &str, env: Vec<(String, String)>) -> Option<String> {
         let line = line.replace("{root}", &self.b.root.display().to_string()).replace("{tree}", &self.b.tree);
-        let env = vec![("ASSAY_BASE".to_string(), self.base.unwrap_or_default().to_string())];
         shell_with(self.b, &line, self.st.limit_ms, env).ok().filter(|r| r.ok()).map(|r| r.output)
     }
+}
+
+/// An answer that depends on `key` alone is asked once: `kept` holds the last one (one entry, never a growing store).
+pub(crate) fn once<T: Clone>(kept: &std::cell::RefCell<Option<(String, T)>>, key: String, ask: impl FnOnce() -> T) -> T {
+    let had = kept.borrow().as_ref().filter(|k| k.0 == key).map(|k| k.1.clone());
+    had.unwrap_or_else(|| {
+        let said = ask();
+        *kept.borrow_mut() = Some((key, said.clone()));
+        said
+    })
 }
 
 impl assay_select::rules::Facts for TreeFacts<'_> {
@@ -197,7 +206,10 @@ impl assay_select::rules::Facts for TreeFacts<'_> {
         // Outside a pass (`assay select`: no base) the project's coverage command never runs: it reads the state a
         // pass owns, and a query must not write it. `None` = everything, like a selector given no tree.
         self.base.filter(|b| !b.is_empty())?;
-        self.command(self.coverage.as_deref()?)
+        // WARNING: about the TREE, so asked ONCE per tree and told no base: the selector runs once per distinct base,
+        // and one project's map took minutes each time, 17 min before its first test (2026-12-23).
+        let line = self.coverage.as_deref()?;
+        once(&self.b.coverage_said, format!("{} {line}", self.b.tree), || self.command(line, vec![]))
     }
     fn texts(&self, paths: &[String]) -> Option<Vec<Option<String>>> {
         let ids: Vec<Option<&String>> = paths.iter().map(|p| self.ids.get(p)).collect();
@@ -218,7 +230,7 @@ impl assay_select::rules::Facts for TreeFacts<'_> {
         self.b.steps.split_whitespace().map(str::to_string).collect()
     }
     fn fresh(&self) -> bool {
-        self.check.as_deref().is_some_and(|c| self.command(c).is_some())
+        self.check.as_deref().is_some_and(|c| self.command(c, vec![("ASSAY_BASE".to_string(), self.base.unwrap_or_default().to_string())]).is_some())
     }
 }
 
@@ -277,8 +289,9 @@ pub(crate) fn names_of(tests: &[(Covered, Option<u64>)]) -> Vec<String> {
 
 /// C1 `marks test`: the tests whose OWN last green saw a change they can see (the step's selector, run once per
 /// distinct base, never once per test), plus the tests never green. Decision: `assay_select::groups_by_base` and
-/// `chosen_in_group` (pure, tested); here only the selector calls.
-pub(crate) fn per_test_selection(b: &Bench, st: &StepSettings, tests: &[String], step_mark: Option<&str>) -> Result<Vec<String>, String> {
+/// `chosen_in_group` (pure, tested); here only the selector calls, and the time choosing took (judged by the caller).
+pub(crate) fn per_test_selection(b: &Bench, st: &StepSettings, tests: &[String], step_mark: Option<&str>) -> Result<(Vec<String>, u64), String> {
+    let start = std::time::Instant::now();
     let marks = assay_select::marks_of(&b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default(), &st.name);
     let groups = assay_select::groups_by_base(tests, &marks, step_mark);
     let (mut out, open) = assay_select::bounded_groups(groups, &b.tree, st.marks_bases);
@@ -287,8 +300,9 @@ pub(crate) fn per_test_selection(b: &Bench, st: &StepSettings, tests: &[String],
         let choice = select(b, st, Some(&base))?;
         out.extend(assay_select::chosen_in_group(&members, &choice));
     }
-    say(&format!("selection (marks test): {} of {} tests, {calls} selector call(s)", out.len(), tests.len()));
-    Ok(out)
+    let ms = start.elapsed().as_millis() as u64;
+    say(&format!("selection (marks test): {} of {} tests, {calls} selector call(s), {ms} ms", out.len(), tests.len()));
+    Ok((out, ms))
 }
 
 /// C1 `marks test`: the tests in `now_green` take this tree as their own last green, those in `now_red` lose
@@ -365,6 +379,33 @@ mod tests {
         assert!(queue_owners(&steps, &|_| Err("tree unreadable".into())).is_err(), "unreadable is refused, never empty");
         let twice = queue_owners(&steps, &|_| Ok(vec!["same".into()])).unwrap_err();
         assert!(twice.contains("same") && twice.contains("models") && twice.contains("vm"), "one name, one step: {twice}");
+    }
+
+    /// Paid 2026-12-23: 12 bases = the project's coverage map read 12 times, 17 min before the first test.
+    #[test]
+    fn coverage_is_asked_once_per_tree_whatever_the_bases() {
+        use assay_select::rules::Facts;
+        let d = std::env::temp_dir().join(format!("assay-coverage-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (shell, line) = if cfg!(windows) { ("cmd /C", "echo %ASSAY_BASE%>> asked& echo 01-a") } else { ("sh -c", "echo \"$ASSAY_BASE\" >> asked; echo 01-a") };
+        let mut s = settings::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
+        s.shell = shell.split(' ').map(String::from).collect();
+        let st = s.steps[0].clone();
+        let mut b = Bench::new(d.clone(), State::new(&d).unwrap(), s);
+        b.tree = "t1".into();
+        let ask = |b: &Bench, base: &str| {
+            let facts = TreeFacts { b, st: &st, base: Some(base), files: vec![], ids: Default::default(), coverage: Some(line.into()), check: None, tests: Default::default() };
+            facts.coverage().map(|o| o.trim().to_string())
+        };
+        assert_eq!((ask(&b, "B1"), ask(&b, "B2")), (Some("01-a".into()), Some("01-a".into())));
+        let asked = std::fs::read_to_string(d.join("asked")).unwrap();
+        assert!(asked.lines().count() == 1 && !asked.contains("B1"), "asked once, told no base: {asked:?}");
+        assert_eq!(ask(&b, ""), None, "outside a pass the map is never read");
+        b.tree = "t2".into();
+        assert_eq!(ask(&b, "B1"), Some("01-a".into()));
+        assert_eq!(std::fs::read_to_string(d.join("asked")).unwrap().lines().count(), 2, "another tree is asked again");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -110,6 +110,9 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     unless foreign load is beside it (`assay_queue::regressed`, test
     `a_test_slower_than_its_baseline_by_more_than_the_percent_is_named`). A slow step does not set its mark; its last 5 lines are said as `SLOW <step> said: <line>` (`plan::slow_words`), bench lines like the SLOW line; beside foreign load they say `LOAD <step> said:`, and a green file step over its plan says `LOAD:` or `SLOW:` by the same verdict (`plan::Budget`, one label for every line of one overrun; tests `only_a_step_over_its_budget_says_its_words`, `a_green_step_over_its_plan_is_measured_again_a_red_one_never_timed`). A queue step is judged against what
     its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
+    Choosing the tests of a queue step (`marks test`) is judged against the step's budget too, its time on the
+    `selection` line: over = `<step> selection` SLOW (2026-12-23: 17 min of choice, said nowhere; test
+    `choosing_the_tests_over_the_steps_budget_is_said_and_ends_red`).
     Foreign load = every OTHER live assay bench of the machine (each bench, foreground, mutation or queue, holds
     the kernel lock of one of `assay_os::BENCH_SLOTS` slots under `<user state>/benches/` and names its project
     there; slots are never deleted, so space stays bounded), then what the project's `load-check` names; test
@@ -388,7 +391,8 @@ C34 RULES: a step's `select rules <file>` decides its selection from the project
     bench's tree (never a selector script of the project). Each changed path meets the FIRST `path` rule whose
     pattern matches (`{unit}` = one segment that must be a unit read by `units`), else `default` (none = all).
     Actions: skip, all, unit, covers (test headers), covers-as, test (itself), smoke (plus every all-word test),
-    coverage (the project's coverage command; failed or the all-word = everything), callers sh|slint (declarations
+    coverage (the project's coverage command, about the TREE: asked once per tree whatever the number of bases, told
+    no base, test `coverage_is_asked_once_per_tree_whatever_the_bases`; failed or the all-word = everything), callers sh|slint (declarations
     around the changed lines, from git's `-U0` hunks; no base or a line outside every declaration = everything).
     During a mutation, `owner-format` names the Cargo package owning the mutated file (exact root, longest module
     folder, then the module tree), unless the rules `skip` the mutated path (a package outside the workspace:

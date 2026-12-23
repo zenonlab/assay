@@ -83,12 +83,14 @@ struct Bench {
     /// C13: this bench's slot among the machine's live benches (`join_machine`); None in unit tests and when no
     /// slot could be taken (said).
     machine: Option<assay_os::MachineBench>,
+    /// C34: the project's coverage answer for the tree under test (`selection::once`), asked once whatever the bases.
+    coverage_said: std::cell::RefCell<Option<(String, Option<String>)>>,
 }
 
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![], machine: None }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![], machine: None, coverage_said: Default::default() }
     }
 }
 

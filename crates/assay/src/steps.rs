@@ -244,7 +244,12 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
             // ⚠️ The refusal NAMES the mutant, like the blind case above: an unnamed one left the hunk unknown (13/12/2026).
             Choice::All => return Err(plan::selects_all_refusal(b.mutation.as_deref())),
         },
-        _ if st.per_test_marks => per_test_selection(b, st, &names_of(&tests), mark.as_deref())?,
+        _ if st.per_test_marks => {
+            let (chosen, ms) = per_test_selection(b, st, &names_of(&tests), mark.as_deref())?;
+            // C13: choosing the tests never costs more than the step's own budget, and never silently.
+            hold(b, &st.name, "selection", ms, st.budget_ms);
+            chosen
+        }
         _ => match select(b, st, mark.as_deref())? {
             Choice::All => tests.iter().map(|(c, _)| c.name.clone()).collect(),
             Choice::These(n) => n,

@@ -592,6 +592,20 @@ mod tests {
         play(b, &chosen, &Front::Normal).unwrap()
     }
 
+    /// C13 (2026-12-23): 17 min spent choosing the tests, no line said it. Sabotage: the hold of the selection dropped.
+    #[test]
+    fn choosing_the_tests_over_the_steps_budget_is_said_and_ends_red() {
+        for (budget, said) in [(0, true), (600_000, false)] {
+            let mut b = small_bench(&format!("choice-{budget}"));
+            // A mark on another tree (git's empty one): one selector call, a git at least, never 0 ms.
+            b.state.write(assay_state::name::TEST_MARKS, "q a 4b825dc642cb6eb9a060e54bf8d69288fbee4904").unwrap();
+            b.s.steps.iter_mut().for_each(|s| s.budget_ms = budget);
+            played(&mut b, &["q"]);
+            assert_eq!(b.slow.iter().chain(&b.load).any(|s| s.starts_with("q selection ")), said, "budget {budget}: {:?} {:?}", b.slow, b.load);
+            let _ = std::fs::remove_dir_all(&b.root);
+        }
+    }
+
     /// C19: no deployment for a queue step that has nothing to play; one waiting test of ITS own is enough to deploy.
     #[test]
     fn a_deployment_waits_for_a_queue_step_that_has_something_to_play() {
