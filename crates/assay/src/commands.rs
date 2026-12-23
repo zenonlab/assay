@@ -132,11 +132,15 @@ pub(crate) fn next(dir: &Path) -> i32 {
     }
 }
 
+/// Characters kept of one verdict line. 🛑 The CAUSE of a refusal ends its line (what a cut run still ran): at 400 the
+/// line stopped right before it (2026-12-23, two proofs refused for a day with nothing named).
+const VERDICT_CHARS: usize = 1500;
+
 /// What `assay status` shows of an ended bench: its verdict lines, and every hunk a mutation could not prove (2026-12-23:
 /// « 3 of 12 hunks no test sees » named none, the proof file had to be opened).
 fn verdict_lines(log: &str) -> impl Iterator<Item = String> + '_ {
     let shown = ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION", "   BLIND ", "   UNBUILT ", "STOPPED"];
-    log.lines().filter(move |l| shown.iter().any(|p| l.starts_with(p))).map(|l| l.chars().take(400).collect())
+    log.lines().filter(move |l| shown.iter().any(|p| l.starts_with(p))).map(|l| l.chars().take(VERDICT_CHARS).collect())
 }
 
 pub(crate) fn status(dir: &Path) -> i32 {
@@ -534,6 +538,12 @@ mod tests {
         let shown: Vec<String> = verdict_lines(log).collect();
         assert_eq!(shown.len(), 4, "{shown:?}");
         assert!(shown[0].contains("a.rs:1") && shown[1].contains("b.rs:2") && shown[3] == "END 1");
+    }
+
+    #[test]
+    fn the_cause_that_ends_a_verdict_line_is_shown() {
+        let cause = format!("MUTATION REFUSED: {}, still running: rustc", "w".repeat(900));
+        assert!(verdict_lines(&cause).next().unwrap().ends_with("rustc"), "the cause ends the line");
     }
 
     /// 2026-12-20: an agent waiting for a proof had no event to wait on and polled. Sabotages: a red run answered green,

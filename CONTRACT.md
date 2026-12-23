@@ -534,6 +534,11 @@ C37 MODELS: a protocol shared between processes (a lock, a state rewritten by se
     `the_checker_is_fetched_once_and_only_with_its_pinned_content`,
     `an_unknown_part_is_said_unknown_never_red_and_the_rest_still_plays`,
     `a_lock_taken_in_code_no_model_covers_is_red_and_a_dead_cover_too`.
+C38 PROVEN TREE: `assay proven` judges HEAD's tree and plays nothing: exit 0 when every test of every queue step has a
+    green that still holds, 1 with `NOT PROVEN <step>: <tests>` (never green, red since, waiting, or able to see a
+    change made after its own last green), 2 when it cannot judge (no commit, no queue step). Same marks, same selector
+    as a run (C1): what it names is what the next run plays. The folder's uncommitted work is not judged. A publication
+    asks it (forge F26). Test: `a_committed_tree_is_proven_only_when_no_test_waits_for_a_verdict`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

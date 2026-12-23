@@ -3,11 +3,12 @@
 # regression in lost time ». A new dependency between crates widens a line, and the test turns red: write the new
 # line ONLY with its reason on the line above (`# why: ...`), never to make it pass.
 # <changed path> => <crate names that play, sorted> | all | none
-crates/assay-state/src/lib.rs => assay assay-mutate assay-queue assay-quota assay-state
+# why: assay-gates reads « what is test code » through assay-mutate (network-rest, 2026-12-23), which reads the state.
+crates/assay-state/src/lib.rs => assay assay-gates assay-mutate assay-queue assay-quota assay-state
 crates/assay-os/src/lib.rs => assay assay-os
 crates/assay-select/src/lib.rs => assay assay-select
 crates/assay-json/src/lib.rs => assay assay-agent assay-json
-crates/assay-mutate/src/lib.rs => assay assay-mutate
+crates/assay-mutate/src/lib.rs => assay assay-gates assay-mutate
 crates/assay/src/main.rs => assay
 README.md => none
 Cargo.lock => all

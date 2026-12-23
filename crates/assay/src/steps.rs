@@ -93,10 +93,12 @@ use crate::plan::red_lines;
 
 /// The red tests of one run, each with its cause, for the line that refuses a run (C14). 🛑 NEVER a red without its test:
 /// 2026-12-22, « the tests that judge main.rs are RED » named none, and the same tests were green a minute later.
-fn reds_said(outcomes: &[Outcome]) -> String {
+/// 2026-12-23: a run cut at its limit names no red test; the line then says HOW it ended and its last word, else a
+/// machine short of memory reads as a red code.
+fn reds_said(outcomes: &[Outcome], ended: &str, output: &str) -> String {
     let red = outcomes.iter().filter(|o| o.verdict == Verdict::Red);
     let said: Vec<String> = red.map(|o| format!("{} after {} ms ({})", o.test, o.millis, if o.message.is_empty() { "no message" } else { &o.message })).collect();
-    if said.is_empty() { "no test named itself red (the runner's exit code did)".into() } else { said.join("; ") }
+    if said.is_empty() { format!("no test named itself red, the run ended by {ended}; its last word: {}", unknown_cause(output)) } else { said.join("; ") }
 }
 
 /// C14: a mutant seen red, `reds` = by what. Its proof is written by `mutate_all` once EVERY hunk is judged, never here.
@@ -405,7 +407,7 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
                 }
                 Fate::Killed => {
                     say(&format!("{} ({m}, played by {})", fate_label(&m, &Fate::Killed), front.join(" ")));
-                    seen_red(b, reds_said(&outcomes))?;
+                    seen_red(b, reds_said(&outcomes, &cause_of(&r, st.limit_ms), &r.output))?;
                     return Ok(Some(GREEN));
                 }
                 Fate::Survived => {
@@ -615,8 +617,10 @@ mod tests {
     #[test]
     fn a_red_baseline_names_its_tests_and_their_cause() {
         let o = plan::outcomes("assay: door red 9012\nassay: config green 12\nassay: slow red 40\nassay-red: door panicked at door.rs:12");
-        assert_eq!(reds_said(&o), "door after 9012 ms (panicked at door.rs:12); slow after 40 ms (no message)");
-        assert!(reds_said(&plan::outcomes("assay: config green 12")).starts_with("no test named itself red"));
+        assert_eq!(reds_said(&o, "exit code 1", ""), "door after 9012 ms (panicked at door.rs:12); slow after 40 ms (no message)");
+        let cut = "assay: config green 12\nforge: waiting at the door";
+        let said = reds_said(&plan::outcomes(cut), "time limit 60000 ms reached", cut);
+        assert!(said.contains("time limit 60000 ms reached") && said.contains("waiting at the door"), "{said}");
     }
 
     #[test]

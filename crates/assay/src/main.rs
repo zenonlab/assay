@@ -3,6 +3,7 @@
 //!                                                     3 unknown, 4 quota refusal: C15)
 //!   assay start [run options]                         the bench detached, log in the state directory
 //!   assay status                                      verdict, reds, ORDER and END of the detached bench
+//!   assay proven                                      every test's green still holds for HEAD, or which do not (C38)
 //!   assay stop                                        ends the detached bench and every program it started (C31)
 //!   assay background <root> <step>                    plays the background queue (started by `run`;
 //!                                                     the root is passed: `plan::detached_args`)
@@ -25,6 +26,7 @@ mod commands;
 mod detached;
 mod mutation;
 mod passes;
+mod proven;
 mod selection;
 mod steps;
 
@@ -236,6 +238,8 @@ fn main() {
         Some("wait") => wait(&dir, &args[1..]),
         // C30: a verdict is asked by test AND tree, never read in a log.
         Some("result") => result(&dir, &args[1..]),
+        // C38: does a green still hold for every test of the committed tree (asked before a publication)?
+        Some("proven") => proven::proven(&dir),
         Some("next") => next(&dir),
         Some("background") if args.len() == 3 => background(Path::new(&args[1]), &args[2]),
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
@@ -311,7 +315,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | wait [<seconds>] | result <step> <test> --tree <tree> | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | model <model.tla>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | wait [<seconds>] | result <step> <test> --tree <tree> | proven | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | model <model.tla>...");
             REFUSED
         }
     };
@@ -401,7 +405,7 @@ mod tests {
         // The binary's whole code: main.rs before its tests, then EVERY module it declares (a module left out would
         // hide a `save(` outside the lock): the count of `mod` lines is checked, a new module must be read here.
         let src = include_str!("main.rs");
-        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("plan.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
+        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("plan.rs"), include_str!("proven.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
         let code = [&src[..src.find("mod tests {").unwrap()], &modules.concat()].concat();
         let code = code.as_str();
         let declared = src[..src.find("mod tests {").unwrap()].lines().filter(|l| l.starts_with("mod ")).count();
