@@ -47,10 +47,19 @@ pub(crate) fn foreground_overrun(b: &mut Bench, step: &str, code: i32, ms: u64, 
     if code != GREEN {
         return;
     }
-    if let Some(label) = hold(b, step, "foreground", ms, allowed_ms).label() {
+    if let Some(label) = hold_judged(b, step, "foreground", ms, allowed_ms).label() {
         say(&format!("{label}: {step} foreground, over their estimate: {}", if over.is_empty() { "none (the plan itself took longer)" } else { over }));
+    }
+}
+
+/// `hold` of a CHECK (batch, file, after): one over its budget is measured again, its mark not set. A deployment
+/// (`prepare`) calls `hold` alone: its mark states what the target holds, slow or not.
+pub(crate) fn hold_judged(b: &mut Bench, step: &str, what: &str, ms: u64, budget: u64) -> plan::Budget {
+    let held = hold(b, step, what, ms, budget);
+    if !held.held() {
         b.remeasure.push(step.to_string());
     }
+    held
 }
 
 /// Budget held or ALARM (C13): the bench goes on and ends RED. Beside foreign load named by `load-check` (at the
@@ -102,9 +111,8 @@ pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> R
     };
     say(&format!("selection: {}", names.as_ref().map(|n| n.join(" ")).unwrap_or_else(|| "all".into())));
     let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, names.as_deref(), &st.test_arg, &st.all_args));
-    let start = Instant::now();
     let r = shell(b, &line, plan::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
-    let ms = start.elapsed().as_millis() as u64;
+    let ms = r.millis;
     let n = st.count_word.as_ref().map(|w| plan::counted(&r.output, w));
     say(&format!("{}({ms} ms)", n.map(|n| format!("{n} tests run ")).unwrap_or_default()));
     if b.mutation.is_some() {
@@ -135,14 +143,12 @@ pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>) -> R
         return Ok(Some(RED));
     }
     let (which, budget) = plan::budget(&r.output, st.budget_ms, &st.exceptions)?;
-    let held = hold(b, &st.name, &which, ms, budget);
+    let held = hold_judged(b, &st.name, &which, ms, budget);
     // A slow batch step names its parts too (18/12/2026: only prepare steps did, a profile 1.2 s over said none).
     if let Some(w) = plan::slow_said(held, &st.name, &r.output) {
         say(&w);
     }
-    if !held.held() {
-        b.remeasure.push(st.name.clone());
-    } else {
+    if held.held() {
         b.state.write(assay_state::Name::step(&st.name)?, &b.tree).map_err(|e| e.to_string())?;
     }
     Ok(None)
@@ -168,9 +174,8 @@ pub(crate) fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, S
     if b.state.read(assay_state::Name::step(&st.name)?).as_deref() == Some(fp.as_str()) {
         return Ok(None);
     }
-    let start = Instant::now();
     let r = shell(b, &plan::remote_line(st.remote.as_deref(), &st.run), plan::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
-    let ms = start.elapsed().as_millis() as u64;
+    let ms = r.millis;
     if unreachable(st, &r) {
         return Ok(Some(UNKNOWN));
     }
@@ -332,9 +337,8 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
     }
     let line = plan::remote_line(st.remote.as_deref(), &plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args));
     b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
-    let start = Instant::now();
     let r = shell_queue(b, st, &line, st.remote.as_deref())?;
-    let ms = start.elapsed().as_millis() as u64;
+    let ms = r.millis;
     print!("{}", r.output);
     // C28: the findings `assay between` said during the run, recalled before the verdict.
     b.findings.extend(assay_findings::lines(&r.output));
@@ -413,7 +417,6 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
     }
     if code != UNKNOWN {
         if let Some(after) = &st.after {
-            let start = Instant::now();
             let log = b.state.path(assay_state::name::PLAYED_TMP);
             std::fs::write(&log, &r.output).map_err(|e| e.to_string())?;
             let a = shell(b, &format!("{after} < \"{}\"", log.display()), st.limit_ms)?;
@@ -422,10 +425,7 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
                 say(&format!("BENCH RED: {} after-step ({after})", st.name));
                 return Ok(Some(RED));
             }
-            let ams = start.elapsed().as_millis() as u64;
-            if !hold(b, &st.name, "after", ams, st.after_budget_ms).held() {
-                b.remeasure.push(st.name.clone());
-            }
+            hold_judged(b, &st.name, "after", a.millis, st.after_budget_ms);
         }
     }
     if code == GREEN && !b.remeasure.contains(&st.name) {
@@ -589,5 +589,48 @@ mod tests {
         assert_eq!(fate_label(&base, &Fate::Killed), "BASELINE RED on the original code");
         assert_eq!(fate_label("crates/a/src/x.rs:3 == => !=", &Fate::Killed), "MUTATION SEEN RED");
         assert_eq!(fate_label("crates/a/src/x.rs:3 == => !=", &Fate::Survived), "MUTATION BLIND");
+    }
+
+    /// C13 (2026-12-23): the VM waited 60 s at the memory door, the door reported it, the limit took it off, and the
+    /// step was still SLOW: each step kind read a clock of its own beside the run's. Sabotage: that clock put back.
+    #[test]
+    fn a_wait_at_the_door_never_makes_a_step_slow() {
+        let d = std::env::temp_dir().join(format!("assay-door-step-{}", std::process::id()));
+        // An open wait since 1970: the whole second the step lasts is a wait.
+        let (shell, run) = if cfg!(windows) {
+            ("cmd /C", "(echo wait t 0)>%ADMIT_WAIT_REPORT% & ping -n 2 127.0.0.1 > NUL")
+        } else {
+            ("sh -c", "echo 'wait t 0' > \"$ADMIT_WAIT_REPORT\"; sleep 1")
+        };
+        let mut s = settings::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
+        s.shell = shell.split(' ').map(String::from).collect();
+        let mut step = s.steps[0].clone();
+        (step.kind, step.fingerprint, step.run) = (settings::Kind::Prepare, Some("echo x".into()), run.into());
+        (step.budget_ms, step.limit_ms, step.remote) = (200, 60_000, None);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut b = Bench::new(d.clone(), State::new(&d).unwrap(), s);
+        assert_eq!(prepare(&mut b, &step), Ok(None));
+        assert!(b.slow.is_empty() && b.load.is_empty(), "the wait was judged as the step's own time: {:?} {:?}", b.slow, b.load);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Sabotage (seen blind by assay's own mutation, 2026-12-23): the `!` of the after-step's hold dropped.
+    #[test]
+    fn a_check_over_its_budget_is_measured_again_and_one_that_held_is_not() {
+        let d = std::env::temp_dir().join(format!("assay-judged-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let s = settings::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
+        let mut b = Bench::new(d.clone(), State::new(&d).unwrap(), s);
+        assert!(hold_judged(&mut b, "vm", "after", 30, 30).held() && b.remeasure.is_empty());
+        assert!(!hold_judged(&mut b, "vm", "after", 31, 30).held());
+        assert_eq!(b.remeasure, ["vm"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// One clock (`Ran::millis`, door waits taken off) for every step kind: a second one here counts the waits again.
+    #[test]
+    fn no_step_reads_a_clock_beside_the_runs_own() {
+        let code = include_str!("steps.rs").split("mod tests").next().unwrap();
+        assert!(!code.contains("Instant") && !code.contains(".elapsed()"), "a step's time is `Ran::millis`");
     }
 }

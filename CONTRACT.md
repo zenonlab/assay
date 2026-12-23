@@ -124,7 +124,9 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     own last words (directives left out), so the bench log names the part that grew. Time a command spent waiting
     at a memory door is not its own: every command gets a fresh `ADMIT_WAIT_REPORT` file (passed across WSL by
     `WSLENV`), and past its limit it goes on while the waits reported so far keep it within limit + waits (the
-    frozen `wait|done <id> <ms>` lines of admit, re-read once a second); its measured time leaves the waits out. Tests:
+    frozen `wait|done <id> <ms>` lines of admit, re-read once a second); its measured time leaves the waits out, and
+    that time alone is judged against the step's budget (no step reads a clock of its own). Tests:
+    `a_wait_at_the_door_never_makes_a_step_slow`, `no_step_reads_a_clock_beside_the_runs_own`,
     `assay_os::tests::a_wait_the_door_reports_is_taken_off_the_limit`, `…a_wait_report_counts_closed_and_open_waits_and_the_limit_grows_by_them`.
 C14 Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,
     test `a_selector_is_told_the_mutated_file_only_during_a_mutation`; before any mutant, the UNMUTATED BASELINE:
