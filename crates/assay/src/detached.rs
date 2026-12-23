@@ -59,6 +59,12 @@ pub(crate) fn each(dir: &Path, args: &[String]) -> i32 {
             unknowns += 1;
             continue;
         }
+        // C35: a green whose output holds a shell's error is hollow (a step never ran): red, named.
+        if let Some(cause) = r.ok().then(|| assay_queue::lane::hollow(&r.output)).flatten() {
+            say(&format!("assay: {name} red {}", r.millis));
+            say(&format!("assay-red: {name} {cause}"));
+            return RED;
+        }
         let green = r.ok();
         for l in plan::each_report(name, green, r.millis, &r.output) {
             say(&l);
@@ -499,3 +505,21 @@ pub(crate) fn body(dir: &Path, log: &str, args: &[String]) -> i32 {
     code
 }
 
+#[cfg(test)]
+mod tests {
+    /// C35: `assay each` never keeps a green whose shell wrote an error (a step that did not run), for every project.
+    #[test]
+    fn each_turns_a_hollow_green_red() {
+        let d = std::env::temp_dir().join(format!("assay-each-hollow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
+        let shell = if cfg!(windows) { "shell cmd /C" } else { "shell sh -c" };
+        let conf = include_str!("../../../assay.conf").lines().map(|l| if l.starts_with("shell ") { shell } else { l }).collect::<Vec<_>>().join("\n");
+        std::fs::write(d.join("assay.conf"), conf).unwrap();
+        let play = |template: &str| super::each(&d, &[template.to_string(), "a".to_string()]);
+        let codes = (play("echo fine {}"), play("echo bash: line 3: {} not here"));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(codes, (super::GREEN, super::RED));
+    }
+}

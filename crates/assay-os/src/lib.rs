@@ -503,6 +503,19 @@ pub fn user_state_dir() -> Option<std::path::PathBuf> {
     var("XDG_STATE_HOME").map(|d| d.join("assay")).or_else(|| home_path().map(|h| h.join(".local/state/assay")))
 }
 
+/// This program's own file, to start it again. 🛑 NEVER `current_exe()` bare: on Linux, once an install has replaced
+/// the running file, the kernel names the old one « <path> (deleted) » (2026-12-23: a bench rebuilt assay at its start,
+/// then started its background queue by that name: no such program, 89 tests never played). The file now at that path
+/// is the one to start.
+pub fn own_exe() -> Result<std::path::PathBuf, String> {
+    std::env::current_exe().map(|p| replaced_exe(p, |q| q.is_file())).map_err(|e| e.to_string())
+}
+
+fn replaced_exe(named: std::path::PathBuf, is_file: impl Fn(&std::path::Path) -> bool) -> std::path::PathBuf {
+    let now = named.to_str().and_then(|n| n.strip_suffix(" (deleted)")).map(std::path::PathBuf::from);
+    now.filter(|p| !is_file(&named) && is_file(p)).unwrap_or(named)
+}
+
 /// The user's home folder: `USERPROFILE` on Windows, `HOME` elsewhere, else what the SYSTEM says of the account.
 /// 🛑 NEVER the variable alone: a systemd service has no `HOME` (2026-12-22: the model checker's jar was « absent » in
 /// a bench run as a service, present by hand; the step was unknown and stopped the whole bench).
@@ -540,6 +553,17 @@ mod tests {
     }
 
     /// C31 (spec/Stop.tla): an ended run keeps its number until it is collected. Sabotage: collecting in place.
+    /// 2026-12-23: a bench whose own binary was replaced while it ran started its queue under a dead name.
+    #[test]
+    fn a_program_replaced_while_it_runs_starts_again_from_its_path() {
+        let p = |s: &str| std::path::PathBuf::from(s);
+        let only = |there: &'static str| move |q: &std::path::Path| q == std::path::Path::new(there);
+        assert_eq!(replaced_exe(p("/bin/assay (deleted)"), only("/bin/assay")), p("/bin/assay"), "the file put in its place");
+        assert_eq!(replaced_exe(p("/bin/assay"), only("/bin/assay")), p("/bin/assay"));
+        assert_eq!(replaced_exe(p("/bin/x (deleted)"), only("/bin/x (deleted)")), p("/bin/x (deleted)"), "a file really named so");
+        assert_eq!(replaced_exe(p("/bin/gone (deleted)"), |_| false), p("/bin/gone (deleted)"), "nothing in its place: the refusal names it");
+    }
+
     #[test]
     fn a_service_without_home_finds_the_home_of_its_account() {
         let p = |s: &str| Some(std::path::PathBuf::from(s));

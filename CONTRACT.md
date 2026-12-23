@@ -83,7 +83,8 @@ C11 Background queue: one test at a time, one background run (kernel lock), yiel
     frozen copy of the bench's tree, so an edit of the working folder never stops it: `plan::copy_root`), its tests kept queued for
     the next bench, a running full suite ended mixed (C12); "queue empty" is never said while tests wait; timestamped,
     capped journal. A run that only waits to switch the hardware off (idle) holds a kernel lock and is
-    ended by the next bench (never left holding the detached slot); a background that cannot start says so, and a
+    ended by the next bench (never left holding the detached slot); it starts from the file NOW at assay's path, even
+    when an install replaced the running one (`assay_os::own_exe`); a background that cannot start says so, and a
     runner that gives no verdict stops its step with the runner's last words in the journal's title (never a mute stop).
     A foreground bench writes `front` only while it holds `front.lock`; the queue removes a `front` whose lock is free
     only while IT holds `front.lock` (busy = a bench took the front since it was read: the queue yields). Model
@@ -403,9 +404,12 @@ C35 LANES: a launcher playing tests on N copies at once asks `assay lane` its de
     `count` (lanes asked, at least 1, never more than the tests), `frozen` (failed or over its ceiling, not unknown,
     long enough: read the copy's journal and replay once), `verdict` (the judge's code first: 1 = red, 2 = skip the
     rest, other = red named; unknown wins; codes 1 and 124 name themselves, 255 = connection lost, any other = named;
-    then too long, then green), `slowest <tag>` (longest gap between timed lines). Pure (`assay_queue::lane`).
+    then too long, then green), `slowest <tag>` (longest gap between timed lines), `hollow` (output on stdin: a
+    green over an error its SHELL wrote, a step that never ran, is HOLLOW: red, named, never kept; `assay each` applies
+    it by itself to every project, without a setting; a killed job's notice is no error). Pure (`assay_queue::lane`).
     Tests: `a_play_is_green_only_when_everything_says_so`, `only_a_long_failed_play_is_suspected_frozen`,
-    `the_slowest_step_is_the_longest_gap_between_timed_lines`, `the_lane_command_answers_each_question_or_refuses_by_name`.
+    `the_slowest_step_is_the_longest_gap_between_timed_lines`, `the_lane_command_answers_each_question_or_refuses_by_name`,
+    `a_shell_error_makes_a_green_hollow_and_a_job_notice_does_not`, `each_turns_a_hollow_green_red`.
 C36 REMOTE: a step says WHERE its command runs. `remote <template>` (read as it is, never in quotes: refused; absent = here) replaces `{run}` by the
     command line (prepare, batch and queue alike) as ONE shell word, so `ssh <host> cd <dir> '&&' {run}` hands the
     remote shell the exact line; its stdout comes back and the verdicts are written HERE by the same code as a local

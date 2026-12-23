@@ -109,17 +109,41 @@ fn tagged(l: &str, tag: &str) -> Option<u64> {
     })
 }
 
-/// Only `slowest` reads its input: any other question never waits on stdin.
-pub fn reads_input(args: &[String]) -> bool {
-    args.first().map(String::as_str) == Some("slowest")
+/// The first error a SHELL wrote in a test's output (`bash: line 459: mkfs.vfat: command not found`, `sh: 3: x: not
+/// found`, any path to that shell, French `ligne`): a step of the test did not run, so what the test says after it
+/// proves nothing. The ONE pattern of the fleet (a launcher asks `assay lane hollow`).
+/// WARNING: a green over such a line is HOLLOW, never kept (2026-12-23: a remote route green with its disk never made).
+/// The notice of a killed job (`bash: line 3:  4567 Killed`) is no error: it starts with a space or a number.
+pub fn shell_error(output: &str) -> Option<&str> {
+    output.lines().map(|l| l.trim_end_matches('\r')).find(|l| {
+        let Some((who, rest)) = l.split_once(": ") else { return false };
+        if !matches!(who.rsplit('/').next(), Some("bash" | "sh" | "dash")) {
+            return false;
+        }
+        let rest = rest.strip_prefix("line ").or_else(|| rest.strip_prefix("ligne ")).unwrap_or(rest);
+        let number = digits(rest);
+        let said = rest[number.len()..].trim_start_matches([' ', '\u{a0}']).strip_prefix(": ");
+        !number.is_empty() && said.and_then(|s| s.chars().next()).is_some_and(|c| c != ' ' && !c.is_ascii_digit())
+    })
 }
 
-/// `assay lane <what> <args>` (stdin read only by `slowest`): the text to print and the exit code, or a refusal.
+/// The cause a hollow green is red for, at most 300 characters of the shell's own line.
+pub fn hollow(output: &str) -> Option<String> {
+    shell_error(output).map(|l| format!("a step did not run: {}", l.chars().take(300).collect::<String>()))
+}
+
+/// Only `slowest` and `hollow` read their input: any other question never waits on stdin.
+pub fn reads_input(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("slowest" | "hollow"))
+}
+
+/// `assay lane <what> <args>` (stdin read only by `slowest` and `hollow`): the text to print and the exit code, or a refusal.
 /// - `count <asked> <tests>` ⇒ the number of copies;
 /// - `frozen <code> <ms> <ceiling-ms> <least-ms>` ⇒ exit 0 when the play may come from a frozen copy, 1 otherwise;
 /// - `verdict <code> <ms> <ceiling-ms> <judge-code> <unknown 0|1>` ⇒ one `cause: …` line per cause, then
 ///   `<green|red|too-long|unknown> <go|skip-rest>`;
-/// - `slowest <tag>` ⇒ `<gap ms> <line>` of the slowest timed step of the output on stdin, nothing (exit 1) if none.
+/// - `slowest <tag>` ⇒ `<gap ms> <line>` of the slowest timed step of the output on stdin, nothing (exit 1) if none;
+/// - `hollow` ⇒ `a step did not run: <line>` when a shell wrote an error in the output on stdin, nothing (exit 1) if none.
 pub fn command(args: &[String], stdin: &str) -> Result<(String, i32), String> {
     fn num<T: std::str::FromStr>(w: &str, what: &str) -> Result<T, String> {
         w.parse().map_err(|_| format!("REFUSED: assay lane: {what} \"{w}\" is not a whole number in range"))
@@ -148,7 +172,11 @@ pub fn command(args: &[String], stdin: &str) -> Result<(String, i32), String> {
             Some((gap, line)) => (format!("{gap} {line}\n"), 0),
             None => (String::new(), 1),
         },
-        _ => return Err("REFUSED: assay lane count <asked> <tests> | frozen <code> <ms> <ceiling-ms> <least-ms> | verdict <code> <ms> <ceiling-ms> <judge-code> <0|1> | slowest <tag>".into()),
+        ["hollow"] => match hollow(stdin) {
+            Some(cause) => (format!("{cause}\n"), 0),
+            None => (String::new(), 1),
+        },
+        _ => return Err("REFUSED: assay lane count <asked> <tests> | frozen <code> <ms> <ceiling-ms> <least-ms> | verdict <code> <ms> <ceiling-ms> <judge-code> <0|1> | slowest <tag> | hollow".into()),
     })
 }
 
@@ -161,7 +189,9 @@ mod tests {
         let c = |w: &str, i: &str| command(&w.split_whitespace().map(str::to_string).collect::<Vec<_>>(), i);
         assert_eq!(c("count 4 2", ""), Ok(("2\n".into(), 0)));
         let w = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-        assert!(reads_input(&w("slowest T")) && !reads_input(&w("count 4 2")) && !reads_input(&[]), "only slowest reads stdin");
+        assert!(reads_input(&w("slowest T")) && !reads_input(&w("count 4 2")) && !reads_input(&[]) && reads_input(&w("hollow")), "only slowest and hollow read stdin");
+        assert_eq!(c("hollow", "ok\nbash: line 4: x: command not found\n"), Ok(("a step did not run: bash: line 4: x: command not found\n".into(), 0)));
+        assert_eq!(c("hollow", "ok\n"), Ok((String::new(), 1)));
         assert_eq!(c("frozen 1 30000 10000 20000", ""), Ok((String::new(), 0)));
         assert_eq!(c("frozen 0 3000 10000 20000", ""), Ok((String::new(), 1)));
         assert_eq!(c("verdict 0 1 10 2 0", ""), Ok(("green skip-rest\n".into(), 0)));
@@ -173,6 +203,37 @@ mod tests {
         for bad in ["", "count 1", "count x 2", "verdict 0 1 10 0 2", "frozen -1 1 1 1", "verdict 256 1 10 0 0", "verdict 0 1 10 -1 0", "frozen 1 1 1", "slowest", "nope"] {
             assert!(c(bad, "").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_shell_error_makes_a_green_hollow_and_a_job_notice_does_not() {
+        for bad in [
+            "bash: line 459: mkfs.vfat: command not found",
+            "bash: ligne 332: $2 : variable sans liaison",
+            "bash: ligne 7\u{a0}: x : commande introuvable",
+            "sh: 3: x: not found",
+            "dash: 12: y: not found\r",
+            "/usr/bin/bash: line 1: z: No such file or directory",
+        ] {
+            assert_eq!(shell_error(&format!("GREEN a\n{bad}\nGREEN b\n")), Some(bad.trim_end_matches('\r')), "{bad}");
+        }
+        for fine in [
+            "bash: line 3:  4567 Killed  cat",
+            "bash: line 3: 4567 Killed",
+            "bash: line 3: ",
+            "bash: line x: y",
+            "bash: warning: y",
+            "fish: 3: x: not found",
+            "a bash: line 3: quoted",
+            "mybash: 3: x",
+            "sh",
+            "sh: 12",
+            "",
+        ] {
+            assert_eq!(shell_error(fine), None, "{fine}");
+        }
+        let long = format!("sh: 1: {}", "x".repeat(500));
+        assert_eq!(hollow(&long).map(|c| c.chars().count()), Some(300 + "a step did not run: ".len()));
     }
 
     #[test]

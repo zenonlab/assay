@@ -3,7 +3,7 @@
 use super::*;
 
 pub(crate) fn exe() -> Result<PathBuf, String> {
-    std::env::current_exe().map_err(|e| e.to_string())
+    assay_os::own_exe()
 }
 
 pub(crate) fn background_start(b: &Bench, step: &str) -> Result<(), String> {
