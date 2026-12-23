@@ -85,7 +85,7 @@ pub fn outcomes(output: &str) -> Vec<Outcome> {
                 _ => continue,
             };
             let Some(millis) = w.get(2).and_then(|m| m.parse().ok()) else { continue };
-            out.push(Outcome { test: w[0].to_string(), verdict, millis, message: String::new() });
+            out.push(Outcome { test: w[0].to_string(), verdict, millis, setup: w.get(3).and_then(|m| m.parse().ok()).unwrap_or(0), message: String::new() });
         }
     }
     for l in output.lines().map(|l| l.trim_end_matches('\r')) {
@@ -834,7 +834,7 @@ mod tests {
     /// Sabotages: `==` of the UNKNOWN test flipped, the queue filter dropped, the red queue left out of `red`.
     #[test]
     fn a_run_writes_the_marks_of_what_it_proved_and_nothing_when_unknown() {
-        let o = |t: &str, v: Verdict| Outcome { test: t.into(), verdict: v, millis: 1, message: String::new() };
+        let o = |t: &str, v: Verdict| Outcome { test: t.into(), verdict: v, millis: 1, setup: 0, message: String::new() };
         let s = |t: &[&str]| t.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let outs = [o("a", Verdict::Green), o("b", Verdict::Red), o("c", Verdict::Unknown)];
         let (g, r) = super::marks_to_write(super::RED, &outs, &s(&["d", "e", "f"]), &s(&["e"]), &s(&["f"])).unwrap();
@@ -852,7 +852,7 @@ mod tests {
     }
     #[test]
     fn the_proof_reads_only_its_own_green_time() {
-        let o = |t: &str, v: Verdict, ms: u64| Outcome { test: t.into(), verdict: v, millis: ms, message: String::new() };
+        let o = |t: &str, v: Verdict, ms: u64| Outcome { test: t.into(), verdict: v, millis: ms, setup: 0, message: String::new() };
         let outs = [o("other", Verdict::Green, 1), o("t", Verdict::Red, 2), o("t", Verdict::Green, 3)];
         assert_eq!(super::green_millis(&outs, "t"), Some(3));
         assert_eq!(super::green_millis(&outs[..2], "t"), None, "a red alone proves nothing");
@@ -1020,9 +1020,9 @@ mod tests {
 
     #[test]
     fn the_runner_protocol_is_read() {
-        let o = outcomes("noise\nassay: 17-a green 8200\nassay: 18-b red 900\nRED stuff\nassay-red: 18-b window missing\nassay: 19-c unknown 0\nassay: bad\n");
+        let o = outcomes("noise\nassay: 17-a green 8200 1100\nassay: 18-b red 900\nRED stuff\nassay-red: 18-b window missing\nassay: 19-c unknown 0\nassay: bad\n");
         assert_eq!(o.len(), 3);
-        assert_eq!((o[0].test.as_str(), o[0].verdict, o[0].millis), ("17-a", Verdict::Green, 8200));
+        assert_eq!((o[0].test.as_str(), o[0].verdict, o[0].millis, o[0].setup, o[1].setup), ("17-a", Verdict::Green, 8200, 1100, 0));
         assert_eq!((o[1].verdict, o[1].message.as_str()), (Verdict::Red, "window missing"));
         assert_eq!(o[2].verdict, Verdict::Unknown);
     }

@@ -132,7 +132,7 @@ fn ranked(r: &Request) -> Vec<(u8, u64, String)> {
 /// `red-keys`, `flaky`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
-    /// `test ms ms ms` (most recent first), measured where the foreground plays; `test away` = never timed there.
+    /// `test ms ms/preparation ms` (most recent first), measured where the foreground plays; `test away` = never timed there.
     pub durations: Vec<String>,
     pub queued: Vec<String>,
     pub queued_red: Vec<String>,
@@ -160,16 +160,18 @@ pub fn over_estimate(mem: &Memory, outcomes: &[Outcome], n: usize) -> String {
 
 /// C13 regression against the BASELINE (assay.conf `regress-percent N`, Perfherder's way): each GREEN test slower
 /// than the longest of its own last greens by more than `percent` %, named `<test> <ms> ms for <baseline>`, worst
-/// first. A test never measured has no baseline: never named. Judged per test, so the requirement grows with
+/// first. 🛑 Judged on the test's OWN time, its preparation taken off both sides (2026-12-23: a VM copy resumed in 2.6 s
+/// instead of 0.2, the hypervisor's doing, two healthy tests named regressed); the plan (C5) keeps the whole. A test never measured has no baseline: never named. Judged per test, so the requirement grows with
 /// the suite (a step total would turn red only because tests were added).
 pub fn regressed(mem: &Memory, outcomes: &[Outcome], percent: u64) -> Vec<String> {
     let mut over: Vec<(u64, String)> = outcomes
         .iter()
         .filter(|o| o.verdict == Verdict::Green)
         .filter_map(|o| {
-            let base = mem.measured(&o.test).into_iter().max()?;
-            (o.millis.saturating_mul(100) > base.saturating_mul(100 + percent))
-                .then(|| (o.millis - base, format!("{} {} ms for {base}", o.test, o.millis)))
+            let own = o.millis.saturating_sub(o.setup);
+            let base = mem.times(&o.test).into_iter().map(|(ms, setup)| ms.saturating_sub(setup)).max()?;
+            (own.saturating_mul(100) > base.saturating_mul(100 + percent))
+                .then(|| (own - base, format!("{} {own} ms for {base}", o.test)))
         })
         .collect();
     over.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -207,14 +209,19 @@ impl Memory {
         self.queued.push(test.to_string());
     }
 
-    /// Last green durations of a test.
+    /// Last green durations of a test, its preparation included: what it costs the pass.
     pub fn measured(&self, test: &str) -> Vec<u64> {
-        self.durations
-            .iter()
-            .rev()
-            .find(|l| key(l) == test)
-            .map(|l| l.split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect())
-            .unwrap_or_default()
+        self.times(test).into_iter().map(|(ms, _)| ms).collect()
+    }
+
+    /// Its last greens as `(whole, preparation)`: a duration is written `ms`, or `ms/preparation` when it had one.
+    fn times(&self, test: &str) -> Vec<(u64, u64)> {
+        let read = |v: &str| match v.split_once('/') {
+            Some((ms, setup)) => Some((ms.parse().ok()?, setup.parse().ok()?)),
+            None => Some((v.parse().ok()?, 0)),
+        };
+        let line = self.durations.iter().rev().find(|l| key(l) == test);
+        line.map(|l| l.split_whitespace().skip(1).filter_map(read).collect()).unwrap_or_default()
     }
 
     /// What the plan reads (C5): the durations measured HERE; a test only ever green on another machine is known, never
@@ -255,8 +262,8 @@ impl Memory {
             self.queued_red.retain(|x| x != t);
             match o.verdict {
                 Verdict::Green => {
-                    let mut line = vec![o.millis.to_string()];
-                    line.extend(self.measured(t).into_iter().take(KEPT_DURATIONS - 1).map(|v| v.to_string()));
+                    let times = [(o.millis, o.setup)].into_iter().chain(self.times(t)).take(KEPT_DURATIONS);
+                    let line: Vec<String> = times.map(|(ms, s)| if s == 0 { ms.to_string() } else { format!("{ms}/{s}") }).collect();
                     self.durations.retain(|l| key(l) != t);
                     self.durations.push(format!("{t} {}", line.join(" ")));
                     let red = self.red_keys.iter().find(|l| {
@@ -424,7 +431,7 @@ mod tests {
     }
 
     fn out(t: &str, verdict: Verdict, ms: u64, message: &str) -> Outcome {
-        Outcome { test: t.into(), verdict, millis: ms, message: message.into() }
+        Outcome { test: t.into(), verdict, millis: ms, setup: 0, message: message.into() }
     }
 
     #[test]
@@ -444,6 +451,24 @@ mod tests {
         assert_eq!(regressed(&m, &outs, 20), vec!["b 9000 ms for 5000", "a 2500 ms for 2000"]);
         assert_eq!(regressed(&m, &outs, 50), vec!["b 9000 ms for 5000"]);
         assert!(regressed(&m, &[out("b", Verdict::Red, 9000, "")], 20).is_empty(), "a red is judged by its verdict");
+    }
+
+    /// Sabotages: the whole time judged against the whole time (a slow copy accuses the test); the preparation not kept
+    /// in the memory (the next baseline is too high, a real regression hides); the plan fed the test's own time.
+    #[test]
+    fn a_slower_preparation_never_makes_a_test_regressed_and_still_counts_in_the_plan() {
+        let with = |ms, setup| Outcome { setup, ..out("a", Verdict::Green, ms, "") };
+        let mut m = Memory::default();
+        m.record(&[with(3000, 1200)], "k", "d", 100);
+        assert_eq!(m.durations, vec!["a 3000/1200"]);
+        assert!(regressed(&m, &[with(7400, 5600)], 50).is_empty(), "1800 ms of test, as before");
+        assert_eq!(regressed(&m, &[with(4000, 1200)], 50), vec!["a 2800 ms for 1800"], "the test itself got slower");
+        m.record(&[with(7400, 5600)], "k", "d", 100);
+        m.record(&[with(1900, 0)], "k", "d", 100);
+        assert_eq!(m.durations, vec!["a 1900 7400/5600 3000/1200"]);
+        assert_eq!(m.measured("a"), vec![1900, 7400, 3000], "the plan reads what the test costs the pass");
+        m.record(&[with(2000, 0)], "k", "d", 100);
+        assert_eq!(m.durations, vec!["a 2000 1900 7400/5600"]);
     }
 
     fn pick(budget: u64, sel: &[&str], queued: &[&str], reds: &[&str], m: &Memory) -> (Vec<String>, Vec<String>) {

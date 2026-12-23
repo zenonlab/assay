@@ -378,7 +378,7 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
             continue;
         }
         // A runner that printed nothing for this test: unknown, back to the queue (never lost, never green).
-        let played = if outcomes.is_empty() { batch.iter().map(|x| Outcome { test: x.clone(), verdict: Verdict::Unknown, millis: 0, message: String::new() }).collect() } else { outcomes };
+        let played = if outcomes.is_empty() { batch.iter().map(|x| Outcome { test: x.clone(), verdict: Verdict::Unknown, millis: 0, setup: 0, message: String::new() }).collect() } else { outcomes };
         // spec/Memory.tla: recorded under state.lock, never over a memory read before the test.
         let marks = with_memory(&b.state, |mem| {
             let marks = mem.record_queue(&played, &b.key, &date(), b.s.red_message_chars, st.queue_elsewhere(), newer(&b));

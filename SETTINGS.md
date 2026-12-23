@@ -102,5 +102,6 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `remote-for` | C36: `all` (default: every run uses `remote`) or `background` (queue step: the detached queue alone runs remotely, the foreground stays here). Refused without `remote`. |
 | `remote-limit` | C36: milliseconds of ONE remote call (required with `remote`, never 0): a remote machine is prepared before it plays, so the step's `limit` would cut it. The detached queue sends all its tests in one call. |
 
-A queue's runner prints `assay: <test> green|red|unknown <ms>` per test played, and `assay-red: <test> <message>`
+A queue's runner prints `assay: <test> green|red|unknown <ms> [<preparation ms>]` per test played (`<ms>` = all it held its
+lane; the preparation, a VM copy for example, is part of it and never a regression of the test), and `assay-red: <test> <message>`
 for the first red line of a test (recalled before the verdict, kept with a flaky test).

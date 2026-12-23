@@ -23,6 +23,8 @@ pub struct Outcome {
     pub test: String,
     pub verdict: Verdict,
     pub millis: u64,
+    /// The part of `millis` spent preparing its place (a VM copy started, thrown away), not testing (C13).
+    pub setup: u64,
     pub message: String,
 }
 

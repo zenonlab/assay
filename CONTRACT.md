@@ -118,7 +118,9 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     (`plan::budget_revision`, test `a_budget_goes_up_only_with_a_new_pareto_proof`). `regress-percent N` (queue):
     a green test slower than its own baseline (longest last green) by more than N % ends the bench RED, named,
     unless foreign load is beside it (`assay_queue::regressed`, test
-    `a_test_slower_than_its_baseline_by_more_than_the_percent_is_named`). A slow step does not set its mark; its last 5 lines are said as `SLOW <step> said: <line>` (`plan::slow_words`), bench lines like the SLOW line; beside foreign load they say `LOAD <step> said:`, and a green file step over its plan says `LOAD:` or `SLOW:` by the same verdict (`plan::Budget`, one label for every line of one overrun; tests `only_a_step_over_its_budget_says_its_words`, `a_green_step_over_its_plan_is_measured_again_a_red_one_never_timed`). A queue step is judged against what
+    `a_test_slower_than_its_baseline_by_more_than_the_percent_is_named`). It judges the test's OWN time: what its runner
+    says it spent preparing its place (4th word of its verdict line) is taken off both sides, and stays in the plan (C5)
+    and in the foreground's budget (`a_slower_preparation_never_makes_a_test_regressed_and_still_counts_in_the_plan`). A slow step does not set its mark; its last 5 lines are said as `SLOW <step> said: <line>` (`plan::slow_words`), bench lines like the SLOW line; beside foreign load they say `LOAD <step> said:`, and a green file step over its plan says `LOAD:` or `SLOW:` by the same verdict (`plan::Budget`, one label for every line of one overrun; tests `only_a_step_over_its_budget_says_its_words`, `a_green_step_over_its_plan_is_measured_again_a_red_one_never_timed`). A queue step is judged against what
     its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
     Choosing the tests of a queue step (`marks test`) is judged against the step's budget too, its time on the
     `selection` line: over = `<step> selection` SLOW (2026-12-23: 17 min of choice, said nowhere; test

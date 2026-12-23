@@ -194,7 +194,7 @@ fn a_recorded_run_equals_the_original_queue_memory_on_twenty_thousand_cases() {
             .map(|_| {
                 let verdict = [Verdict::Green, Verdict::Green, Verdict::Red, Verdict::Unknown][g.below(4)];
                 let w: Vec<&str> = (0..g.below(4)).map(|_| words[g.below(words.len())]).collect();
-                Outcome { test: all[g.below(all.len())].clone(), verdict, millis: 100 * (1 + g.below(90)) as u64, message: w.join(" ") }
+                Outcome { test: all[g.below(all.len())].clone(), verdict, millis: 100 * (1 + g.below(90)) as u64, setup: 0, message: w.join(" ") }
             })
             .collect();
         // A red without a message: the old bench kept « red without a message » whole, assay cuts it to the limit like
@@ -233,7 +233,7 @@ fn the_test_time_counter_equals_the_original_on_twenty_thousand_cases() {
         assert_eq!(balance(s, r, now), old_balance, "case {case}: balance");
         let old_may = if old_balance > 0 { Ok(()) } else { Err(((1 - old_balance) as u64 * ratio + 59) / 60) };
         assert_eq!(may_run(s, r, now).map_err(|e| e.minutes), old_may, "case {case}: refusal and its wait");
-        let outs: Vec<Outcome> = (0..g.below(6)).map(|i| Outcome { test: format!("t{i}"), verdict: [Verdict::Green, Verdict::Red, Verdict::Unknown][g.below(3)], millis: 100 * g.below(900) as u64, message: String::new() }).collect();
+        let outs: Vec<Outcome> = (0..g.below(6)).map(|i| Outcome { test: format!("t{i}"), verdict: [Verdict::Green, Verdict::Red, Verdict::Unknown][g.below(3)], millis: 100 * g.below(900) as u64, setup: 0, message: String::new() }).collect();
         let all = g.chance(20);
         let old_cost: u64 = outs.iter().filter(|o| all || o.verdict == Verdict::Green).map(|o| o.millis / 1000 + u64::from(o.millis % 1000 > 0)).sum();
         assert_eq!(cost(&outs, all), old_cost, "case {case}: cost");

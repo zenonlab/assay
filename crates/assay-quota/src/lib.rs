@@ -111,7 +111,7 @@ mod tests {
     const S: Settings = Settings { ratio: 30, full: 1, enforced: true };
 
     fn o(v: Verdict, ms: u64) -> Outcome {
-        Outcome { test: "t".into(), verdict: v, millis: ms, message: String::new() }
+        Outcome { test: "t".into(), verdict: v, millis: ms, setup: 0, message: String::new() }
     }
 
     #[test]
