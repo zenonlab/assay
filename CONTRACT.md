@@ -407,6 +407,10 @@ C31 STOP: `assay stop` ends the detached bench (`assay start`) with every progra
     `assay wait [<seconds>]` (540 when not said) blocks until that lock is released, never a poll, then says what
     `assay status` says and exits with the run's own code; still running at the limit, or ended without an END = 3
     (unknown). Test `a_wait_ends_with_the_run_and_says_its_own_verdict`.
+    A run ASKED and not begun is neither ended nor dead: `assay start` writes `body.asked` before it starts the body;
+    the body takes its lock, empties the log, then removes that mark. `assay wait`, `status` and `stop` read the mark
+    first: a free lock beside it means "not begun", the log's END is the previous run's. A body that never takes its
+    lock (20 s, declared) is said "never began". Test `a_run_asked_and_not_begun_is_waited_for_never_called_dead`.
     Tests: `stop_ends_only_a_run_written_under_a_held_lock`, `ending_a_tree_ends_the_programs_its_root_started`,
     `a_stop_is_proven_by_the_bodys_end_never_by_the_kills_code`.
 C32 LOCK DISCIPLINE: `assay locks [<script>...]` judges the shell scripts of a project (default: every `*.sh` of the

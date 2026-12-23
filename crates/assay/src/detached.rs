@@ -515,6 +515,8 @@ pub(crate) fn start(dir: &Path, args: &[String]) -> i32 {
             return REFUSED;
         }
     };
+    // C31: until its body holds the lock, this run is "asked": `assay wait` waits for it, never calls it dead.
+    let _ = b.state.write(assay_state::name::BODY_ASKED, "");
     let r = if b.s.detach.first().map(String::as_str) == Some("native") {
         assay_os::detach(&me, &a, &b.root, &b.state.path(assay_state::name::BODY_LOG)).map(|_| ())
     } else {
@@ -526,10 +528,21 @@ pub(crate) fn start(dir: &Path, args: &[String]) -> i32 {
             GREEN
         }
         Err(e) => {
+            let _ = b.state.remove(assay_state::name::BODY_ASKED);
             say(&e);
             REFUSED
         }
     }
+}
+
+/// C31: a body begins: it holds its lock (waiting for the body before it), empties the log, and only THEN takes away
+/// the mark that it was asked. 🛑 NEVER the log before the lock (it would empty the log of the run still going), never
+/// the mark before the log (a waiter would read the previous verdict).
+pub(crate) fn begin(state: &assay_state::State, log: &Path) -> Result<(std::fs::File, assay_os::Lock), String> {
+    let held = assay_os::lock(&state.path(assay_state::name::BODY_LOCK))?;
+    let out = std::fs::File::create(log).map_err(|e| format!("REFUSED: log {} ({e})", log.display()))?;
+    let _ = state.remove(assay_state::name::BODY_ASKED);
+    Ok((out, held))
 }
 
 /// Body of a detached bench: runs it with its output in the log, then writes `END <code>` there.
@@ -538,26 +551,21 @@ pub(crate) fn body(dir: &Path, log: &str, args: &[String]) -> i32 {
         Ok(m) => m,
         Err(_) => return REFUSED,
     };
-    let Ok(out) = std::fs::File::create(log) else { return REFUSED };
-    let Ok(err) = out.try_clone() else { return REFUSED };
     // C31: the body holds its kernel lock for its whole life and writes its run's pid UNDER it: `assay stop` ends
     // that run only while the lock proves it is this one.
-    let state = load(dir).ok().map(|(_, st, _)| st);
-    let held = state.as_ref().and_then(|st| assay_os::lock(&st.path(assay_state::name::BODY_LOCK)).ok());
+    let Ok((_, state, _)) = load(dir) else { return REFUSED };
+    let Ok((out, held)) = begin(&state, Path::new(log)) else { return REFUSED };
+    let Ok(err) = out.try_clone() else { return REFUSED };
     let mut c = std::process::Command::new(me);
     c.arg("run").args(args).current_dir(dir).stdout(out).stderr(err);
     assay_os::own_tree(&mut c);
     let code = match c.spawn() {
         Ok(mut child) => {
-            if let (Some(st), Some(_)) = (&state, &held) {
-                let _ = st.write(assay_state::name::BODY_PID, &child.id().to_string());
-            }
+            let _ = state.write(assay_state::name::BODY_PID, &child.id().to_string());
             // C31 (spec/Stop.tla): the run ends but keeps its number; its pid leaves `body.pid` under `stop.lock`;
             // only then is it collected. NEVER collect first: `assay stop` could end a stranger.
             let _ = assay_os::wait_keeping_number(&mut child);
-            if let Some(st) = &state {
-                forget_run(st);
-            }
+            forget_run(&state);
             child.wait().ok().and_then(|s| s.code()).unwrap_or(REFUSED)
         }
         Err(_) => REFUSED,

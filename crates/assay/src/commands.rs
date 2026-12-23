@@ -21,6 +21,7 @@ pub(crate) fn stop(dir: &Path) -> i32 {
         }
     };
     let lock = state.path(assay_state::name::BODY_LOCK);
+    let_begin(&state, STOP_WAIT);
     // C31 (spec/Stop.tla): the pid is read AND ended under `stop.lock`; released before waiting for the body's end
     // (the body takes it to forget the run: holding it while waiting would wait for ever).
     let stop_lock = assay_os::lock(&state.path(assay_state::name::STOP_LOCK)).ok();
@@ -100,9 +101,54 @@ fn wait_limit(rest: &[String]) -> Option<Duration> {
     }
 }
 
+/// The least a free lock is given to answer that it is free.
+const RELEASE_LOOK: Duration = Duration::from_millis(50);
+
+/// C31: how long a body that was asked may take to hold its lock (declared: a process start on a loaded machine; past it
+/// with the lock free, the body died before it ran).
+const START_LIMIT: Duration = Duration::from_secs(20);
+
+/// Waits until the body that was asked holds its lock (its mark is gone). `None` = it does, or nothing was asked;
+/// else why it does not. The mark is read BEFORE the lock: a free lock alone says "ended" as well as "not begun".
+fn not_begun(state: &assay_state::State, until: Instant, start_limit: Duration) -> Option<&'static str> {
+    let mark = state.path(assay_state::name::BODY_ASKED);
+    let mut free_since = None;
+    while mark.exists() {
+        let free = assay_os::held(&state.path(assay_state::name::BODY_LOCK)) != Some(true);
+        if free && free_since.get_or_insert_with(Instant::now).elapsed() >= start_limit {
+            let _ = state.remove(assay_state::name::BODY_ASKED);
+            return Some("the detached run never began: its body died before it held `body.lock` (no verdict)");
+        }
+        if Instant::now() >= until {
+            return Some("STILL RUNNING: the detached run was asked and has not begun yet: no verdict yet");
+        }
+        // DECLARED time: a kernel tells that a lock is RELEASED, never that it is TAKEN; bounded by both limits above.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    None
+}
+
+/// Before a stop: a run asked and not begun is waited for, `limit` at most ("nothing running" would be said of a run
+/// about to play). A body that holds its lock is there to be stopped: nothing is waited for.
+fn let_begin(state: &assay_state::State, limit: Duration) {
+    if assay_os::held(&state.path(assay_state::name::BODY_LOCK)) != Some(true) {
+        let _ = not_begun(state, Instant::now() + limit, limit);
+    }
+}
+
+/// Does this log hold the verdict of the LAST run asked? Its END is the previous run's while a new one was asked and
+/// has not begun (C31).
+fn has_verdict(log: &str, asked: bool) -> bool {
+    !asked && log.lines().any(|l| l.starts_with("END "))
+}
+
 /// The end of the detached run of `state`, waited for at most `within`: its exit code and the lines to say.
 fn ended(state: &assay_state::State, within: Duration) -> (i32, Vec<String>) {
-    if !assay_os::released_within(&state.path(assay_state::name::BODY_LOCK), within) {
+    let until = Instant::now() + within;
+    if let Some(why) = not_begun(state, until, START_LIMIT) {
+        return (UNKNOWN, vec![why.into()]);
+    }
+    if !assay_os::released_within(&state.path(assay_state::name::BODY_LOCK), until.saturating_duration_since(Instant::now()).max(RELEASE_LOOK)) {
         return (UNKNOWN, vec![format!("STILL RUNNING after {} s: no verdict yet", within.as_secs())]);
     }
     let log = std::fs::read_to_string(state.path(assay_state::name::BENCH_LOG)).unwrap_or_default();
@@ -155,7 +201,7 @@ pub(crate) fn status(dir: &Path) -> i32 {
         say("no bench (log missing)");
         return UNKNOWN;
     };
-    if t.lines().any(|l| l.starts_with("END ")) {
+    if has_verdict(&t, state.path(assay_state::name::BODY_ASKED).exists()) {
         verdict_lines(&t).for_each(|l| say(&l));
     } else {
         // 🛑 C22: a running bench is NEVER watched (2026-12-06: hours lost polling it). No verdict yet = UNKNOWN, and
@@ -566,6 +612,57 @@ mod tests {
         assert_eq!(wait_limit(&[]), Some(Duration::from_secs(WAIT_DEFAULT_S)));
         assert_eq!(wait_limit(&["8".into()]), Some(Duration::from_secs(8)));
         assert!(wait_limit(&["x".into()]).is_none() && wait_limit(&["8".into(), "9".into()]).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 2026-12-23: `assay start` gave the hand back before its body held the lock; the `assay wait` after it read the
+    /// free lock as a dead run (`stack release` stopped twice). Sabotages: the mark not looked at, the old verdict read.
+    #[test]
+    fn a_run_asked_and_not_begun_is_waited_for_never_called_dead() {
+        let d = std::env::temp_dir().join(format!("assay-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let state = assay_state::State::new(&d).unwrap();
+        let log = state.path(assay_state::name::BENCH_LOG);
+        std::fs::write(&log, "END 0\n").unwrap();
+        state.write(assay_state::name::BODY_ASKED, "").unwrap();
+        let (code, said) = ended(&state, Duration::from_millis(30));
+        assert!(code == UNKNOWN && said[0].contains("has not begun"), "the previous verdict is never this run's: {said:?}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (body, waited) = (assay_state::State::new(&d).unwrap(), &state);
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                rx.recv().unwrap();
+                let held = begin(&body, &body.path(assay_state::name::BENCH_LOG)).unwrap().1;
+                std::fs::write(body.path(assay_state::name::BENCH_LOG), "BENCH RED: y\nEND 1\n").unwrap();
+                drop(held);
+            });
+            tx.send(()).unwrap();
+            assert_eq!(ended(waited, Duration::from_secs(8)).0, 1, "this run's own verdict");
+        });
+        state.write(assay_state::name::BODY_ASKED, "").unwrap();
+        let far = Instant::now() + Duration::from_secs(8);
+        assert!(not_begun(&state, far, Duration::from_millis(30)).unwrap().contains("never began"));
+        assert!(not_begun(&state, far, Duration::from_millis(30)).is_none(), "said once, its mark is gone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Sabotages: a stop that never waits for a run about to begin, a status that shows the previous run's END.
+    #[test]
+    fn a_stop_waits_for_a_run_about_to_begin_and_a_status_never_shows_the_one_before() {
+        let d = std::env::temp_dir().join(format!("assay-about-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let state = assay_state::State::new(&d).unwrap();
+        let asked = || state.path(assay_state::name::BODY_ASKED).exists();
+        state.write(assay_state::name::BODY_ASKED, "").unwrap();
+        let_begin(&state, Duration::from_millis(30));
+        assert!(!asked(), "lock free: the stop waited for the body, which never came");
+        state.write(assay_state::name::BODY_ASKED, "").unwrap();
+        let held = assay_os::lock(&state.path(assay_state::name::BODY_LOCK)).unwrap();
+        let t = Instant::now();
+        let_begin(&state, Duration::from_secs(8));
+        assert!(asked() && t.elapsed() < Duration::from_secs(4), "a body that holds its lock is stopped at once");
+        drop(held);
+        assert!(has_verdict("x\nEND 0\n", false) && !has_verdict("x\nEND 0\n", true) && !has_verdict("x\n", false));
         let _ = std::fs::remove_dir_all(&d);
     }
 
