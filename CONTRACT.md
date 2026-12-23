@@ -43,7 +43,7 @@ C3  PURE selection per step from the changed paths: by covered paths in test hea
     itself and the tests whose header names it by path (those that judge the other tests), never every test, even
     inside a path that selects everything (test `a_changed_test_also_plays_the_tests_that_judge_the_tests`). `assay select <step> [--tree <tree>] [--mutated <file>] [--each]` gives
     the step's choice for paths read on stdin, on one line (names, or the all word): a pre-commit asks the bench's
-    own selector, never a copy of it (test `given_paths_are_read_line_by_line_and_a_choice_prints_on_one_line`); headers and manifests are read in the given tree, else in the folder's tree, measured first (test `a_selection_for_given_paths_reads_the_measured_tree`).
+    own selector, never a copy of it (test `given_paths_are_read_line_by_line_and_a_choice_prints_on_one_line`); headers and manifests are read in the given tree, else in the folder's tree, measured first (test `a_selection_for_given_paths_reads_the_measured_tree`). The tree's test headers and crates are read once per step and tree, whatever the cases and the bases, and a failed read is never kept (test `a_tree_is_read_once_for_every_case_and_base`).
     The crate selection equals a brute-force oracle on 20,000 random workspaces (it never skips a test that
     can go red, never plays one that cannot), and this repository's own reference scenarios
     (`crates/assay-select/scenarios.txt`) replay against its real manifests: a widened line is red until

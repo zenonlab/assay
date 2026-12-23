@@ -85,12 +85,16 @@ struct Bench {
     machine: Option<assay_os::MachineBench>,
     /// C34: the project's coverage answer for the tree under test (`selection::once`), asked once whatever the bases.
     coverage_said: std::cell::RefCell<Option<(String, Option<String>)>>,
+    /// C3: the step's test headers and crates of the tree under test, read once whatever the bases and the cases
+    /// (`selection::read_once`).
+    tests_read: std::cell::RefCell<Option<(String, selection::Tests)>>,
+    crates_read: std::cell::RefCell<Option<(String, Vec<Crate>)>>,
 }
 
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![], machine: None, coverage_said: Default::default() }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default() }
     }
 }
 

@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn the_rendered_conf_reads_whole_with_the_fleet_settings() {
         let t = render("rs/", &["crates/*".into(), ".".into()], "proj").unwrap();
-        assert!(t.contains("mutate-env FORGE_NAME=proj-mutants\n"), "the mutants build in their own folder");
+        assert!(t.contains("mutate-env FORGE_NAME=proj-mutants FORGE_PRIORITY=0\n"), "the mutants build in their own folder, behind every build someone waits for");
         assert!(t.contains("\nmanifests rs/crates/*/Cargo.toml rs/Cargo.toml\n"), "{t}");
         assert!(t.contains("\nmutate-paths rs/crates/*/src/*.rs rs/src/*.rs\n"));
         assert!(t.contains("\nquota off\n"), "the fleet choice (operator, 2026-12-10)");

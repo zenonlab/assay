@@ -70,7 +70,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `mutate-history` | How many commits back a mutation may be looked for when nothing changed since the last green. |
 | `mutate-history-paths` | Paths whose commits make that window (default: `mutate-paths`). |
 | `mutate-copy` | Folder of the bench's own copy where mutants play (default: `mutants` beside the bench state, on the project's own disk: never the system's temporary folder, which under WSL is a Linux path Windows tools cannot run from). One per project, kept between runs so its build stays warm; only files that differ are rewritten. Never the working folder. A relative path is read from the project root: `../<name>-mutants` keeps `../sibling` path dependencies valid (a copy inside `.git` breaks them). |
-| `mutate-env` | `NAME=value` words given to every command played in that copy (e.g. its own build folder). The copy's own git index is always given (`GIT_INDEX_FILE`). |
+| `mutate-env` | `NAME=value` words given to every command played in that copy (e.g. its own build folder, and `FORGE_PRIORITY=0`: mutants play in the background, so a build somebody waits for, a commit gate first, never queues behind them). The copy's own git index is always given (`GIT_INDEX_FILE`). |
 
 ## Steps
 | Setting | Value |

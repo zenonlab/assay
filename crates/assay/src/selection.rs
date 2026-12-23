@@ -8,8 +8,27 @@ pub(crate) fn changed(b: &Bench, base: Option<&str>) -> Option<Vec<String>> {
     assay_git::changed(&b.root, base?, &b.tree)
 }
 
+/// A step's tests, each with the ceiling its header gives.
+pub(crate) type Tests = Vec<(Covered, Option<u64>)>;
+
+/// What a step reads of the tree under test is read ONCE per tree: a selection asks it for every base (`marks test`)
+/// and for every case (`--each`), 0.35 s each time on a disk seen across a virtual machine (2026-12-23: 5 cases,
+/// 1.8 s). One entry, never a growing store. WARNING: only a read that SUCCEEDED is kept, a failed one is asked again.
+pub(crate) fn read_once<T: Clone>(kept: &std::cell::RefCell<Option<(String, T)>>, key: String, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if let Some(k) = kept.borrow().as_ref().filter(|k| k.0 == key) {
+        return Ok(k.1.clone());
+    }
+    let got = read()?;
+    *kept.borrow_mut() = Some((key, got.clone()));
+    Ok(got)
+}
+
 /// The test files of a step, with their header.
-pub(crate) fn covered(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Option<u64>)>, String> {
+pub(crate) fn covered(b: &Bench, st: &StepSettings) -> Result<Tests, String> {
+    read_once(&b.tests_read, format!("{} {}", b.tree, st.name), || read_tests(b, st))
+}
+
+fn read_tests(b: &Bench, st: &StepSettings) -> Result<Tests, String> {
     let files = assay_git::files(&b.root, &b.tree)?;
     let (picked, ids): (Vec<String>, Vec<String>) = files.into_iter().filter(|(p, _)| st.tests.iter().any(|t| assay_select::matches(t, p))).unzip();
     // One read for every header, by object id (`show_objects`): never one git process per test file, never a
@@ -27,7 +46,7 @@ pub(crate) fn covered(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Opti
 /// The tests a queue step knows: its test files (`select covers`/`command`) or its crates (`select
 /// crates`: one crate = one test, named after its package; a crate has no header, so its ceiling is
 /// the step's).
-pub(crate) fn universe(b: &Bench, st: &StepSettings) -> Result<Vec<(Covered, Option<u64>)>, String> {
+pub(crate) fn universe(b: &Bench, st: &StepSettings) -> Result<Tests, String> {
     if !matches!(st.select, Select::Crates) {
         return covered(b, st);
     }
@@ -64,6 +83,10 @@ pub(crate) fn owned(owners: &Owners, test: &str) -> bool {
 }
 
 pub(crate) fn crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
+    read_once(&b.crates_read, format!("{} {}", b.tree, st.name), || read_crates(b, st))
+}
+
+fn read_crates(b: &Bench, st: &StepSettings) -> Result<Vec<Crate>, String> {
     let files = assay_git::files(&b.root, &b.tree)?;
     let (picked, ids): (Vec<String>, Vec<String>) = files.into_iter().filter(|(p, _)| st.manifests.iter().any(|m| assay_select::matches(m, p))).unzip();
     let texts = assay_git::show_objects(&b.root, &ids)?;
@@ -406,6 +429,45 @@ mod tests {
         assert_eq!(ask(&b, "B1"), Some("01-a".into()));
         assert_eq!(std::fs::read_to_string(d.join("asked")).unwrap().lines().count(), 2, "another tree is asked again");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Paid 2026-12-23: every case and every base read the whole tree again, 1.8 s for 5 cases. Proven by taking the
+    /// repository away after the first read: the same tree and step still answer, another tree or step reads again
+    /// (and fails by name), and a failed read is never kept.
+    #[test]
+    fn a_tree_is_read_once_for_every_case_and_base() {
+        let d = std::env::temp_dir().join(format!("assay-read-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("k")).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&d).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(d.join("01-a.sh"), "# covers: k\n").unwrap();
+        std::fs::write(d.join("k/Cargo.toml"), "[package]\nname = \"k\"\n").unwrap();
+        git(&["add", "-A"]);
+        let s = settings::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
+        let mut st = s.steps[0].clone();
+        (st.tests, st.covers_tag, st.manifests) = (vec!["*.sh".into()], "# covers:".into(), vec!["k/Cargo.toml".into()]);
+        let mut b = Bench::new(d.clone(), State::new(&std::env::temp_dir().join(format!("assay-read-once-state-{}", std::process::id()))).unwrap(), s);
+        b.tree = "no-such-tree".into();
+        assert!(covered(&b, &st).is_err() && crates(&b, &st).is_err(), "an unknown tree is refused");
+        assert!(b.tests_read.borrow().is_none() && b.crates_read.borrow().is_none(), "a failed read is never kept");
+        b.tree = git(&["write-tree"]);
+        let seen = |b: &Bench, st: &StepSettings| (names_of(&covered(b, st).unwrap()), crates(b, st).unwrap().into_iter().map(|c| c.name).collect::<Vec<_>>());
+        let first = seen(&b, &st);
+        assert_eq!(first, (vec!["01-a".to_string()], vec!["k".to_string()]));
+        std::fs::rename(d.join(".git"), d.join("away")).unwrap();
+        assert_eq!(seen(&b, &st), first, "the same tree is not read again");
+        let mut other = st.clone();
+        other.name = "other".into();
+        assert!(covered(&b, &other).is_err() && crates(&b, &other).is_err(), "another step reads its own");
+        b.tree = "t2".into();
+        assert!(covered(&b, &st).is_err() && crates(&b, &st).is_err(), "another tree is read");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(b.state.dir());
     }
 
     #[test]
