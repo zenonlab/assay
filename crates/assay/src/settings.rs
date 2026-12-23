@@ -96,6 +96,13 @@ pub struct StepSettings {
     pub remote_limit_ms: Option<u64>,
 }
 
+impl StepSettings {
+    /// C36, C5: the detached queue plays on another machine than the foreground: its times are not this one's.
+    pub fn queue_elsewhere(&self) -> bool {
+        self.remote_background.is_some() && self.remote.is_none()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub shell: Vec<String>,

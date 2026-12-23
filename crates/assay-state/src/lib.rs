@@ -59,6 +59,14 @@ pub mod name {
     pub const BACKGROUND_JOURNAL: Name = Name(Cow::Borrowed("background.journal"));
     pub const BACKGROUND_LOCK: Name = Name(Cow::Borrowed("background.lock"));
     pub const BACKGROUND_LOG: Name = Name(Cow::Borrowed("background.log"));
+    /// C11 hand-over (spec/Handover.tla): `<step>` then `<root>` of the queue the LAST bench wanted, written before
+    /// it asks whether a queue still runs; the queue that ends reads it AFTER it released `BACKGROUND_LOCK`.
+    pub const BACKGROUND_NEXT: Name = Name(Cow::Borrowed("background-next"));
+    /// C36: there while the detached queue only waits for a remote machine: it uses nothing here (`make-room`
+    /// scripts never stop it, it frees nothing).
+    pub const BACKGROUND_AWAY: Name = Name(Cow::Borrowed("background-away"));
+    /// C11: the tree the waiting tests were last chosen for, written with `queued` under `STATE_LOCK`.
+    pub const QUEUED_FOR: Name = Name(Cow::Borrowed("queued-for"));
     pub const BENCH_LOCK: Name = Name(Cow::Borrowed("bench.lock"));
     pub const BENCH_LOG: Name = Name(Cow::Borrowed("bench.log"));
     pub const BODY_LOG: Name = Name(Cow::Borrowed("body.log"));
@@ -113,7 +121,7 @@ pub mod name {
     /// C30: the result store, one line per test keyed by the tree it judged (`assay_select::results_after`).
     pub const RESULTS: Name = Name(Cow::Borrowed("results"));
     pub const TEST_MARKS: Name = Name(Cow::Borrowed("test-marks"));
-    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BENCH_LOCK, BENCH_LOG, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, STATE_LOCK, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BACKGROUND_NEXT, BACKGROUND_AWAY, QUEUED_FOR, BENCH_LOCK, BENCH_LOG, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, STATE_LOCK, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.

@@ -18,6 +18,8 @@ use assay_state::{Outcome, Verdict, key};
 pub const MESSAGE_CHARS: usize = 2000;
 /// Green durations remembered per test.
 pub const KEPT_DURATIONS: usize = 3;
+/// The `durations` line of a test green on another machine only: known, no time measured here.
+pub const AWAY: &str = "away";
 
 /// Estimated duration of a test: the LONGEST of its last green runs (C5; paid 2026-11-29: 19 tests
 /// picked on their best runs for 20 s took 34.6 s). Never measured: its ceiling.
@@ -130,7 +132,7 @@ fn ranked(r: &Request) -> Vec<(u8, u64, String)> {
 /// `red-keys`, `flaky`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
-    /// `test ms ms ms` (most recent first).
+    /// `test ms ms ms` (most recent first), measured where the foreground plays; `test away` = never timed there.
     pub durations: Vec<String>,
     pub queued: Vec<String>,
     pub queued_red: Vec<String>,
@@ -213,6 +215,35 @@ impl Memory {
             .find(|l| key(l) == test)
             .map(|l| l.split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect())
             .unwrap_or_default()
+    }
+
+    /// What the plan reads (C5): the durations measured HERE; a test only ever green on another machine is known, never
+    /// new (rank 0), and costs its ceiling until it is measured here.
+    pub fn known(&self, test: &str, ceiling_ms: u64) -> Vec<u64> {
+        let here = self.measured(test);
+        if here.is_empty() && self.durations.iter().any(|l| key(l) == test) { vec![ceiling_ms] } else { here }
+    }
+
+    /// C11, C5: what the background queue's verdicts change; returns the marks to write, `(green, red)`.
+    /// `newer` = a bench has chosen the waiting tests for another tree since this queue started: they wait for THAT
+    /// tree, nothing leaves a queue, only the greens of tests still waiting move their mark (to the tree they proved).
+    /// 🛑 `away` = played on another machine than the foreground's: its time never joins the durations, the plan and
+    /// the baseline are this machine's (2026-12-23: GitHub's 1.7 s for 3.3 s here, a 20 s plan took 34 s).
+    pub fn record_queue(&mut self, outcomes: &[Outcome], code_key: &str, date: &str, message_chars: usize, away: bool, newer: bool) -> (Vec<String>, Vec<String>) {
+        let of = |v: Verdict| outcomes.iter().filter(|o| o.verdict == v).map(|o| o.test.clone()).collect::<Vec<_>>();
+        let (green, red) = (of(Verdict::Green), of(Verdict::Red));
+        if newer {
+            let waiting: HashSet<&String> = self.queued.iter().collect();
+            return (green.into_iter().filter(|t| waiting.contains(t)).collect(), vec![]);
+        }
+        let here = self.durations.clone();
+        self.record(outcomes, code_key, date, message_chars);
+        if away {
+            let lines: HashSet<&str> = here.iter().map(|l| key(l)).collect();
+            let first: Vec<String> = green.iter().filter(|t| !lines.contains(t.as_str())).map(|t| format!("{t} {AWAY}")).collect();
+            self.durations = here.iter().cloned().chain(first).collect();
+        }
+        (green, red)
     }
 
     /// Records a run played at code key `code_key` (empty = unknown key); a red message keeps its first
@@ -553,6 +584,33 @@ mod tests {
     fn a_vanished_test_is_forgotten_and_nothing_is_lost() {
         let m = memory(&["a 1000", "b 1000", "c 1000"]);
         assert_eq!(pick(1000, &["a"], &["b", "c", "gone"], &[], &m), (v(&["a"]), v(&["b", "c"])));
+    }
+
+    /// Sabotages: the remote time joins the durations; a remote-only test counted new (rank 0) or without estimate.
+    #[test]
+    fn a_time_measured_on_another_machine_never_joins_this_ones() {
+        let mut m = Memory { queued: v(&["a", "n"]), ..memory(&["a 3300"]) };
+        let outs = [out("a", Verdict::Green, 1700, ""), out("n", Verdict::Green, 1600, "")];
+        assert_eq!(m.record_queue(&outs, "K", "d", 100, true, false), (v(&["a", "n"]), v(&[])));
+        assert_eq!((m.durations.clone(), m.queued.clone()), (v(&["a 3300", "n away"]), v(&[])));
+        assert_eq!((m.known("a", 9), m.known("n", 9), m.known("new", 9)), (vec![3300], vec![9], vec![]));
+        assert!(regressed(&m, &[out("n", Verdict::Green, 9000, "")], 50).is_empty(), "no baseline from another machine");
+        m.record(&[out("n", Verdict::Green, 3100, "")], "K", "d", 100);
+        assert_eq!(m.durations, v(&["a 3300", "n 3100"]), "measured here: the word goes");
+        m.record_queue(&[out("a", Verdict::Green, 3400, "")], "K", "d", 100, false, false);
+        assert_eq!(m.measured("a"), vec![3400, 3300], "the same machine: its time counts");
+    }
+
+    /// Sabotages: a verdict on an older tree takes a test out of the newer bench's queue, or clears its red.
+    #[test]
+    fn a_verdict_on_an_older_tree_leaves_the_newer_benchs_queues_alone() {
+        let kept = Memory { queued: v(&["a", "b"]), queued_red: v(&["r"]), ..Memory::default() };
+        let outs = [out("a", Verdict::Green, 1, ""), out("b", Verdict::Red, 1, "x"), out("r", Verdict::Green, 1, "")];
+        let mut m = kept.clone();
+        assert_eq!(m.record_queue(&outs, "K", "d", 100, true, true), (v(&["a"]), v(&[])), "the mark of a waiting green alone");
+        assert_eq!(m, kept);
+        assert_eq!(m.record_queue(&outs, "K", "d", 100, true, false), (v(&["a", "r"]), v(&["b"])));
+        assert_eq!((m.queued, m.queued_red), (v(&[]), v(&["b"])));
     }
 
     #[test]

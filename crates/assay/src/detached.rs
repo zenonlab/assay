@@ -220,18 +220,51 @@ pub(crate) fn mutation_plan(b: &Bench) -> Result<(Option<String>, assay_mutate::
     Ok((None, assay_mutate::Plan { hunks: vec![], bare, elsewhere }))
 }
 
+/// C11 hand-over: plays the queue of `dir`, then of every tree a bench wanted while it ran (`background-next`).
+/// 🛑 The wish is read AFTER this run released `background.lock` (spec/Handover.tla): read before, a bench that found
+/// the lock held in between is never played (HandoverReadFirst.cfg). 2026-12-23: a queue waiting for GitHub made the
+/// next bench's start refused by the service manager, 75 tests left until someone ran a third bench.
 pub(crate) fn background(dir: &Path, step: &str) -> i32 {
+    let (mut root, mut step) = (dir.to_path_buf(), step.to_string());
+    loop {
+        let (code, played) = background_once(&root, &step);
+        let Some((next_step, next_root)) = played.as_ref().and_then(take_next) else { return code };
+        (step, root) = (next_step, PathBuf::from(next_root));
+    }
+}
+
+/// The wish of the last bench, taken (read, then removed).
+fn take_next(state: &assay_state::State) -> Option<(String, String)> {
+    let text = state.read(assay_state::name::BACKGROUND_NEXT)?;
+    let _ = state.remove(assay_state::name::BACKGROUND_NEXT);
+    let (step, root) = text.split_once('\n')?;
+    Some((step.trim().to_string(), root.trim().to_string()))
+}
+
+/// One run of the queue on the tree of `dir`. The state comes back only when this run held the queue's lock: another
+/// run holds it = the wish is ITS to read.
+fn background_once(dir: &Path, step: &str) -> (i32, Option<assay_state::State>) {
     let (root, state, s) = match load(dir) {
         Ok(x) => x,
         Err(e) => {
             say(&e);
-            return REFUSED;
+            return (REFUSED, None);
         }
     };
     if s.step(step).is_none() {
-        return REFUSED;
+        return (REFUSED, None);
     }
-    let Ok(Some(lock)) = assay_os::try_lock(&state.path(assay_state::name::BACKGROUND_LOCK)) else { return GREEN };
+    let Ok(Some(lock)) = assay_os::try_lock(&state.path(assay_state::name::BACKGROUND_LOCK)) else { return (GREEN, None) };
+    let Ok(kept) = assay_state::State::new(state.dir()) else { return (REFUSED, None) };
+    let _ = state.remove(assay_state::name::BACKGROUND_AWAY);
+    // Its own wish is granted by this run; another root's stays for the end.
+    if state.read(assay_state::name::BACKGROUND_NEXT).is_some_and(|t| t.lines().nth(1).is_some_and(|r| Path::new(r.trim()) == dir)) {
+        let _ = state.remove(assay_state::name::BACKGROUND_NEXT);
+    }
+    (play_queue(root, state, s, lock), Some(kept))
+}
+
+fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay_os::Lock) -> i32 {
     let mut b = Bench::new(root, state, s);
     join_machine(&mut b);
     if measure(&mut b).is_err() {
@@ -284,6 +317,9 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
     // (05/12/2026: 56 routes played on a programme already fixed, the VM held). It stops, its tests kept
     // in the queue for the next bench, a running full suite ended MIXED (C12), the idle wait still done.
     let owned = b.tree.clone();
+    // The tree the waiting tests were chosen for when this run started: another one since = a newer bench's tests.
+    let chosen_for = b.state.read(assay_state::name::QUEUED_FOR);
+    let newer = |b: &Bench| b.state.read(assay_state::name::QUEUED_FOR) != chosen_for;
     let mut moved = false;
     // The queue is the BENCH's: each waiting test is played by ITS step's runner (`step` only says who started it), and a
     // step that stops leaves the others going on (2026-12-22: one model unknown would have held 67 routes back).
@@ -304,9 +340,25 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
         if yields(&b) {
             return GREEN;
         }
+        if newer(&b) {
+            journal(&b, "queue ended: a newer bench chose the waiting tests for its own tree", "");
+            return GREEN;
+        }
         let _ = b.state.write(assay_state::name::LAST_RUN, &date());
         let line = plan::remote_line(st.remote_background.as_deref(), &plan::command_line(&st.run, Some(&batch), &st.test_arg, &st.all_args));
-        let r = match shell_queue(&b, &st, &line, st.remote_background.as_deref()) {
+        // C13, C36: waiting for a remote machine uses nothing here: this run is no load beside another bench, and a
+        // build short of memory never stops it.
+        let away = st.remote_background.is_some();
+        if away {
+            b.machine = None;
+            let _ = b.state.write(assay_state::name::BACKGROUND_AWAY, &t);
+        }
+        let ran = shell_queue(&b, &st, &line, st.remote_background.as_deref());
+        if away {
+            let _ = b.state.remove(assay_state::name::BACKGROUND_AWAY);
+            join_machine(&mut b);
+        }
+        let r = match ran {
             Ok(r) => r,
             Err(e) => {
                 journal(&b, &format!("queue stopped before {t}: the runner could not start ({e}); tests kept for the next bench"), "");
@@ -314,7 +366,9 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
                 continue;
             }
         };
-        if yields(&b) {
+        // A bench that took over shares THIS machine with a test played here (its verdict is worth nothing), never with
+        // one played away: 25 minutes of remote verdicts are kept, the queue yields right after.
+        if !away && yields(&b) {
             return GREEN;
         }
         let outcomes = plan::outcomes(&r.output);
@@ -326,12 +380,22 @@ pub(crate) fn background(dir: &Path, step: &str) -> i32 {
         // A runner that printed nothing for this test: unknown, back to the queue (never lost, never green).
         let played = if outcomes.is_empty() { batch.iter().map(|x| Outcome { test: x.clone(), verdict: Verdict::Unknown, millis: 0, message: String::new() }).collect() } else { outcomes };
         // spec/Memory.tla: recorded under state.lock, never over a memory read before the test.
-        if let Err(e) = with_memory(&b.state, |mem| {
-            mem.record(&played, &b.key, &date(), b.s.red_message_chars);
+        let marks = with_memory(&b.state, |mem| {
+            let marks = mem.record_queue(&played, &b.key, &date(), b.s.red_message_chars, st.queue_elsewhere(), newer(&b));
             for x in batch.iter().filter(|x| !outcomes_have(&played, x)) {
                 mem.queue_back(x);
             }
-        }) {
+            marks
+        });
+        // C1 `marks test`: a test proven here has its own last green HERE. 2026-12-23: 100 routes green on GitHub kept
+        // marks days old, every bench queued them again. The names already marked stay (a newer tree's own tests).
+        let written = marks.and_then(|(green, red)| {
+            let marked = assay_select::marks_of(&b.state.read(assay_state::name::TEST_MARKS).unwrap_or_default(), &st.name);
+            let mut names: std::collections::BTreeSet<String> = marked.into_keys().collect();
+            names.extend(green.iter().cloned());
+            write_test_marks(&b, &st, &names.into_iter().collect::<Vec<_>>(), &green, &red)
+        });
+        if let Err(e) = written {
             journal(&b, &format!("memory not written after {t}: {e}"), "");
         }
         if let Err(e) = write_results(&b, &st.name, &played) {
@@ -507,6 +571,8 @@ pub(crate) fn body(dir: &Path, log: &str, args: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// C35: `assay each` never keeps a green whose shell wrote an error (a step that did not run), for every project.
     #[test]
     fn each_turns_a_hollow_green_red() {
@@ -521,5 +587,111 @@ mod tests {
         let codes = (play("echo fine {}"), play("echo bash: line 3: {} not here"));
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(codes, (super::GREEN, super::RED));
+    }
+
+    /// A project whose queue step `q` holds the tests a and b, both waiting; `call` = what one queue call runs, here or
+    /// `remote`. The same words in `sh -c` and `cmd /C`.
+    fn waiting(name: &str, remote: bool, call: &str) -> (PathBuf, assay_state::State) {
+        let d = std::env::temp_dir().join(format!("assay-queue-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["init", "-q"]).status().unwrap().success());
+        let shell = if cfg!(windows) { "cmd /C" } else { "sh -c" };
+        let (run, away) = if remote { ("echo x", format!("remote {call} && echo {{run}}\nremote-for background\nremote-limit 20000\n")) } else { (call, String::new()) };
+        std::fs::write(d.join("assay.conf"), format!("shell {shell}\nratio 30\nfull 1\nquota off\nfindings state=off contagion=off mute=off stale=off\ndetach native\nwork-list todo\nwork-item -\nfirst-rank-budgets 4\nstep q\nkind queue\nselect covers\ntests *.q\ncovers-tag '# covers:'\nceiling-tag '# seconds:'\nall-word all\nrun {run}\nunknown-code 3\nbudget 1000\nreserve 0\nceiling 1000\nlimit 20000\n{away}")).unwrap();
+        for f in ["a.q", "b.q"] {
+            std::fs::write(d.join(f), "# covers: x\n# seconds: 1\n").unwrap();
+        }
+        let state = assay_state::State::new(d.join(".git").join("assay")).unwrap();
+        state.write(assay_state::name::QUEUED, "a\nb").unwrap();
+        state.write(assay_state::name::QUEUED_FOR, "T1").unwrap();
+        (d, state)
+    }
+
+    fn marks(state: &assay_state::State) -> Vec<String> {
+        state.lines(assay_state::name::TEST_MARKS).iter().map(|l| l.split_whitespace().nth(1).unwrap().to_string()).collect()
+    }
+
+    const BOTH: &str = "echo assay: a green 1700&& echo assay: b green 1600";
+
+    /// Sabotages: the background's greens write no mark (every bench queues them again); their remote time kept.
+    #[test]
+    fn a_background_green_moves_its_own_mark_and_a_remote_one_brings_no_time() {
+        for remote in [false, true] {
+            let (d, state) = waiting(&format!("marks-{remote}"), remote, BOTH);
+            assert_eq!(background(&d, "q"), GREEN);
+            assert!(state.lines(assay_state::name::QUEUED).is_empty());
+            assert_eq!(marks(&state), ["a", "b"], "remote {remote}");
+            let mut times = state.lines(assay_state::name::DURATIONS);
+            times.sort();
+            assert_eq!(times, if remote { ["a away", "b away"] } else { ["a 1700", "b 1600"] });
+            assert!(!state.exists(assay_state::name::BACKGROUND_AWAY), "nothing waits for a remote machine any more");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Sabotages: a bench live at the end of a REMOTE call throws its verdicts away; one live beside a LOCAL test keeps them.
+    #[test]
+    fn a_live_bench_costs_a_local_verdict_never_a_remote_one() {
+        for remote in [false, true] {
+            let (d, state) = waiting(&format!("front-{remote}"), remote, &format!("cd .git&& cd assay&& mkdir front&& {BOTH}"));
+            let held = assay_os::lock(&state.path(assay_state::name::FRONT_LOCK)).unwrap();
+            assert_eq!(background(&d, "q"), GREEN);
+            assert!(state.exists(assay_state::name::FRONT), "the bench took over during the call");
+            assert_eq!(state.lines(assay_state::name::QUEUED).is_empty(), remote);
+            drop(held);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Sabotages: the older queue empties the newer bench's queue, or goes on with its tests on the older tree.
+    #[test]
+    fn an_older_queue_leaves_the_newer_benchs_tests_waiting() {
+        let (d, state) = waiting("newer", true, &format!("git config -f .git/assay/queued-for a.b c&& {BOTH}"));
+        assert_eq!(background(&d, "q"), GREEN);
+        assert_eq!(state.lines(assay_state::name::QUEUED), ["a", "b"], "they wait for the newer tree");
+        assert_eq!(marks(&state), ["a", "b"], "what the older tree proved is kept");
+        assert!(state.read(assay_state::name::BACKGROUND_JOURNAL).unwrap().contains("queue ended: a newer bench"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Sabotages: the wish never read, or read by a run that does not hold the queue; the run's own wish played twice.
+    #[test]
+    fn a_queue_goes_on_with_the_tree_a_bench_wanted_while_it_ran() {
+        let (first, state) = waiting("first", false, BOTH);
+        let (second, other) = waiting("second", false, BOTH);
+        state.write(assay_state::name::BACKGROUND_NEXT, &format!("q\n{}", second.display())).unwrap();
+        let held = assay_os::lock(&state.path(assay_state::name::BACKGROUND_LOCK)).unwrap();
+        assert_eq!(background(&first, "q"), GREEN);
+        assert!(state.exists(assay_state::name::BACKGROUND_NEXT), "another run holds the queue: the wish is its own");
+        drop(held);
+        assert_eq!(background(&first, "q"), GREEN);
+        assert!(!state.exists(assay_state::name::BACKGROUND_NEXT));
+        assert!(state.lines(assay_state::name::QUEUED).is_empty() && other.lines(assay_state::name::QUEUED).is_empty(), "both trees played");
+        state.write(assay_state::name::BACKGROUND_NEXT, &format!("q\n{}", first.display())).unwrap();
+        let (_, kept) = background_once(&first, "q");
+        assert!(kept.is_some_and(|s| take_next(&s).is_none()), "its own wish is granted by the run itself");
+        for d in [first, second] {
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// C11 hand-over: a queue that runs gets the wish and nothing is started beside it; no queue = the start is asked,
+    /// and its refusal is said. Sabotage: `running()` read the other way round.
+    #[test]
+    fn a_start_beside_a_running_queue_only_leaves_its_wish() {
+        let (d, state) = waiting("handed", false, BOTH);
+        let conf = std::fs::read_to_string(d.join("assay.conf")).unwrap();
+        std::fs::write(d.join("assay.conf"), conf.replace("detach native", "detach exit 7 &&")).unwrap();
+        let start = || {
+            let (root, state, s) = load(&d).unwrap();
+            background_start(&Bench::new(root, state, s), "q")
+        };
+        let held = assay_os::lock(&state.path(assay_state::name::BACKGROUND_LOCK)).unwrap();
+        assert_eq!(start(), Ok(()), "a queue runs: it follows by itself");
+        assert_eq!(take_next(&state).map(|(step, _)| step).as_deref(), Some("q"));
+        drop(held);
+        assert!(start().is_err_and(|e| e.contains("BACKGROUND NOT STARTED")), "no queue runs: a refused start is said");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

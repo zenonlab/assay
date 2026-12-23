@@ -6,6 +6,8 @@ pub(crate) fn exe() -> Result<PathBuf, String> {
     assay_os::own_exe()
 }
 
+const HANDED_OVER: &str = "background queue: an earlier tree's queue still runs; this tree's follows it by itself";
+
 pub(crate) fn background_start(b: &Bench, step: &str) -> Result<(), String> {
     let me = exe()?;
     // C11: with `background-copy`, the queue plays a FROZEN copy of this bench's tree (the way CI tests a commit,
@@ -21,12 +23,25 @@ pub(crate) fn background_start(b: &Bench, step: &str) -> Result<(), String> {
             }
         }
     };
+    // C11 hand-over (spec/Handover.tla): the wish is written BEFORE the lock is asked; a queue that still runs (it may
+    // wait minutes for a remote machine) reads it once it has released that lock, and goes on with THIS tree.
+    b.state.write(assay_state::name::BACKGROUND_NEXT, &format!("{step}\n{root}")).map_err(|e| e.to_string())?;
+    let running = || assay_os::held(&b.state.path(assay_state::name::BACKGROUND_LOCK)) == Some(true);
+    if running() {
+        say(HANDED_OVER);
+        return Ok(());
+    }
     let args = plan::detached_args("background", &root, &[step.to_string()]);
     if detach_is_native(&b.s.detach) {
         assay_os::detach(&me, &args, &b.root, &b.state.path(assay_state::name::BACKGROUND_LOG))?;
     } else {
         let r = shell(b, &plan::detached_line(&b.s.detach, &me.display().to_string(), &args), 60_000)?;
         if let Some(e) = detach_refusal(r.code, b.state.lines(assay_state::name::QUEUED).len(), &r.output) {
+            // Refused because the ending queue took the wish meanwhile: it plays, nothing waits.
+            if running() {
+                say(HANDED_OVER);
+                return Ok(());
+            }
             return Err(e);
         }
     }

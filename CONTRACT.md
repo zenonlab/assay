@@ -55,7 +55,10 @@ C4  BOUNDED foreground: the step's budget; rank 0 (new, changed, never measured)
     judged in WALL time: each next test taken by the first free lane (`assay_queue::wall_ms`). `foreground all`:
     every candidate runs in the foreground, the queue stays empty, the pass gives every verdict (a background queue
     stops at any file change, C11). Test: `assay_queue::tests::lanes_plan_wall_time_and_all_leaves_no_queue`.
-C5  Estimated duration = the LONGEST of the last 3 greens; never measured = the test's declared ceiling.
+C5  Estimated duration = the LONGEST of the last 3 greens; never measured = the test's declared ceiling. A duration is
+    the one of the machine the FOREGROUND plays on: a green of a queue played elsewhere (C36) never joins them; a test
+    only ever green there is known (never rank 0) and costs its ceiling. 2026-12-23: GitHub's 1.7 s stood for 3.3 s here,
+    a plan of 20 s took 34 s. Test: `a_time_measured_on_another_machine_never_joins_this_ones`.
 C6  Stop at the first red in the foreground.
 C7  Test-time quota: a reservoir refilled by one second every `ratio` seconds, capped at `full`; only
     green is charged, once; a mutation run charges everything it plays; settings in the project's file,
@@ -94,6 +97,13 @@ C11 Background queue: one test at a time, one background run (kernel lock), yiel
     It yields only to a LIVE bench: the foreground holds a kernel lock while its `front` marker exists, a
     marker whose lock is free is a dead bench's leftover, removed and journaled, the queue goes on. Every
     stop (yield, runner not started, no verdict, tree moved) is a journal line with its reason, never silent.
+    Its greens move their own marks (C1) to the tree it played, so no bench queues them again
+    (`a_background_green_moves_its_own_mark_and_a_remote_one_brings_no_time`). HAND-OVER: a bench writes the queue it
+    wants (`background-next`) BEFORE it asks whether one runs; the running queue reads that wish AFTER it released its
+    lock and goes on with it. Tests chosen for a newer tree meanwhile (`queued-for`) stay queued for it, whatever the
+    older tree's verdicts (`an_older_queue_leaves_the_newer_benchs_tests_waiting`,
+    `a_queue_goes_on_with_the_tree_a_bench_wanted_while_it_ran`). Model `spec/Handover.tla`; `HandoverReadFirst.cfg` and
+    `HandoverAskFirst.cfg` MUST fail.
     A detached run never keeps its caller's output: on Windows assay's own standard handles are made
     non-inheritable before it starts (`assay_os::keep_own_std_handles_from_children`), so `assay start` read by a
     shell or an agent ends when it has started the run. Test: `a_detached_run_never_keeps_the_output_pipe_of_its_caller`.
@@ -433,7 +443,10 @@ C36 REMOTE: a step says WHERE its command runs. `remote <template>` (read as it 
     `remote-limit N` (milliseconds, REQUIRED with `remote`, refused without it or at 0) bounds ONE remote call; the
     step's `limit` keeps bounding what runs here (`plan::call_limit`). The detached queue sends its WHOLE queue in
     one remote call (`plan::queue_call`): each call prepares a machine (minutes); here it still plays one test per
-    call. Tests the runner printed no verdict for go back to the queue, unknown.
+    call. Tests the runner printed no verdict for go back to the queue, unknown. While it waits for the remote machine
+    the queue is no load here (its machine slot released, C13), says so in the state `background-away` (a `make-room`
+    script never stops it), and a bench that took over never costs it the verdicts that came back
+    (`a_live_bench_costs_a_local_verdict_never_a_remote_one`).
     Pure (`plan::remote_line`, `plan::remote_refusal`, `plan::remote_split`, `plan::remote_for_of`, `plan::remote_limit_of`,
     `plan::call_limit`, `plan::queue_call`). Tests:
     `a_remote_queue_plays_every_queued_test_in_one_call_bounded_by_its_own_limit`,

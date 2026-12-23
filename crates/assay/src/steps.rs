@@ -307,8 +307,8 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
     let front: Vec<String> = match front_kind {
         Front::Named(_) | Front::Auto(_) => selection.clone(),
         Front::Repair | Front::Normal => {
-            let measured = |t: &str| mem.measured(t);
             let ceiling = |t: &str| tests.iter().find(|(c, _)| c.name == t).and_then(|(_, c)| *c).unwrap_or(st.ceiling_ms);
+            let measured = |t: &str| mem.known(t, ceiling(t));
             let r = Request {
                 budget_ms: st.budget_ms.saturating_sub(st.reserve_ms),
                 first_rank_budgets: b.s.first_rank_budgets,
@@ -326,6 +326,7 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
             let (front, back) = if matches!(front_kind, Front::Repair) { assay_queue::repair(&r) } else { assay_queue::choose(&r) };
             allowed_ms = assay_queue::allowance_ms(&r, &front, st.budget_ms, st.reserve_ms);
             mem.queued = assay_queue::queue_after(back, &mem.queued, &exists, &|t| owned(&all_queues, t));
+            let _ = b.state.write(assay_state::name::QUEUED_FOR, &b.tree);
             front
         }
     };
@@ -529,6 +530,7 @@ pub(crate) fn finish(b: &mut Bench, code: i32) -> i32 {
             let all: Result<Vec<_>, String> = chosen.iter().map(|s| universe(b, s)).collect();
             if let Ok(all) = all {
                 let _ = with_memory(&b.state, |m| {
+                    let _ = b.state.write(assay_state::name::QUEUED_FOR, &commit);
                     for (c, _) in all.into_iter().flatten() {
                         if !m.queued.contains(&c.name) {
                             m.queued.push(c.name);
