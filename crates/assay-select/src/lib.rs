@@ -88,21 +88,23 @@ pub struct Covered {
 
 /// Selection by covered paths. `all_if`: paths that rerun everything (the runner, the shared helper);
 /// `no_effect`: paths that run nothing; `all_word`: the header word meaning "the whole repository".
-/// A changed test file selects itself, even when `all_if` matches it. A test covering `all_word` is selected as soon as a path with an
+/// A changed test file selects itself and the tests that cover it by path, never everything, even when `all_if`
+/// matches it. A test covering `all_word` is selected as soon as a path with an
 /// effect changed.
 pub fn by_coverage(changed: &[String], tests: &[Covered], all_if: &[String], no_effect: &[String], all_word: &str) -> Choice {
     let mut chosen = BTreeSet::new();
     let mut effect = false;
     for f in changed.iter().filter(|f| !any_of(no_effect, f)) {
         effect = true;
-        // A changed test file selects ITSELF, even inside an `all_if` folder (the shared helper's folder): its own
-        // change reaches nobody else. Checked BEFORE `all_if`, or editing one test would replay every test.
-        if let Some(t) = tests.iter().find(|t| &t.file == f) {
-            chosen.insert(t.name.clone());
-            continue;
-        }
-        if any_of(all_if, f) {
-            return Choice::All;
+        // A changed test file selects ITSELF, even inside an `all_if` folder (the shared helper's folder), never every
+        // test. The tests that JUDGE the other tests (their form, their numbers) name that folder in their header: they
+        // are selected below like for any path. Without them, two tests carrying one number entered a project unseen.
+        match tests.iter().find(|t| &t.file == f) {
+            Some(t) => {
+                chosen.insert(t.name.clone());
+            }
+            None if any_of(all_if, f) => return Choice::All,
+            None => {}
         }
         for t in tests.iter().filter(|t| t.covers.iter().any(|c| c != all_word && matches(c, f))) {
             chosen.insert(t.name.clone());
@@ -423,10 +425,10 @@ mod tests {
     #[test]
     fn coverage_selection_equals_the_brute_force_on_twenty_thousand_random_cases() {
         let mut g = Gen(0xD1B5_4A32_D192_ED03);
-        // `all_if` also matches every test file: a changed test must still select only itself.
+        // `all_if` also matches every test file: a changed test must never select them all.
         let (all_if, no_effect, word) = (vec!["tests/*".to_string()], vec!["*.md".to_string()], "all");
         let paths = ["src/a.rs", "src/b/c.rs", "src/b/d.css", "doc/x.md", "tests/run.sh", "tools/t.sh", "Cargo.lock"];
-        let covers = ["src", "src/b", "*.css", "src/a.rs", "tools", "all"];
+        let covers = ["src", "src/b", "*.css", "src/a.rs", "tools", "tests", "all"];
         let (mut all, mut some, mut none) = (0, 0, 0);
         for case in 0..20_000 {
             let tests: Vec<Covered> = (0..1 + g.below(6))
@@ -446,10 +448,7 @@ mod tests {
             } else {
                 let reached = |t: &Covered| {
                     effect.iter().any(|f| {
-                        if tests.iter().any(|o| &o.file == *f) {
-                            return &t.file == *f;
-                        }
-                        t.covers.iter().any(|c| c != word && matches(c, f))
+                        &t.file == *f || t.covers.iter().any(|c| c != word && matches(c, f))
                     }) || (!effect.is_empty() && t.covers.iter().any(|c| c == word))
                 };
                 let mut v: Vec<String> = tests.iter().filter(|t| reached(t)).map(|t| t.name.clone()).collect();
@@ -664,6 +663,17 @@ mod tests {
         assert_eq!(by_coverage(&v(&["tests/static/09-packages.sh"]), &tests, &[], &neutral, "all"), Choice::These(v(&["00-form", "09-packages"])));
         assert_eq!(by_coverage(&v(&["README.md"]), &tests, &[], &neutral, "all"), Choice::These(vec![]), "a doc runs nothing, not even `all`");
         assert_eq!(by_coverage(&v(&["tests/run.sh"]), &tests, &v(&["tests/run.sh"]), &neutral, "all"), Choice::All);
+    }
+
+    /// A test that judges the other tests (one number each, a header each) names their folder: a test added or changed
+    /// plays it. Paid: two tests entered a project with the same number, every bench green.
+    #[test]
+    fn a_changed_test_also_plays_the_tests_that_judge_the_tests() {
+        let tests = [t("00-form", &["tests/static"]), t("09-packages", &["packages.txt"]), t("16-game", &["wm.lua"])];
+        let changed = v(&["tests/static/09-packages.sh"]);
+        for all_if in [v(&[]), v(&["tests/static"])] {
+            assert_eq!(by_coverage(&changed, &tests, &all_if, &[], "all"), Choice::These(v(&["00-form", "09-packages"])));
+        }
     }
 
     #[test]
