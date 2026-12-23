@@ -12,17 +12,48 @@ pub struct Target<'a> {
 /// The system this binary runs on: the one whose tests the bench plays.
 pub const HERE: Target<'static> = Target { family: std::env::consts::FAMILY, os: std::env::consts::OS };
 
+/// The arguments of the predicate `p` when it is `name(…)`.
+fn call<'a>(p: &'a str, name: &str) -> Option<&'a str> {
+    p.trim().strip_prefix(name)?.trim_start().strip_prefix('(')?.strip_suffix(')')
+}
+
+/// Whether code under the predicate `p` is built ONLY where `flag` holds: `flag` itself, one member of an `all(…)`,
+/// every member of an `any(…)`. ⚠️ `any(test, feature = "x")` ships with that feature and `not(test)` is the shipped
+/// code: neither requires `test`, in doubt the code is mutated.
+pub(crate) fn requires(p: &str, flag: &str) -> bool {
+    if let Some(inner) = call(p, "all") {
+        return top_level_args(inner).iter().any(|a| requires(a, flag));
+    }
+    if let Some(inner) = call(p, "any") {
+        let v = top_level_args(inner);
+        return !v.is_empty() && v.iter().all(|a| requires(a, flag));
+    }
+    p.trim() == flag
+}
+
+/// What follows the attribute on `line` when it gates its item as `marker` does: the marker itself, or a `#[cfg(…)]`
+/// that requires the marker's own predicate (`#[cfg(all(test, windows))]` for `#[cfg(test)]`). THE one reading of the
+/// test marker: 2026-12-23, an exact prefix took a test's own `&&` for shipped code and said it blind.
+pub(crate) fn gated_after<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    let l = line.trim_start();
+    if let Some(after) = l.strip_prefix(marker) {
+        return Some(after);
+    }
+    let (flag, _) = cfg_attribute(marker)?;
+    let (p, after) = cfg_attribute(l)?;
+    requires(p, flag).then_some(after)
+}
+
 /// What a `cfg` predicate says about `t`: `Some` when it names only the system (`unix`, `windows`,
 /// `target_os = "…"`, `target_family = "…"`, through `not`, `all`, `any`), `None` when it depends on anything
 /// else (`test`, a feature): such code may be built here, so it is never set aside.
 pub fn cfg_holds(p: &str, t: &Target) -> Option<bool> {
     let p = p.trim();
-    let call = |name: &str| p.strip_prefix(name).map(str::trim_start).and_then(|r| r.strip_prefix('(')).and_then(|r| r.strip_suffix(')'));
-    if let Some(inner) = call("not") {
+    if let Some(inner) = call(p, "not") {
         return cfg_holds(inner, t).map(|v| !v);
     }
     for (name, all) in [("all", true), ("any", false)] {
-        if let Some(inner) = call(name) {
+        if let Some(inner) = call(p, name) {
             let v: Vec<Option<bool>> = top_level_args(inner).iter().map(|a| cfg_holds(a, t)).collect();
             let decisive = Some(!all);
             return if v.contains(&decisive) { decisive } else if v.iter().all(|x| x.is_some()) { Some(all) } else { None };
@@ -146,4 +177,25 @@ pub fn elsewhere_files(parent: &str, text: &str, t: &Target) -> Vec<String> {
         .filter_map(|(i, l)| out_of_line_module(l).filter(|_| elsewhere(text, i + 1, t)))
         .flat_map(|n| [format!("{dir}{n}.rs"), format!("{dir}{n}/mod.rs")])
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sabotages: `any` read as `all`, an empty `any()`, the exact prefix alone.
+    #[test]
+    fn code_that_only_a_test_build_holds_is_test_code_whatever_the_form() {
+        let m = "#[cfg(test)]";
+        for l in ["#[cfg(test)] mod t;", "  #[cfg(all(test, windows))] mod t;", "#[cfg(all(unix, all(test, not(miri))))] mod t;", "#[cfg(any(all(test, unix), all(test, windows)))] mod t;"] {
+            assert_eq!(gated_after(l, m).map(str::trim), Some("mod t;"), "{l}");
+        }
+        for l in ["#[cfg(any(test, feature = \"x\"))]", "#[cfg(not(test))]", "#[cfg(all(not(test), unix))]", "#[cfg(any())]", "#[cfg(windows)]", "#[cfg(feature = \"test\")]", "/// #[cfg(all(test, unix))]", "mod t;"] {
+            assert_eq!(gated_after(l, m), None, "{l}");
+        }
+        let rules = Rules { swaps: vec![], drops: vec![], skip_lines: vec![], skip_containing: vec![], chain_swaps: vec![], binding_words: vec![], test_files: vec![], test_marker: Some(m.into()) };
+        let text = "#[cfg(all(test, windows))]\nmod t {\n    a && b;\n}\nfn real() {\n    a && b;\n}\n";
+        assert!(rules.after_test_marker(text, 3) && !rules.after_test_marker(text, 6));
+        assert_eq!(rules.test_only_files("src/lib.rs", "#[cfg(all(test, unix))]\nmod low;\nmod real;\n"), ["src/low.rs", "src/low/mod.rs"]);
+    }
 }

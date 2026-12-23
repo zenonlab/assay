@@ -273,6 +273,7 @@ fn the_full_suite_is_due_as_in_the_original_on_twenty_thousand_cases() {
 // holding `let` or starting with one of them); never inside the item a `#[cfg(test)]` gates, never in a file a parent
 // declares under it; the lines of a first-ranked folder (a piece) before the others.
 const SWAPS: [(&str, &str); 8] = [("==", "!="), ("!=", "=="), ("true", "false"), ("false", "true"), ("&&", "||"), ("||", "&&"), ("<=", ">"), (">=", "<")];
+// Declared gap (2026-12-23): the original knew this one form; assay also reads `#[cfg(all(test, …))]`, never drawn here.
 const MARKER: &str = "#[cfg(test)]";
 const SHAPES: [&str; 20] = [
     "    if a == b {", "    let ok = true;", "    x != y", "    // a == b", "    fn t() {} #[test] fn u() { a == b }", "        && b == c", "    if let Some(x) = y && z {", "    a || b",

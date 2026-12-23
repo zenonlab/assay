@@ -120,10 +120,14 @@ mod decision_tests {
 
     #[test]
     fn a_mutant_is_judged_only_by_tests_green_without_it() {
-        assert!(baseline_refusal("a.rs", Some(Fate::Killed), "t (why)").is_some_and(|r| r.contains("a.rs") && r.contains("RED on the original") && r.ends_with("Red: t (why)")));
-        assert!(baseline_refusal("a.rs", Some(Fate::Unbuilt), "").is_some_and(|r| r.contains("does not build")));
-        assert_eq!(baseline_refusal("a.rs", Some(Fate::Survived), ""), None, "green on the original: its mutants are judged");
-        assert_eq!(baseline_refusal("a.rs", None, ""), None);
+        assert!(baseline_refusal("a.rs", Some(Fate::Killed), "t (why)", None).is_some_and(|(c, r)| c == super::REFUSED && r.contains("a.rs") && r.contains("RED on the original") && r.ends_with("Red: t (why)")));
+        assert!(baseline_refusal("a.rs", Some(Fate::Unbuilt), "", None).is_some_and(|(_, r)| r.contains("does not build")));
+        assert_eq!(baseline_refusal("a.rs", Some(Fate::Survived), "", None), None, "green on the original: its mutants are judged");
+        assert_eq!(baseline_refusal("a.rs", None, "", None), None);
+        for fate in [Fate::Killed, Fate::Unbuilt, Fate::Survived] {
+            let (c, r) = baseline_refusal("a.rs", Some(fate), "t", Some("step test ended by time limit 9 ms reached")).unwrap();
+            assert!(c == super::UNKNOWN && r.contains("a.rs") && r.contains("time limit 9 ms reached") && !r.contains("RED"), "{r}");
+        }
         let h = |f: &str, red: bool| (f.to_string(), red);
         assert_eq!(baseline_files(&[h("a.rs", false), h("a.rs", false), h("b.rs", true), h("c.rs", false), h("b.rs", false)]), vec!["a.rs", "c.rs", "b.rs"], "one per file, a hunk already red needs none");
         assert!(baseline_files(&[h("a.rs", true)]).is_empty());

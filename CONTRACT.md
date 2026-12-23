@@ -163,7 +163,10 @@ C14 `--mutate <test>`: the test plays in the queue step that OWNS it, the other 
     test `a_selector_is_told_the_mutated_file_only_during_a_mutation`; before any mutant, the UNMUTATED BASELINE:
     each file's judging tests play once on the original code, red or unbuilt there = the run is refused, its
     red tests named with their cause (test `a_red_baseline_names_its_tests_and_their_cause`), and
-    no proof is written, test `a_mutant_is_judged_only_by_tests_green_without_it`; the mutated file counts as a
+    no proof is written, test `a_mutant_is_judged_only_by_tests_green_without_it`; cut at its limit or its target
+    unreachable there = UNKNOWN (code 3), never red, test `a_baseline_that_gave_no_verdict_is_unknown_never_red`; code
+    any `#[cfg(...)]` that requires `test` gates is test code, test
+    `code_that_only_a_test_build_holds_is_test_code_whatever_the_form`; the mutated file counts as a
     changed path for the baseline too, though nothing differs, or a selection by changed paths plays no test there,
     test `the_baseline_of_a_mutated_file_selects_by_that_file_though_nothing_differs`; after every swap, a
     `mutate-drops` prefix (`!`) is removed from the operand it stands against, never `!=`, a macro or a string,

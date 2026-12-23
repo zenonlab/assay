@@ -77,6 +77,8 @@ struct Bench {
     findings: Vec<String>,
     /// C14: what the steps made of the mutant under play (none yet = nobody saw it).
     fate: Option<Fate>,
+    /// C14: how the last step that gave NO verdict ended (cut at its limit, target unreachable), read by the baseline.
+    unjudged: Option<String>,
     /// C14: the tests that played the mutant under play (`{tests}` of `blind-note`).
     mutant_tests: String,
     /// C11: the kernel lock held while `front` exists (released on exit or death): what the queue reads.
@@ -103,7 +105,7 @@ struct Bench {
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default(), unshipped_read: Default::default() }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, unjudged: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default(), unshipped_read: Default::default() }
     }
 }
 

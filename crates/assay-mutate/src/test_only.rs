@@ -4,7 +4,7 @@
 use crate::{module_dir, out_of_line_module};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The files every declaration of which is gated by one of `markers` (each a whole line), or made by a file itself
+/// The files every declaration of which is gated by one of `markers` (each a whole line, read by `cfg::gated_after`), or made by a file itself
 /// such. `files` = `(path, text)` of the tree's sources. WARNING: one plain declaration anywhere and the file ships; a
 /// file nobody declares (a crate root, a `#[path]` module) ships too: in doubt, its change is judged.
 pub fn test_only_tree(files: &[(String, String)], markers: &[String]) -> BTreeSet<String> {
@@ -17,7 +17,7 @@ pub fn test_only_tree(files: &[(String, String)], markers: &[String]) -> BTreeSe
             if let Some(child) = out_of_line_module(line).and_then(|n| module_file(path, &n, &known)) {
                 declared.entry(child).or_default().push((path, gate));
             }
-            gate = markers.iter().any(|m| m == line);
+            gate = markers.iter().any(|m| crate::cfg::gated_after(line, m).is_some_and(str::is_empty));
         }
     }
     let mut only: BTreeSet<String> = BTreeSet::new();
@@ -59,10 +59,12 @@ mod tests {
             f("s/probe.rs", ""),
             f("s/both.rs", ""),
             f("s/a/inline.rs", ""),
+            f("s/sys.rs", "#[cfg(all(test, unix))]\nmod low;\n"),
+            f("s/sys/low.rs", ""),
         ];
         let only = |m: &[&str]| test_only_tree(&files, &m.iter().map(|x| x.to_string()).collect::<Vec<_>>()).into_iter().collect::<Vec<_>>();
-        assert_eq!(only(&["#[cfg(test)]"]), ["s/a/tests.rs", "s/a/tests/help.rs", "s/a/tests/help/low.rs"], "and all they declare");
-        assert_eq!(only(&["#[cfg(test)]", "#[cfg(any(test, feature = \"probe\"))]"]).last().unwrap(), "s/probe.rs", "beside a named crate root");
+        assert_eq!(only(&["#[cfg(test)]"]), ["s/a/tests.rs", "s/a/tests/help.rs", "s/a/tests/help/low.rs", "s/sys/low.rs"], "and all they declare");
+        assert_eq!(only(&["#[cfg(test)]", "#[cfg(any(test, feature = \"probe\"))]"])[3], "s/probe.rs", "beside a named crate root");
         assert!(only(&[]).is_empty(), "no marker: every file ships");
     }
 }

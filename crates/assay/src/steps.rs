@@ -108,6 +108,13 @@ pub(crate) fn seen_red(b: &mut Bench, reds: String) -> Result<(), String> {
     Ok(())
 }
 
+/// A step cut at its limit, or whose target was unreachable, judged nothing: kept for the baseline (C14).
+fn note_unjudged(b: &mut Bench, st: &StepSettings, r: &assay_os::Ran) {
+    if r.timed_out || plan::exit_of(r, st.unknown_code) == plan::Exit::Unknown {
+        b.unjudged = Some(format!("step {} ended by {}, its last word: {}", st.name, cause_of(r, st.limit_ms), unknown_cause(&r.output)));
+    }
+}
+
 /// `judge`: may this step's red tests give the mutant's verdict? False for `--mutate <test>`: the step only builds for it.
 pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>, judge: bool) -> Result<Option<i32>, String> {
     let choice = select(b, st, base.as_deref())?;
@@ -125,6 +132,7 @@ pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>, judg
     say(&format!("selection: {}", names.as_ref().map(|n| n.join(" ")).unwrap_or_else(|| "all".into())));
     let line = remote::remote_line(&b.s.shell, st.remote.as_deref(), &plan::command_line(&st.run, names.as_deref(), &st.test_arg, &st.all_args));
     let r = shell(b, &line, remote::call_limit(st.remote.as_deref(), st.limit_ms, st.remote_limit_ms))?;
+    note_unjudged(b, st, &r);
     let ms = r.millis;
     let n = st.count_word.as_ref().map(|w| plan::counted(&r.output, w));
     say(&format!("{}({ms} ms)", n.map(|n| format!("{n} tests run ")).unwrap_or_default()));
@@ -376,6 +384,7 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
     let line = remote::remote_line(&b.s.shell, st.remote.as_deref(), &plan::command_line(&st.run, Some(&front), &st.test_arg, &st.all_args));
     b.state.write(assay_state::name::LAST_RUN, &date()).map_err(|e| e.to_string())?;
     let r = shell_queue(b, st, &line, st.remote.as_deref())?;
+    note_unjudged(b, st, &r);
     let ms = r.millis;
     print!("{}", r.output);
     // C28: the findings `assay between` said during the run, recalled before the verdict.

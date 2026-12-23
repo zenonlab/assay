@@ -579,6 +579,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b.root);
     }
 
+    /// C14 (2026-12-23): a baseline cut at its limit, or whose machine is away, is UNKNOWN, never red nor unbuilt; one that
+    /// ended by itself is judged. Sabotages: `timed_out` not read; the unknown code not read; the note of either step kind.
+    #[test]
+    fn a_baseline_that_gave_no_verdict_is_unknown_never_red() {
+        let long = if cfg!(windows) { "waitfor /t 5 assaybaseline >NUL 2>NUL & exit 0" } else { "sleep 5" };
+        for (end, limit, unjudged) in [(long, 300, true), ("exit 3", 60_000, true), ("exit 1", 60_000, false)] {
+            let mut b = bench_with_a_build("cut", end);
+            let base = b.tree.clone();
+            (b.mutation, b.mutation_base) = (Some("w.b:1 a => b".into()), Some(base.clone()));
+            std::fs::write(b.root.join("w.b"), "# covers: w.b\n").unwrap();
+            measure(&mut b).unwrap();
+            b.s.steps.iter_mut().for_each(|s| s.limit_ms = limit);
+            let steps = b.s.steps.clone();
+            play(&mut b, &steps.iter().collect::<Vec<_>>(), &Front::Auto(base)).unwrap();
+            assert_eq!(b.unjudged.is_some(), unjudged, "{end}: {:?}", b.unjudged);
+            let code = plan::baseline_refusal("w.b", b.fate, &b.mutant_tests, b.unjudged.as_deref()).map(|r| r.0);
+            assert_eq!(code, Some(if unjudged { UNKNOWN } else { REFUSED }), "{end}");
+            let _ = std::fs::remove_dir_all(&b.root);
+        }
+        // The queue step's own run: its declared unknown code.
+        let mut b = small_bench("cut-queue");
+        played(&mut b, &["away"]);
+        assert!(b.unjudged.as_deref().is_some_and(|u| u.starts_with("step away ") && u.ends_with("checker away")), "{:?}", b.unjudged);
+        let _ = std::fs::remove_dir_all(&b.root);
+    }
+
     /// C14 (2026-12-23): the batch step that builds plays before the named test; its own red tests never end the run, a
     /// failed build and an unreachable machine do. Sabotages: the step skipped; its red taken for the verdict.
     #[test]

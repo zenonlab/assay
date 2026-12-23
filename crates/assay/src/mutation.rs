@@ -83,11 +83,12 @@ pub(crate) fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Opti
         b.mutation_base = Some(before.clone());
         b.fate = None;
         b.mutant_tests.clear();
+        b.unjudged = None;
         play(b, chosen, &Front::Auto(before.clone()))?;
-        if let Some(refusal) = plan::baseline_refusal(&file, b.fate, &b.mutant_tests) {
+        if let Some((code, refusal)) = plan::baseline_refusal(&file, b.fate, &b.mutant_tests, b.unjudged.as_deref()) {
             b.mutation = None;
             say(&format!("\n{refusal}"));
-            return Ok(REFUSED);
+            return Ok(code);
         }
     }
     for h in &p.hunks {

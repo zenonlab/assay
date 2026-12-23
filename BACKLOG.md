@@ -2,6 +2,8 @@
 
 One line per open item: `- [ ] <binary sentence>`; a closed item becomes `- [x]`.
 
+- [x] (2026-12-23: `cfg::gated_after`, one reading for the three) TEST CODE GATED BY `cfg(all(test, windows))` IS MUTATED (2026-12-23, admit signal.rs:49: a test's own `&&` said blind): the test marker is read as an exact prefix. Done when any `cfg(...)` that requires `test` is test code (never `any(test, ...)` nor `not(test)`), in `assay_mutate` and in the old bench's oracle, with a test of each form.
+- [x] (2026-12-23: `Bench::unjudged`) A BASELINE CUT AT ITS TIME LIMIT IS SAID RED (2026-12-23, first mutation of a repository whose copy was cold: the unmutated baseline was compiling when its step limit cut it, and the run said "RED on the original code"): `plan::baseline_refusal` reads a cut baseline as killed. Done when a baseline cut by its limit ends UNKNOWN (code 3), names what was still running, and a test turns red without it.
 - [x] assay has a work list: `assay.conf` named `BACKLOG.md` and the file did not exist (2026-12-11).
 - [x] A project's `assay.conf` is written by `assay init` from one template, never copied from a sibling (C29, 2026-12-11).
 - [x] (2026-12-23: 123 and 133 ms measured in forge; the detached child held the caller's pipe, closed on 2026-12-20 by test `a_detached_run_never_keeps_the_output_pipe_of_its_caller`) `assay start --mutate auto` returns at once: on 2026-12-13 in forge it took over 10 s before saying "bench started" (cause not measured: the tree read, or the detached child holding the caller's pipe). Close: measure where the start spends its time, keep it under one second, and a test that times it.

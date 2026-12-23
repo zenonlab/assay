@@ -223,11 +223,11 @@ impl Rules {
         while i < lines.len() && i <= target {
             // WARNING: the marker counts only where it OPENS the line, as an attribute does. A comment naming it
             // (`/// e.g. #[cfg(test)]`) once hid the whole rest of its file, the mutation engine itself (2026-12-11).
-            if !lines[i].trim_start().starts_with(m) {
+            let Some(after) = cfg::gated_after(lines[i], m) else {
                 i += 1;
                 continue;
-            }
-            let end = gated_item_end(&lines, i, m);
+            };
+            let end = gated_item_end(&lines, i, after);
             if target <= end {
                 return true;
             }
@@ -244,7 +244,7 @@ impl Rules {
         let lines: Vec<&str> = text.lines().collect();
         let mut names = vec![];
         for (i, l) in lines.iter().enumerate() {
-            let Some(after) = l.trim_start().strip_prefix(m) else { continue };
+            let Some(after) = cfg::gated_after(l, m) else { continue };
             let decl = if after.trim().is_empty() { lines[i + 1..].iter().find(|n| !n.trim().is_empty()).copied() } else { Some(after) };
             if let Some(name) = decl.and_then(out_of_line_module) {
                 names.push(name);
@@ -260,8 +260,7 @@ impl Rules {
 /// attributes and comments in between hold no `;` nor brace that counts): the item ends at its first `;` met before
 /// any brace, or where the braces it opens close again. Braces inside strings, char literals and `//`
 /// comments are not counted. An item still open at the end of the text runs past it (`usize::MAX`).
-fn gated_item_end(lines: &[&str], at: usize, marker: &str) -> usize {
-    let after = lines[at].trim_start().strip_prefix(marker).unwrap_or("");
+fn gated_item_end(lines: &[&str], at: usize, after: &str) -> usize {
     let (mut depth, mut opened, mut in_str) = (0i64, false, false);
     for (k, l) in lines.iter().enumerate().skip(at) {
         let code = if k == at { after } else { l };

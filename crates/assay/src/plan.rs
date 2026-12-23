@@ -45,12 +45,18 @@ pub fn baseline_files(hunks: &[(String, bool)]) -> Vec<String> {
 /// C14, the unmutated baseline of one file: the tests that judge its mutants, played on the ORIGINAL code. Red
 /// there (or unbuilt) = no mutant of that file can be judged: refused, `reds` (`steps::reds_said`) named, no proof.
 /// ⚠️ NEVER skip it: 2026-12-21, a test red on the original code « saw » every mutant of its file, proof written.
-pub fn baseline_refusal(file: &str, fate: Option<Fate>, reds: &str) -> Option<String> {
-    match fate {
+/// `unjudged` (`Bench::unjudged`): the run gave no verdict, whatever the fate read from its code: UNKNOWN, never RED
+/// (2026-12-23: a cold copy still compiling at the step's limit was said « RED on the original code »).
+pub fn baseline_refusal(file: &str, fate: Option<Fate>, reds: &str, unjudged: Option<&str>) -> Option<(i32, String)> {
+    if let Some(how) = unjudged {
+        return Some((UNKNOWN, format!("MUTATION UNKNOWN: no verdict on the original code of {file} (unmutated baseline): {how}. No mutant judged, no proof written; run again, what was built is kept. {reds}")));
+    }
+    let refused = match fate {
         Some(Fate::Killed) => Some(format!("MUTATION REFUSED: the tests that judge {file} are RED on the original code (unmutated baseline): a mutant they turn red proves nothing. Make them green, then run again. Red: {reds}")),
         Some(Fate::Unbuilt) => Some(format!("MUTATION REFUSED: {file} does not build unmutated (baseline): no mutant of it can be judged.")),
         _ => None,
-    }
+    };
+    refused.map(|r| (REFUSED, r))
 }
 
 /// C14, after one mutant: (record it in the killed ledger, stop trying this hunk's lines). Only an unbuilt
