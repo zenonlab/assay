@@ -156,7 +156,8 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     `a_run_cut_short_of_cores_says_the_grant_and_a_finished_one_never_does`).
 C14 `--mutate <test>`: the test plays in the queue step that OWNS it, the other queue steps and their preparations are not
     asked; a batch step with `mutation judge` plays first, because it builds what the test plays on, but its red tests
-    never give the verdict (test `a_named_mutation_builds_first_and_only_its_test_judges`); nobody owns it, or its step is not played = a NAMED refusal. Automatic: a mutant one step does not see goes
+    never give the verdict (test `a_named_mutation_builds_first_and_only_its_test_judges`); nobody owns it, or its step is not played = a NAMED refusal; so is a folder equal to the commit, where no defect was
+    placed (test `a_test_is_never_called_blind_on_a_folder_where_nothing_is_broken`). Automatic: a mutant one step does not see goes
     to the next step that can judge it, blind only once every judge missed it (test
     `a_mutation_reaches_the_step_that_owns_or_sees_the_test`).
     Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,

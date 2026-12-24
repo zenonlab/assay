@@ -386,6 +386,12 @@ pub fn selects_all_refusal(mutation: Option<&str>) -> String {
     format!("REFUSED: the mutation ({m}) selects all: cover that line with a test the step selects, or name one (--mutate <test>)")
 }
 
+/// C14 `--mutate <test>` judges a defect placed by hand: a folder equal to the commit (`head`, its tree) holds none, and
+/// « BLIND » would accuse the test (paid 2026-12-24). No commit yet = nothing to compare with, played.
+pub fn nothing_broken(head: Option<&str>, folder: &str) -> Option<String> {
+    (head == Some(folder)).then(|| "REFUSED: nothing is broken in the folder (it equals the commit): place the defect first, then name the test that must see it".to_string())
+}
+
 /// C14: a queue run red ONLY because the mutated code did not build: every red test's first red line
 /// (`assay-red:`) is a compiler `error`. Such a red is no test seeing the mutant (counted seen, a swap that breaks
 /// the build would prove any hunk tested); the hunk's next line is tried. A red without a message is a test's.

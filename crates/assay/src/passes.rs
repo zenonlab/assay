@@ -200,12 +200,20 @@ pub(crate) fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<Strin
             return mutate_all(b, &chosen);
         }
         Some(t) => {
-            b.mutation = Some(t.to_string());
-            front = Front::Named(t.to_string());
+            front = named(b, t)?;
         }
         None => {}
     }
     play(b, &chosen, &front)
+}
+
+/// C14 `--mutate <test>`: the defect is the one YOU placed in the folder; none placed = refused, never the test's fault.
+fn named(b: &mut Bench, test: &str) -> Result<Front, String> {
+    if let Some(refusal) = plan::nothing_broken(assay_git::tree_of(&b.root, "HEAD").as_deref(), &b.tree) {
+        return Err(refusal);
+    }
+    b.mutation = Some(test.to_string());
+    Ok(Front::Named(test.to_string()))
 }
 
 /// C19: this queue step has nothing to play: no selected test, none of ITS tests waiting.
@@ -545,6 +553,24 @@ mod tests {
         assert_eq!(play(&mut b, &all, &Front::Auto(base)).unwrap(), RED);
         assert_eq!(b.played.iter().map(|o| o.test.as_str()).collect::<Vec<_>>(), ["a", "b"], "the step that sees the file played");
         assert_eq!(b.fate, Some(Fate::Survived));
+        let _ = std::fs::remove_dir_all(&b.root);
+    }
+
+    /// C14 (2026-12-24): a folder equal to the commit holds no defect, so no test can be called blind on it. Sabotage: the
+    /// refusal not asked.
+    #[test]
+    fn a_test_is_never_called_blind_on_a_folder_where_nothing_is_broken() {
+        let mut b = small_bench("unbroken");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&b.root).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        measure(&mut b).unwrap();
+        let e = named(&mut b, "a").err().expect("nothing broken: refused");
+        assert!(e.starts_with("REFUSED: nothing is broken"), "{e}");
+        assert_eq!(b.mutation, None, "a refusal leaves no mutation behind");
+        std::fs::write(b.root.join("a.q"), "# covers: x\n# seconds: 2\n").unwrap();
+        measure(&mut b).unwrap();
+        assert!(matches!(named(&mut b, "a"), Ok(Front::Named(ref t)) if t == "a"), "a defect is placed: played");
         let _ = std::fs::remove_dir_all(&b.root);
     }
 
