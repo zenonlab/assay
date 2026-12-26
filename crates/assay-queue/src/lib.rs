@@ -178,6 +178,33 @@ pub fn regressed(mem: &Memory, outcomes: &[Outcome], percent: u64) -> Vec<String
     over.into_iter().map(|(_, l)| l).collect()
 }
 
+/// C13: a slow test is CONFIRMED before it is accused: at most this many are replayed once. More slow at once is no
+/// passing freeze of one test: judged as measured.
+pub const CONFIRM_MAX: usize = 3;
+
+/// The tests to replay before the verdict, from the lines of `regressed`; empty = nothing to confirm.
+pub fn to_confirm(slow: &[String]) -> Vec<String> {
+    match slow.len() <= CONFIRM_MAX {
+        true => slow.iter().filter_map(|l| l.split(' ').next()).map(str::to_string).collect(),
+        false => vec![],
+    }
+}
+
+/// The outcomes once the slow tests were replayed (2026-12-25: fixed work inside a VM took 517 ms instead of 25 for
+/// 1.5 s while the same work beside it kept its pace: a freeze of the hypervisor, one healthy test accused at random).
+/// The replay replaces the first run when it is back to its baseline, or RED (a red is never dropped); still slow, or
+/// without a verdict, the first run stands: excused only by a green at its usual time.
+pub fn confirmed(mem: &Memory, outcomes: &[Outcome], again: &[String], replay: &[Outcome], percent: u64) -> Vec<Outcome> {
+    let settles = |r: &&Outcome| r.verdict == Verdict::Red || (r.verdict == Verdict::Green && regressed(mem, std::slice::from_ref(*r), percent).is_empty());
+    outcomes
+        .iter()
+        .map(|o| match again.contains(&o.test) {
+            true => replay.iter().rfind(|r| r.test == o.test).filter(settles).unwrap_or(o).clone(),
+            false => o.clone(),
+        })
+        .collect()
+}
+
 /// C4: the queue is the BENCH's, shared by every queue step. What waits once a step has chosen: its own `back` first,
 /// then the waiting tests of the OTHER queue steps, untouched; a name no step has any more is dropped.
 /// 🛑 NEVER `back` alone: a second queue step wrote its one test over the 67 the first had queued (2026-12-22).
@@ -451,6 +478,27 @@ mod tests {
         assert_eq!(regressed(&m, &outs, 20), vec!["b 9000 ms for 5000", "a 2500 ms for 2000"]);
         assert_eq!(regressed(&m, &outs, 50), vec!["b 9000 ms for 5000"]);
         assert!(regressed(&m, &[out("b", Verdict::Red, 9000, "")], 20).is_empty(), "a red is judged by its verdict");
+    }
+
+    /// C13 (2026-12-25). Sabotages: a red replay dropped; a replay still slow excused; the limit of the replays gone.
+    #[test]
+    fn a_slow_test_is_accused_only_when_its_replay_is_slow_too() {
+        let mut m = Memory::default();
+        m.record(&[out("a", Verdict::Green, 2000, ""), out("b", Verdict::Green, 1000, "")], "k", "d", 300);
+        let first = [out("a", Verdict::Green, 5000, ""), out("b", Verdict::Green, 1000, "")];
+        let again = to_confirm(&regressed(&m, &first, 50));
+        assert_eq!(again, ["a"]);
+        let after = |replay: &[Outcome]| confirmed(&m, &first, &again, replay, 50);
+        let back = after(&[out("a", Verdict::Green, 2100, "")]);
+        assert_eq!((back[0].millis, back[1].millis), (2100, 1000), "a passing freeze: its real time is kept");
+        assert!(regressed(&m, &back, 50).is_empty());
+        assert_eq!(after(&[out("a", Verdict::Green, 4900, "")]), first, "slow twice: accused");
+        assert_eq!(after(&[out("a", Verdict::Red, 900, "broken")])[0].verdict, Verdict::Red, "a red is never dropped");
+        assert_eq!(after(&[out("a", Verdict::Unknown, 0, "")]), first, "no verdict excuses nothing");
+        assert_eq!(after(&[]), first);
+        assert_eq!(after(&[out("a", Verdict::Green, 2100, ""), out("b", Verdict::Red, 9, "x")])[1], first[1], "only what was asked");
+        let lines = |n: usize| (0..n).map(|i| format!("t{i} 9 ms for 1")).collect::<Vec<_>>();
+        assert_eq!((to_confirm(&lines(CONFIRM_MAX)).len(), to_confirm(&lines(CONFIRM_MAX + 1)).len()), (CONFIRM_MAX, 0));
     }
 
     /// Sabotages: the whole time judged against the whole time (a slow copy accuses the test); the preparation not kept

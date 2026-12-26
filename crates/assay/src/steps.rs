@@ -403,6 +403,14 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
         say(&format!("BENCH RED: a finding of step {} refuses it (above)", st.name));
         code = RED;
     }
+    let outcomes = match front_kind {
+        Front::Normal | Front::Repair if code == GREEN => confirm_slow(b, st, outcomes)?,
+        _ => outcomes,
+    };
+    if code == GREEN && outcomes.iter().any(|o| o.verdict == Verdict::Red) {
+        say(&format!("BENCH RED: {}: a test went red when it was replayed to confirm its time", st.name));
+        code = RED;
+    }
     b.played.extend(outcomes.iter().cloned());
     match front_kind {
         Front::Auto(_) => {
@@ -485,6 +493,27 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
         GREEN => None,
         c => Some(c),
     })
+}
+
+/// C13: a test over its baseline is replayed ONCE before it is accused; slow twice, it is. Nothing is replayed beside
+/// foreign load (that overrun is not judged at all). The replay is said, whatever it shows.
+fn confirm_slow(b: &mut Bench, st: &StepSettings, outcomes: Vec<Outcome>) -> Result<Vec<Outcome>, String> {
+    let Some(percent) = st.regress_percent else { return Ok(outcomes) };
+    let mem = memory(&b.state);
+    let slow = assay_queue::regressed(&mem, &outcomes, percent);
+    let again = assay_queue::to_confirm(&slow);
+    if again.is_empty() || !plan::load_beside(&b.load_start, &load_now(b)).is_empty() {
+        return Ok(outcomes);
+    }
+    say(&format!("slow once, replayed to confirm (C13): {}", slow.join(", ")));
+    let line = remote::remote_line(&b.s.shell, st.remote.as_deref(), &plan::command_line(&st.run, Some(&again), &st.test_arg, &st.all_args));
+    let r = shell_queue(b, st, &line, st.remote.as_deref())?;
+    print!("{}", r.output);
+    b.findings.extend(assay_findings::lines(&r.output));
+    let after = assay_queue::confirmed(&mem, &outcomes, &again, &plan::outcomes(&r.output), percent);
+    let still = assay_queue::regressed(&mem, &after, percent);
+    say(&format!("confirmed slow (C13): {} ({} ms to know)", if still.is_empty() { "none, a passing freeze".into() } else { still.join(", ") }, r.millis));
+    Ok(after)
 }
 
 /// C28: every finding of this bench, said ONCE before the verdict, whatever the verdict.

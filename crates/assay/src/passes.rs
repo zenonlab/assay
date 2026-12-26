@@ -529,6 +529,28 @@ mod tests {
         }
     }
 
+    /// C13 (2026-12-25): a real step, its first run frozen. Sabotages: no replay; the replay's red not
+    /// carried; a replay beside foreign load (`beside`: its red would show).
+    #[test]
+    fn a_step_replays_a_slow_test_once_and_accuses_it_only_if_slow_again() {
+        for (name, second, code, slow) in [("back", "green 1000", GREEN, false), ("still", "green 5000", RED, true), ("red", "red 1000 x", RED, false), ("beside", "red 1000 x", GREEN, false)] {
+            let mut b = small_bench(&format!("confirm-{name}"));
+            // Its own machine: a bench of a neighbouring test is no load here.
+            b.machine = Some(assay_os::join_machine(&b.root.join(".git/alone"), "t").unwrap());
+            let _other = (name == "beside").then(|| assay_os::join_machine(&b.root.join(".git/alone"), "other").unwrap());
+            let q = b.s.steps.iter_mut().find(|s| s.name == "q").unwrap();
+            q.regress_percent = Some(50);
+            q.run = if cfg!(windows) { "type now& copy /y next now>nul& rem" } else { "cat now; cp next now; :" }.into();
+            std::fs::write(b.root.join("now"), "assay: a green 5000\nassay: b green 1000\n").unwrap();
+            std::fs::write(b.root.join("next"), format!("assay: a {second}\n")).unwrap();
+            b.state.write(assay_state::name::DURATIONS, "a 1000\nb 1000").unwrap();
+            assert_eq!(played(&mut b, &["q"]), code, "{name}");
+            assert_eq!(b.slow.iter().any(|s| s.contains("regressed: a 5000 ms for 1000")), slow, "{name}: {:?}", b.slow);
+            assert_eq!(b.played.len(), 2, "{name}: one verdict per test");
+            let _ = std::fs::remove_dir_all(&b.root);
+        }
+    }
+
     /// C14 (2026-12-23): a test named for the mutation plays in ITS step only; a mutant one queue step cannot see is
     /// shown to the next one. Sabotages: the name asked of every step; the run ended at the first blind step.
     #[test]

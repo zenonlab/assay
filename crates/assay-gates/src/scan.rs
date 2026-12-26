@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The gates, by the name an exception gives them.
-pub const GATES: [&str; 19] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "network-rest", "group-kill", "lock-discipline", "concurrency-model", "file-size"];
+pub const GATES: [&str; 20] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "secret", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "network-rest", "group-kill", "lock-discipline", "concurrency-model", "file-size"];
 
 /// Why a file may hold what a gate refuses (closed list):
 /// - `translation`: a catalogue or a localized file written in another language on purpose;
@@ -91,6 +91,7 @@ pub fn judge_only(files: &[(String, String)], terms: &[String], identity: &[Stri
             ("iban", personal::ibans(text)),
             ("identity", personal::term_lines(text, identity)),
             ("private-word", personal::term_lines(text, terms)),
+            ("secret", crate::secret::findings(text)),
             ("heavy-door", crate::heavy::findings(path, text)),
             ("ps-exit-code", crate::powershell::exit_code_findings(path, text)),
             ("ps-param-shadow", crate::powershell::param_shadow_findings(path, text)),
@@ -337,6 +338,9 @@ mod tests {
         let ex = parse_exceptions("english z.md translation not selected, never dead\n").unwrap();
         let only = judge_only(&[f("c.md", &format!("{mail}\n{ip}\n{path}"))], &[], &[], &ex, &["email"]);
         assert_eq!(only, vec!["c.md:1: email"]);
+        let token = format!("k = {}{}", "ghp_", "a1B2c3D4e5F6".repeat(3));
+        let red = judge(&[f("d.md", &token)], &[], &[], &[]);
+        assert_eq!(red, vec!["d.md:1: secret"], "named by its line, the value never printed");
         assert_eq!(parse_only("email, fleet-ip"), Ok(vec!["email", "fleet-ip"]));
         assert!(parse_only("email,spelling").is_err(), "unknown gate refused by name");
         assert!(parse_only(" , ").is_err(), "empty selection refused");

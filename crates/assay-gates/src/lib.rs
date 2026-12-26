@@ -5,6 +5,7 @@
 //! - NO PERSONAL DATA (module `personal`, ported from the Node personal-data-guard): no real e-mail, no
 //!   fleet IP, no account name, none of the maintainer's private list (`PERSONAL_DATA_GUARD_TERMS_FILE`, a
 //!   JSON `{"terms": [...]}` kept OUTSIDE the repository; writing a term here would BE the leak).
+//! - NO SECRET (module `secret`): no access token, no private key.
 //! - ZERO EXTERNAL CRATE (assay only): Cargo.lock holds workspace members only (no `source =` line).
 //! WARNING: each detector is a pure function proven RED on a sample (tests below), and the scan proves it
 //! read files (anti-vacuity floor): a gate that measures nothing never passes.
@@ -38,6 +39,7 @@ pub mod netrest;
 pub mod personal;
 pub mod powershell;
 pub mod scan;
+pub mod secret;
 pub mod size;
 pub mod yieldwake;
 

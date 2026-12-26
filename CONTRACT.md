@@ -119,7 +119,11 @@ C13 Time budget per step (single source), overrun = ALARM: the bench goes on the
     (`plan::budget_revision`, test `a_budget_goes_up_only_with_a_new_pareto_proof`). `regress-percent N` (queue):
     a green test slower than its own baseline (longest last green) by more than N % ends the bench RED, named,
     unless foreign load is beside it (`assay_queue::regressed`, test
-    `a_test_slower_than_its_baseline_by_more_than_the_percent_is_named`). It judges the test's OWN time: what its runner
+    `a_test_slower_than_its_baseline_by_more_than_the_percent_is_named`). A test over its baseline is first replayed
+    ONCE, alone with at most two others (`CONFIRM_MAX` 3; more slow at once = judged as measured): slow again or without
+    a verdict = accused, red = RED, back to its usual time = a passing freeze of the machine, said, and the replay's time
+    is the one remembered (`assay_queue::confirmed`, tests `a_slow_test_is_accused_only_when_its_replay_is_slow_too`,
+    `a_step_replays_a_slow_test_once_and_accuses_it_only_if_slow_again`). It judges the test's OWN time: what its runner
     says it spent preparing its place (4th word of its verdict line) is taken off both sides, and stays in the plan (C5)
     and in the foreground's budget (`a_slower_preparation_never_makes_a_test_regressed_and_still_counts_in_the_plan`). A slow step does not set its mark; its last 5 lines are said as `SLOW <step> said: <line>` (`plan::slow_words`), bench lines like the SLOW line; beside foreign load they say `LOAD <step> said:`, and a green file step over its plan says `LOAD:` or `SLOW:` by the same verdict (`plan::Budget`, one label for every line of one overrun; tests `only_a_step_over_its_budget_says_its_words`, `a_green_step_over_its_plan_is_measured_again_a_red_one_never_timed`). A queue step is judged against what
     its own plan let through: the budget, or the planned estimates plus the reserve when rank 0 took more (C4).
@@ -241,6 +245,10 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     excluded), no word of the private list (`PERSONAL_DATA_GUARD_TERMS_FILE`, JSON `{"terms": [...]}` or one term per line with
     `#` comments; absent = generic mode, said), except the account
     the repository is published under (owner of its `origin` URL: public by construction).
+    No secret either (gate `secret`): a token whose issuer gives it a fixed prefix, followed by a body long and random
+    enough, or the header of a private key followed by its body; a pattern, a placeholder or a header quoted alone is no
+    secret. The line is named, the value never (tests `every_known_token_is_red_at_its_length_and_not_below`,
+    `a_pattern_a_placeholder_or_a_word_is_no_secret`, `a_private_key_is_red_with_its_body_and_its_header_alone_is_not`).
     A private term is never printed. Exceptions TYPED in `.assay-gates` (`<gate> <path> <type> <reason>`,
     types translation, fixture, covered, oracle, serialized); a dead exception is red. Exit 0 clean, 1 findings, 2 could
     not measure. `--only a,b` judges a subset, `--skip a,b` every gate but those (exceptions of the gates
