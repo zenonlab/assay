@@ -99,6 +99,11 @@ mod linux {
         fn fanotify_init(flags: u32, event_flags: u32) -> c_int;
         fn fanotify_mark(fd: c_int, flags: u32, mask: u64, dir: c_int, path: *const c_char) -> c_int;
         fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
+        fn fork() -> c_int;
+        fn dup2(old: c_int, new: c_int) -> c_int;
+        fn close_range(first: u32, last: u32, flags: c_int) -> c_int;
+        fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
+        fn _exit(code: c_int) -> !;
     }
 
     pub struct Ear {
@@ -145,6 +150,25 @@ mod linux {
         Ok(Ear { events, root: name })
     }
 
+    /// Lets go of the events without paying for it: the LAST close waits for the kernel to forget the mark (38 ms measured,
+    /// 27/12/2026, on programs of 3 ms). A process of its own does that last close, then ends; no fork = we wait ourselves.
+    /// 🛑 It keeps NOTHING else open: an output pipe or a lock of the caller held by it would make the caller wait for it.
+    pub fn leave(events: File) {
+        let Ok((ours, its)) = std::os::unix::net::UnixStream::pair() else { return };
+        // SAFETY: the child calls nothing but plain system calls (no allocation, no lock of the other threads), then ends.
+        unsafe {
+            if fork() == 0 {
+                let kept = dup2(events.as_raw_fd(), 0) == 0 && dup2(its.as_raw_fd(), 1) == 1 && close_range(2, u32::MAX, 0) == 0;
+                if kept {
+                    read(1, [0u8; 1].as_mut_ptr().cast(), 1); // returns once our copies are closed
+                }
+                _exit(0);
+            }
+        }
+        drop(events);
+        drop(ours);
+    }
+
     /// Names every file opened until `over` closes AND the kernel's queue is empty.
     pub fn hear(mut ear: Ear, over: &std::os::unix::net::UnixStream) -> Result<Vec<String>, String> {
         const POLLIN: i16 = 1;
@@ -167,7 +191,10 @@ mod linux {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => return Err(format!("fanotify read ({e})")),
-                Err(_) if ended => return Ok(files.into_iter().collect()),
+                Err(_) if ended => {
+                    leave(ear.events);
+                    return Ok(files.into_iter().collect());
+                }
                 Err(_) => {
                     let ask = |fd| PollFd { fd, events: POLLIN, revents: 0 };
                     let mut fds = [ask(ear.events.as_raw_fd()), ask(over.as_raw_fd())];
@@ -209,6 +236,17 @@ mod tests {
         for outside in ["/r", "/r/", "/rest/a", "/x/r/a", "/r/tmp1 (deleted)"] {
             assert_eq!(inside("/r", outside), None, "{outside}");
         }
+    }
+
+    /// The process that pays the last close ends by itself: nothing of the caller stays open behind it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_events_are_let_go_by_a_process_that_ends() {
+        let _s = crate::tests::serial();
+        let (events, mut far) = std::os::unix::net::UnixStream::pair().unwrap();
+        far.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        linux::leave(std::fs::File::from(std::os::fd::OwnedFd::from(events)));
+        assert_eq!(std::io::Read::read(&mut far, &mut [0u8; 1]).expect("still held 5 s later"), 0);
     }
 
     /// The real kernel, where it lets us (root on Linux); anywhere else the program runs and the reason is said.
