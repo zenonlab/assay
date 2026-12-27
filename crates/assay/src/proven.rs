@@ -4,13 +4,17 @@ use super::*;
 
 /// The tests of each queue step with no green that still holds for HEAD: never green, red since, waiting in the
 /// queue, or able to see a change made after their own last green. The same marks and the same selector as a run (C1):
-/// what this names is exactly what the next run would play. Nothing is played, nothing is written.
-pub(crate) fn unproven(dir: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+/// what this names is exactly what the next run would play. Nothing is played, nothing is written. `asked` = the
+/// steps named by `--steps`; none = every step but those on request (C39: no publication is held by them).
+pub(crate) fn unproven(dir: &Path, asked: Option<&[String]>) -> Result<Vec<(String, Vec<String>)>, String> {
     let (root, state, s) = load(dir)?;
+    if let Some(n) = on_request::unknown_step(&s.steps, asked) {
+        return Err(format!("REFUSED: unknown step {n}"));
+    }
     let tree = assay_git::tree_of(&root, "HEAD").ok_or("REFUSED: no commit here to judge")?;
     let mut b = Bench::new(root, state, s);
     b.tree = tree;
-    let steps: Vec<StepSettings> = b.s.steps.iter().filter(|s| s.kind == Kind::Queue).cloned().collect();
+    let steps: Vec<StepSettings> = on_request::chosen(&b.s.steps, asked).into_iter().filter(|s| s.kind == Kind::Queue).collect();
     let mut out = Vec::new();
     for st in &steps {
         let tests = names_of(&universe(&b, st)?);
@@ -38,8 +42,12 @@ pub(crate) fn proven_said(steps: &[(String, Vec<String>)]) -> (i32, Vec<String>)
     (RED, open)
 }
 
-pub(crate) fn proven(dir: &Path) -> i32 {
-    let (code, lines) = match unproven(dir) {
+pub(crate) fn proven(dir: &Path, args: &[String]) -> i32 {
+    let Some(asked) = on_request::proven_args(args) else {
+        say("usage: assay proven [--steps a,b]");
+        return REFUSED;
+    };
+    let (code, lines) = match unproven(dir, asked.as_deref()) {
         Ok(steps) => proven_said(&steps),
         Err(e) => (REFUSED, vec![e]),
     };
@@ -68,19 +76,19 @@ mod tests {
         for (f, t) in [("a.q", "# covers: x\n"), ("b.q", "# covers: y\n"), ("x", "1\n"), ("y", "1\n")] {
             std::fs::write(d.join(f), t).unwrap();
         }
-        assert!(unproven(&d).unwrap_err().contains("no commit"), "nothing committed: refused, never proven");
+        assert!(unproven(&d, None).unwrap_err().contains("no commit"), "nothing committed: refused, never proven");
         let commit = |m: &str| {
             git(&["add", "-A"]);
             git(&["commit", "-q", "-m", m]);
             git(&["rev-parse", "HEAD^{tree}"])
         };
         let first = commit("one");
-        let open = || proven_said(&unproven(&d).unwrap());
+        let open = || proven_said(&unproven(&d, None).unwrap());
         assert_eq!(open(), (RED, vec!["NOT PROVEN q: a b".to_string()]), "never played");
         let marks = |t: String| std::fs::write(d.join(".git/assay/test-marks"), t).unwrap();
         marks(format!("q a {first}\nq b {first}\n"));
         assert_eq!(open().0, GREEN, "both green on this very tree");
-        assert_eq!(proven(&d), GREEN);
+        assert_eq!(proven(&d, &[]), GREEN);
         std::fs::write(d.join("x"), "2\n").unwrap();
         assert_eq!(open().0, GREEN, "the committed tree is judged, not the folder");
         commit("two");

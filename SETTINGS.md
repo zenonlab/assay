@@ -96,6 +96,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `before`, `after`, `after-budget` | Queue: command before playing; command reading the played output on stdin, and its budget. |
 | `unknown-code` | Exit code meaning "target unreachable": unknown, never green, never red, for every step kind (prepare, batch, queue, background: one decision, `plan::exit_of`). |
 | `only-with` | Steps that must run in the same bench for this one to run. |
+| `on-request` | Queue, C39: `'<reason>'`: the step plays ONLY when `--steps` names it, all its selected tests in the foreground; never in the background queue, a full suite, nor `assay proven` without `--steps`. |
 | `mutation` | `judge`: this batch step also judges a mutation; `red-word` in its output = seen. |
 | `red-word` | The word of a red line, recalled before the verdict. |
 | `remote` | C36: WHERE the command runs: a template holding `{run}` (the command line as one shell word), e.g. `ssh build@host cd /srv/x '&&' {run}`; absent = here. Read as it is: a template between quotes is refused (it would name one unknown program). The word is quoted for the project's `shell` (sh family or `cmd`; another shell is refused). The tree is sent by `before`; verdicts are written here. |

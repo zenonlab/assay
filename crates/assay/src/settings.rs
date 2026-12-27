@@ -80,6 +80,8 @@ pub struct StepSettings {
     pub lanes: usize,
     /// Queue step `foreground all`: every selected test runs in the foreground, the pass gives every verdict (C4).
     pub foreground_all: bool,
+    /// C39 `on-request '<reason>'` (queue step): plays only when `--steps` names it, whole and here (`on_request.rs`).
+    pub on_request: Option<String>,
     /// C1 level of the last-green mark (`marks test|step`, queue step): `test` (DEFAULT) = each test diffs from its OWN
     /// last green, one red never makes every other test replay; `step` = one mark for the whole step (the old level).
     pub per_test_marks: bool,
@@ -207,6 +209,15 @@ fn step(s: &Step, shell: &[String]) -> Result<StepSettings, String> {
     };
     let remote_limit_ms = crate::remote::remote_limit_of(&s.name, remote.is_some(), opt(s, "remote-limit").as_deref())?;
     let (remote, remote_background) = crate::remote::remote_split(remote, remote_for);
+    let on_request = match (s.has("on-request"), &kind) {
+        (false, _) => None,
+        (true, Kind::Queue) if s.has("remote") => return Err(format!("REFUSED: step {}: `on-request` plays here, it takes no `remote`", s.name)),
+        (true, Kind::Queue) => match s.words("on-request").join(" ") {
+            r if !r.trim().is_empty() => Some(r),
+            _ => return Err(format!("REFUSED: step {}: `on-request` takes its reason (why no bench plays it by itself)", s.name)),
+        },
+        (true, _) => return Err(format!("REFUSED: step {}: `on-request` is for a queue step", s.name)),
+    };
     Ok(StepSettings {
         name: s.name.clone(),
         select: select.clone(),
@@ -265,7 +276,7 @@ fn step(s: &Step, shell: &[String]) -> Result<StepSettings, String> {
             (true, _) => return Err(format!("REFUSED: step {}: `lanes` is for a queue step", s.name)),
         },
         foreground_all: match (opt(s, "foreground").as_deref(), &kind) {
-            (None, _) => false,
+            (None, _) => on_request.is_some(),
             (Some("all"), Kind::Queue) => true,
             (Some("all"), _) => return Err(format!("REFUSED: step {}: `foreground all` is for a queue step", s.name)),
             (Some(o), _) => return Err(format!("REFUSED: step {}: `foreground {o}`: the one value is `all`", s.name)),
@@ -279,6 +290,7 @@ fn step(s: &Step, shell: &[String]) -> Result<StepSettings, String> {
         remote,
         remote_background,
         remote_limit_ms,
+        on_request,
         // C1: at most this many selector calls per pass at the `marks test` level (default MAX_BASES).
         marks_bases: match (s.has("marks-bases"), &kind) {
             (false, _) => assay_select::MAX_BASES,

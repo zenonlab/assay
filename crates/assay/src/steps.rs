@@ -331,7 +331,10 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
         b.front_lock = assay_os::lock(&b.state.path(assay_state::name::FRONT_LOCK)).ok();
     }
     b.state.write(assay_state::name::FRONT, &std::process::id().to_string()).map_err(|e| e.to_string())?;
-    b.queue_step = Some(st.name.clone());
+    // C39: a step on request starts no background: nothing of it may wait there.
+    if st.on_request.is_none() {
+        b.queue_step = Some(st.name.clone());
+    }
     if let Some(before) = &st.before {
         let r = shell(b, before, st.limit_ms)?;
         if r.code != Some(0) {
@@ -450,6 +453,10 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
         let over = assay_queue::over_estimate(mem, &outcomes, 3);
         let regressed = st.regress_percent.map(|p| assay_queue::regressed(mem, &outcomes, p)).unwrap_or_default();
         mem.record(&outcomes, &b.key, &date(), b.s.red_message_chars);
+        // C39: without a verdict it only stays unproven (no mark), it never waits for the background.
+        if st.on_request.is_some() {
+            mem.queued.retain(|t| !exists(t));
+        }
         (over, regressed, mem.clone())
     })?;
     write_results(b, &st.name, &outcomes)?;

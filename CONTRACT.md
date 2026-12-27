@@ -558,6 +558,13 @@ C38 PROVEN TREE: `assay proven` judges HEAD's tree and plays nothing: exit 0 whe
     change made after its own last green), 2 when it cannot judge (no commit, no queue step). Same marks, same selector
     as a run (C1): what it names is what the next run plays. The folder's uncommitted work is not judged. A publication
     asks it (forge F26). Test: `a_committed_tree_is_proven_only_when_no_test_waits_for_a_verdict`.
+C39 ON REQUEST: a queue step with `on-request '<reason>'` is a trial too long or too heavy for every bench (a virtual PC
+    installed from a key). It plays ONLY when `--steps` names it; its tests are selected, marked (C1), recorded (C30) and
+    budgeted (C13) like any other, all in the foreground of that pass. Never queued in the background, never part of a full
+    suite, no `remote`; without a verdict it stays unproven. `assay proven` leaves it out unless `--steps` names it, so a
+    release asks for it and a daily publication is not held. Why: a project that cannot declare such a trial writes a script
+    that decides by itself what to replay (2026-12-27: 31 minutes for one changed file). Test:
+    `a_step_on_request_plays_only_when_named_and_is_never_queued`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

@@ -118,8 +118,8 @@ pub(crate) fn run(dir: &Path, args: &[String]) -> i32 {
         }
         i += 2;
     }
-    let chosen: Vec<StepSettings> = s.steps.iter().filter(|st| steps.as_ref().is_none_or(|v| v.contains(&st.name))).cloned().collect();
-    if let Some(unknown) = steps.iter().flatten().find(|n| !s.steps.iter().any(|st| &st.name == *n)) {
+    let chosen = on_request::chosen(&s.steps, steps.as_deref());
+    if let Some(unknown) = on_request::unknown_step(&s.steps, steps.as_deref()) {
         say(&format!("REFUSED: unknown step {unknown}"));
         return REFUSED;
     }
@@ -257,7 +257,7 @@ pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Re
     // deployments are skipped, the queue says "nothing to replay" and sets its mark (never a deployment for nothing).
     // Judged queue step by queue step: a preparation serves the NEXT queue step, never the first one of the bench.
     let kinds: Vec<&Kind> = chosen.iter().map(|s| &s.kind).collect();
-    b.queue_steps = chosen.iter().filter(|s| s.kind == Kind::Queue).map(|s| s.name.clone()).collect();
+    b.queue_steps = on_request::in_background(chosen);
     let mut idle = vec![false; chosen.len()];
     if matches!(front, Front::Normal) {
         for (i, q) in chosen.iter().enumerate().filter(|(_, s)| s.kind == Kind::Queue) {
