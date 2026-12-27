@@ -45,6 +45,11 @@ exclusive is needed), a lock on an undeclared file, two locks taken in opposite 
 a lock in a repository without `.assay-locks` is red (C32, C21 of
 [CONTRACT.md](CONTRACT.md)).
 
+## Declared reads
+`assay reads <folder> <list> -- <program> [args...]` runs a test and lists the files of the folder it really opened, told by
+the Linux kernel, with no slowdown. Compare it with what the test declares: an undeclared file is an old green waiting
+to lie (C40 of [CONTRACT.md](CONTRACT.md)).
+
 ## Selection and room, asked by a project's scripts
 `assay select <step> [--tree <tree>] [--mutated <file>] [--each]` reads changed paths on stdin and prints the step's choice on one line: a pre-commit asks
 the bench's own selector, never a copy of it (C3). `assay lane count|frozen|verdict|slowest` gives a launcher playing tests on copies its decisions (C35); `assay make-room <facts>` answers what to stop when a build

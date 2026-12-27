@@ -28,6 +28,7 @@ mod mutation;
 mod on_request;
 mod passes;
 mod proven;
+mod reads;
 mod selection;
 mod steps;
 
@@ -267,6 +268,8 @@ fn main() {
         Some("gates") => gates(&dir, &args[1..]),
         Some("copies") => copies(&dir, &args[1..]),
         Some("locks") => locks(&dir, &args[1..]),
+        // C40: which files of a folder a program opened, asked to the kernel.
+        Some("reads") => reads::reads(&args[1..]),
         // C37: TLA+ models checked by TLC, counter-examples required red.
         Some("model") => model(&dir, &args[1..]),
         // C3: a step's choice for given paths (a pre-commit), the selector of the bench itself.
@@ -318,7 +321,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | wait [<seconds>] | result <step> <test> --tree <tree> | proven [--steps a,b] | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | model <model.tla>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | wait [<seconds>] | result <step> <test> --tree <tree> | proven [--steps a,b] | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | reads <folder> <list> -- <program>... | model <model.tla>...");
             REFUSED
         }
     };
@@ -408,7 +411,7 @@ mod tests {
         // The binary's whole code: main.rs before its tests, then EVERY module it declares (a module left out would
         // hide a `save(` outside the lock): the count of `mod` lines is checked, a new module must be read here.
         let src = include_str!("main.rs");
-        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("on_request.rs"), include_str!("plan.rs"), include_str!("proven.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
+        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("on_request.rs"), include_str!("plan.rs"), include_str!("proven.rs"), include_str!("reads.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
         let code = [&src[..src.find("mod tests {").unwrap()], &modules.concat()].concat();
         let code = code.as_str();
         let declared = src[..src.find("mod tests {").unwrap()].lines().filter(|l| l.starts_with("mod ")).count();

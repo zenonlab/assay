@@ -565,6 +565,18 @@ C39 ON REQUEST: a queue step with `on-request '<reason>'` is a trial too long or
     release asks for it and a daily publication is not held. Why: a project that cannot declare such a trial writes a script
     that decides by itself what to replay (2026-12-27: 31 minutes for one changed file). Test:
     `a_step_on_request_plays_only_when_named_and_is_never_queued`.
+C40 OBSERVED READS: `assay reads <folder> <list> -- <program> [args...]` runs the program and writes to `<list>` the files of
+    the folder that it, or any program it started, opened: relative names, sorted, each once. The exit code is the
+    program's (128 + the signal that ended it). A runner compares the list with what the test DECLARES to read (`select
+    covers`): a file opened and not declared would leave an old green standing when it changes (2026-12-27: 46 of 224
+    checks of a project, one of them red a day unseen). The kernel tells it (Linux `fanotify` on a mount of the folder made for
+    this program alone, root needed), the program runs untouched; two programs observed at once never see each other's
+    files. Where nobody can tell (another system, no right, events dropped) the program still runs and the list is
+    ONE line `UNOBSERVED <why>`: unknown, never « nothing read ». Not seen, said: a file only listed or tested for
+    existence, a program handed to a service manager, one left running after the end. Tests:
+    `a_program_is_seen_opening_its_files_by_any_name_and_its_code_is_kept`,
+    `the_kernels_events_are_read_whole_and_a_dropped_one_is_said`, `a_file_is_named_from_the_folder_and_nothing_outside_is`,
+    `a_list_nobody_could_make_is_never_an_empty_list`, `the_program_is_what_follows_the_separator_or_the_form_is_refused`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

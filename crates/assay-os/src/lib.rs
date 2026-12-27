@@ -7,6 +7,7 @@
 //! never a "pid file" that a crash leaves behind.
 
 mod pace;
+pub mod reads;
 pub mod signal;
 mod tree;
 
