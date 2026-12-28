@@ -509,6 +509,16 @@ C36 REMOTE: a step says WHERE its command runs. `remote <template>` (read as it 
     the queue is no load here (its machine slot released, C13), says so in the state `background-away` (a `make-room`
     script never stops it), and a bench that took over never costs it the verdicts that came back
     (`a_live_bench_costs_a_local_verdict_never_a_remote_one`).
+    `remote-superseded N` (milliseconds; queue step with `remote`, never 0; absent = every call goes to its end): a call of
+    the detached queue younger than N ends once a newer bench chose the waiting tests AND asked for its queue
+    (`background-next`): its verdicts judge a tree nobody waits for while the newer tree's queue stands still
+    (2026-12-28: 17 minutes). Older than N it is near its end and its greens are kept. The call's tree is ASKED to end
+    (Unix: SIGTERM to its group, 20 s, then SIGKILL) so its template can give back the remote machine; Windows ends it at
+    once and the remote run goes to its own end. The journal says `SUPERSEDED`, no verdict is written, the tests stay
+    queued for the newer tree and the hand-over (C11) plays it. Tests
+    `a_remote_call_is_ended_only_by_a_newer_tree_that_waits_and_while_it_is_young`,
+    `a_stale_remote_call_ends_for_the_newer_tree_only_when_the_project_says_so`,
+    `a_run_no_longer_wanted_is_asked_to_end_and_says_so`; model `spec/Handover.tla` (`CallOff`).
     Pure (`remote::remote_line`, `remote::remote_refusal`, `remote::remote_split`, `remote::remote_for_of`, `remote::remote_limit_of`,
     `remote::call_limit`, `remote::queue_call`). Tests:
     `a_remote_queue_plays_every_queued_test_in_one_call_bounded_by_its_own_limit`,

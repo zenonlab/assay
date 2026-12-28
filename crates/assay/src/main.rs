@@ -134,11 +134,20 @@ fn shell(b: &Bench, line: &str, limit_ms: u64) -> Result<assay_os::Ran, String> 
 /// A queue step's call: bounded by `remote-limit` when it leaves (`remote` = the template it went through), by the
 /// step's `limit` here (C36, `remote::call_limit`).
 fn shell_queue(b: &Bench, st: &StepSettings, line: &str, remote: Option<&str>) -> Result<assay_os::Ran, String> {
-    shell_with(b, line, remote::call_limit(remote, st.limit_ms, st.remote_limit_ms), vec![("ASSAY_LANES".to_string(), st.lanes.to_string())])
+    shell_queue_while(b, st, line, remote, &|| true)
+}
+
+/// `shell_queue`, as long as `wanted` says yes (C36: the detached queue's remote call, superseded by a newer tree).
+fn shell_queue_while(b: &Bench, st: &StepSettings, line: &str, remote: Option<&str>, wanted: &dyn Fn() -> bool) -> Result<assay_os::Ran, String> {
+    shell_while(b, line, remote::call_limit(remote, st.limit_ms, st.remote_limit_ms), vec![("ASSAY_LANES".to_string(), st.lanes.to_string())], wanted)
 }
 
 /// Every project command sees the bench's tree, state folder and steps; a selector also sees its base.
-fn shell_with(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String)>) -> Result<assay_os::Ran, String> {
+fn shell_with(b: &Bench, line: &str, limit_ms: u64, env: Vec<(String, String)>) -> Result<assay_os::Ran, String> {
+    shell_while(b, line, limit_ms, env, &|| true)
+}
+
+fn shell_while(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String)>, wanted: &dyn Fn() -> bool) -> Result<assay_os::Ran, String> {
     env.extend([
         ("ASSAY_TREE".to_string(), b.tree.clone()),
         ("ASSAY_STATE".to_string(), b.state.dir().join("").display().to_string()),
@@ -148,7 +157,7 @@ fn shell_with(b: &Bench, line: &str, limit_ms: u64, mut env: Vec<(String, String
     // C14: during a mutation every project command (the selector first) knows the broken file.
     env.extend(plan::mutation_env(b.mutation.as_deref()));
     let without: &[&str] = if b.in_copy { &assay_git::TIED_VARS } else { &[] };
-    assay_os::run_without(without, &b.s.shell, line, &b.root, &env, Duration::from_millis(limit_ms))
+    assay_os::run_while(wanted, without, &b.s.shell, line, &b.root, &env, Duration::from_millis(limit_ms))
 }
 
 fn load(dir: &Path) -> Result<(PathBuf, State, Settings), String> {
@@ -499,7 +508,7 @@ mod tests {
         let s = super::settings::read(&assay_config::parse(text).unwrap()).unwrap();
         let mut st = s.steps[0].clone();
         st.unknown_code = Some(3);
-        let ran = |code| assay_os::Ran { code, timed_out: false, millis: 1, short_of_cores: None, output: String::new() };
+        let ran = |code| assay_os::Ran { code, timed_out: false, millis: 1, short_of_cores: None, called_off: false, output: String::new() };
         assert!(super::unreachable(&st, &ran(Some(3))));
         assert!(!super::unreachable(&st, &ran(Some(1))), "another code stays red");
         assert!(!super::unreachable(&st, &ran(Some(0))));
@@ -754,13 +763,13 @@ mod tests {
     /// A failed selector is never a mute refusal: cause, time and output (or its absence) are named.
     #[test]
     fn selector_refusal_names_its_cause() {
-        let r = assay_os::Ran { code: None, timed_out: true, millis: 60_012, short_of_cores: None, output: String::new() };
+        let r = assay_os::Ran { code: None, timed_out: true, millis: 60_012, short_of_cores: None, called_off: false, output: String::new() };
         let m = selector_refusal("statique", &r, 60_000);
         assert!(m.contains("time limit 60000 ms reached") && m.contains("after 60012 ms") && m.ends_with("(no output)"), "{m}");
-        let r = assay_os::Ran { code: Some(2), timed_out: false, millis: 15, short_of_cores: None, output: "bad pattern\n".into() };
+        let r = assay_os::Ran { code: Some(2), timed_out: false, millis: 15, short_of_cores: None, called_off: false, output: "bad pattern\n".into() };
         let m = selector_refusal("vm", &r, 60_000);
         assert!(m.contains("exit code 2") && m.ends_with("bad pattern"), "{m}");
-        let r = assay_os::Ran { code: None, timed_out: false, millis: 9, short_of_cores: None, output: String::new() };
+        let r = assay_os::Ran { code: None, timed_out: false, millis: 9, short_of_cores: None, called_off: false, output: String::new() };
         assert!(super::cause_of(&r, 1).starts_with("stopped from outside"), "a step killed by a signal is named, never \"code None\"");
     }
 }

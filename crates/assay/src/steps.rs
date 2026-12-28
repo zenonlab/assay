@@ -700,6 +700,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// C36: only the detached queue's remote call can be superseded; a foreground queue call goes to its end.
+    /// Sabotage (seen blind by assay's own mutation, 2026-12-28): `shell_queue` answering that it is no longer wanted.
+    #[test]
+    fn a_foreground_queue_call_is_never_called_off() {
+        let d = std::env::temp_dir().join(format!("assay-kept-call-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut s = settings::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
+        // Longer than the second between two questions of `assay_os::run_while`.
+        let (shell, line) = if cfg!(windows) { ("cmd /C", format!("waitfor /t 2 assaykept{} >NUL 2>NUL & exit 0", std::process::id())) } else { ("sh -c", "sleep 2".to_string()) };
+        s.shell = shell.split(' ').map(String::from).collect();
+        let mut step = s.steps[0].clone();
+        (step.limit_ms, step.remote) = (60_000, None);
+        let b = Bench::new(d.clone(), State::new(&d).unwrap(), s);
+        let r = shell_queue(&b, &step, &line, None).unwrap();
+        assert!(r.ok() && !r.called_off, "{r:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Sabotage (seen blind by assay's own mutation, 2026-12-23): the `!` of the after-step's hold dropped.
     #[test]
     fn a_check_over_its_budget_is_measured_again_and_one_that_held_is_not() {

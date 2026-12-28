@@ -68,7 +68,7 @@ fn an_ended_run_keeps_its_number_until_it_is_collected() {
 /// Sabotage: a timed-out run, or one without a code, counted green.
 #[test]
 fn only_exit_zero_within_the_limit_is_success() {
-    let r = |code, timed_out| Ran { code, timed_out, millis: 0, short_of_cores: None, output: String::new() };
+    let r = |code, timed_out| Ran { code, timed_out, millis: 0, short_of_cores: None, called_off: false, output: String::new() };
     assert!(r(Some(0), false).ok());
     assert!(!r(Some(1), false).ok());
     assert!(!r(Some(0), true).ok(), "stopped by its limit: never a success");
@@ -105,6 +105,35 @@ fn the_limit_stops_the_tree() {
     assert!(r.millis < 10_000, "stopped late: {} ms", r.millis);
     let held = r.output.split("still running: ").nth(1).unwrap_or_default();
     assert!(r.output.contains("cut at its limit: ") && held.to_lowercase().contains(line.split(' ').next().unwrap()), "{}", r.output);
+}
+
+/// Sabotages: a wanted run ended, an unwanted one left to its end, what it holds elsewhere never given back (killed
+/// before it could), the question asked at every turn of the wait instead of every `CALL_OFF_LOOK` (it reads files).
+#[test]
+fn a_run_no_longer_wanted_is_asked_to_end_and_says_so() {
+    let _s = serial();
+    let d = std::env::temp_dir();
+    let limit = Duration::from_secs(25);
+    let (asked, start) = (std::cell::Cell::new(0u128), Instant::now());
+    let still = || {
+        asked.set(asked.get() + 1);
+        true
+    };
+    let kept = run_while(&still, &[], &sh(), &rest(2), &d, &[], limit).unwrap();
+    let most = start.elapsed().as_millis() / CALL_OFF_LOOK.as_millis();
+    assert_eq!((kept.code, kept.called_off), (Some(0), false), "{kept:?}");
+    assert!((1..=most).contains(&asked.get()), "asked {} times, {most} at most", asked.get());
+    let ended = run_while(&|| false, &[], &sh(), &rest(20), &d, &[], limit).unwrap();
+    assert!(ended.called_off && !ended.timed_out && !ended.ok() && ended.code.is_none(), "{ended:?}");
+    assert!(ended.millis < 10_000, "ended late: {} ms", ended.millis);
+    #[cfg(unix)]
+    {
+        // The shell that carries the line ends at once; the program it started gives its own back a little later.
+        let line = format!("sh -c 'trap \"{}; echo given back; exit\" TERM; {}'; true", rest(1), rest(20));
+        let polite = run_while(&|| false, &[], &sh(), &line, &d, &[], limit).unwrap();
+        assert!(polite.called_off && polite.output.contains("given back"), "{polite:?}");
+        assert!(polite.millis < 10_000, "waited past the end of the whole group: {} ms", polite.millis);
+    }
 }
 
 #[test]

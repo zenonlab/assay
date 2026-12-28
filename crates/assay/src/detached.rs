@@ -353,7 +353,10 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
             b.machine = None;
             let _ = b.state.write(assay_state::name::BACKGROUND_AWAY, &t);
         }
-        let ran = shell_queue(&b, &st, &line, st.remote_background.as_deref());
+        // C36: a newer tree's queue waits for this call: ended, unless it is old enough to be near its end.
+        let sent = std::time::Instant::now();
+        let wanted = || remote::still_wanted(st.remote_superseded_ms, sent.elapsed().as_millis() as u64, newer(&b), b.state.exists(assay_state::name::BACKGROUND_NEXT));
+        let ran = shell_queue_while(&b, &st, &line, st.remote_background.as_deref(), &wanted);
         if away {
             let _ = b.state.remove(assay_state::name::BACKGROUND_AWAY);
             join_machine(&mut b);
@@ -366,6 +369,10 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
                 continue;
             }
         };
+        if r.called_off {
+            journal(&b, &format!("SUPERSEDED: {t} called off after {} s: a newer tree's queue waits, its tests play there", sent.elapsed().as_secs()), &r.output);
+            return GREEN;
+        }
         // A bench that took over shares THIS machine with a test played here (its verdict is worth nothing), never with
         // one played away: 25 minutes of remote verdicts are kept, the queue yields right after.
         if !away && yields(&b) {
@@ -661,6 +668,27 @@ mod tests {
         assert_eq!(marks(&state), ["a", "b"], "what the older tree proved is kept");
         assert!(state.read(assay_state::name::BACKGROUND_JOURNAL).unwrap().contains("queue ended: a newer bench"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Sabotages: a stale remote call played to its end; called off without the setting; its tests lost.
+    #[test]
+    fn a_stale_remote_call_ends_for_the_newer_tree_only_when_the_project_says_so() {
+        let slow = if cfg!(windows) { format!("waitfor /t 4 assaystale{} >NUL 2>NUL&", std::process::id()) } else { format!("sleep {};", 4) };
+        for within in [None, Some(60_000)] {
+            let wish = "git config -f .git/assay/queued-for a.b c&& git config -f .git/assay/background-next a.b c";
+            let (d, state) = waiting(&format!("stale-{}", within.is_some()), true, &format!("{wish}&& {slow} {BOTH}"));
+            if let Some(ms) = within {
+                let conf = std::fs::read_to_string(d.join("assay.conf")).unwrap();
+                std::fs::write(d.join("assay.conf"), format!("{conf}remote-superseded {ms}\n")).unwrap();
+            }
+            let (code, _) = background_once(&d, "q");
+            assert_eq!(code, GREEN);
+            assert_eq!(state.lines(assay_state::name::QUEUED), ["a", "b"], "they wait for the newer tree");
+            let said = state.read(assay_state::name::BACKGROUND_JOURNAL).unwrap();
+            assert_eq!((said.contains("SUPERSEDED: 2 tests from a"), marks(&state).is_empty()), (within.is_some(), within.is_some()), "{said}");
+            assert!(state.exists(assay_state::name::BACKGROUND_NEXT), "the wish is still there to be read");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     /// Sabotages: the wish never read, or read by a run that does not hold the queue; the run's own wish played twice.

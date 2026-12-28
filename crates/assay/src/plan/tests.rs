@@ -185,7 +185,7 @@ mod decision_tests {
     use super::*;
 
     fn ran(code: Option<i32>, timed_out: bool) -> assay_os::Ran {
-        assay_os::Ran { code, timed_out, millis: 9, short_of_cores: None, output: String::new() }
+        assay_os::Ran { code, timed_out, millis: 9, short_of_cores: None, called_off: false, output: String::new() }
     }
 
     /// 2026-12-20: a build given 1 core of 7 was cut at its limit and called RED. Sabotage: the grant read on a run that ended.

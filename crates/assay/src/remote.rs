@@ -119,6 +119,27 @@ pub fn call_limit(remote: Option<&str>, limit_ms: u64, remote_limit_ms: Option<u
     }
 }
 
+/// C36: `remote-superseded N` (milliseconds) read: a remote queue call younger than N ends when a newer tree's queue
+/// waits for it. Absent = a call always goes to its end. Refused by name where no detached queue leaves, and at 0.
+pub fn superseded_of(step: &str, queue_leaves: bool, value: Option<&str>) -> Result<Option<u64>, String> {
+    match (queue_leaves, value) {
+        (_, None) => Ok(None),
+        (false, Some(_)) => Err(format!("REFUSED: step {step}: `remote-superseded` is for a queue step with `remote` (only its detached queue waits for another machine)")),
+        (true, Some(v)) => match v.parse::<u64>() {
+            Ok(n) if n > 0 => Ok(Some(n)),
+            _ => Err(format!("REFUSED: step {step}: `remote-superseded {v}` is not a whole number of milliseconds above 0 (absent = never ended)")),
+        },
+    }
+}
+
+/// C36: is this remote call still wanted? Not once a newer bench has chosen the waiting tests for its own tree (`newer`)
+/// AND asked for its queue (`wish`), while the call is younger than `within`: past it the end is near, its greens are
+/// worth the wait. WARNING: `newer` alone is not enough: a bench that chose then ended without a queue would have cost
+/// the verdicts for nothing.
+pub fn still_wanted(within: Option<u64>, elapsed_ms: u64, newer: bool, wish: bool) -> bool {
+    !(newer && wish && within.is_some_and(|w| elapsed_ms < w))
+}
+
 /// C36: what ONE queue call plays. Here: the first queued test (a red names its test, a bench takes the machine back
 /// between two tests). Remote: EVERY queued test in one call, since each call prepares a whole machine (GitHub: ~20 min
 /// before the first test, 2026-12-21): one call per test paid that preparation per test.
@@ -184,6 +205,21 @@ mod tests {
         assert!(remote_limit_of("vm", true, None).unwrap_err().contains("without `remote-limit`"));
         assert!(remote_limit_of("vm", false, Some("5")).unwrap_err().contains("without `remote`"));
         assert!(remote_limit_of("vm", true, Some("0")).unwrap_err().contains("above 0"));
+    }
+
+    #[test]
+    fn a_remote_call_is_ended_only_by_a_newer_tree_that_waits_and_while_it_is_young() {
+        assert!(!still_wanted(Some(100), 99, true, true));
+        assert!(still_wanted(Some(100), 100, true, true), "near its end: its greens are worth the wait");
+        assert!(still_wanted(Some(100), 1, false, true), "the same tree asked again");
+        assert!(still_wanted(Some(100), 1, true, false), "a bench that never asked for its queue");
+        assert!(still_wanted(None, 1, true, true), "no setting: every call goes to its end");
+        assert_eq!((superseded_of("vm", true, None), superseded_of("vm", false, None)), (Ok(None), Ok(None)));
+        assert_eq!(superseded_of("vm", true, Some("540000")), Ok(Some(540_000)));
+        assert!(superseded_of("vm", false, Some("5")).unwrap_err().contains("queue step with `remote`"));
+        for bad in ["0", "soon"] {
+            assert!(superseded_of("vm", true, Some(bad)).unwrap_err().contains("above 0"));
+        }
     }
 
     #[test]

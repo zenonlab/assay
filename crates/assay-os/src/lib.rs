@@ -31,6 +31,8 @@ pub struct Ran {
     pub millis: u64,
     /// Stopped by its limit while the memory door had granted it fewer cores than it asked: (granted, asked).
     pub short_of_cores: Option<(u64, u64)>,
+    /// Ended by its caller before its own end (`run_while`): no verdict, never its fault.
+    pub called_off: bool,
     /// stdout then stderr, lossy UTF-8.
     pub output: String,
 }
@@ -86,6 +88,33 @@ fn stop_tree(child: &mut Child) {
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// How long a program called off may take to give back what it holds elsewhere (a run on a remote machine) before it is
+/// killed. DECLARED: no system says how long a program needs to end.
+#[cfg(unix)]
+const CALL_OFF_GRACE: Duration = Duration::from_secs(20);
+
+/// Between two questions "is this run still wanted?". DECLARED: the answer is a caller's, no kernel tells it.
+const CALL_OFF_LOOK: Duration = Duration::from_secs(1);
+
+/// Asks the child's whole tree to end, then stops what is left past the grace. Windows has no such request for a program
+/// without a window: stopped at once (what it held elsewhere goes to its own end: said in CONTRACT C36).
+fn call_off_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let (group, start, mut reaped) = (child.id(), Instant::now(), false);
+        signal::group(group, signal::TERM);
+        while start.elapsed() < CALL_OFF_GRACE {
+            reaped = reaped || !matches!(child.try_wait(), Ok(None));
+            // Signal 0 asks the kernel whether anyone is left: the shell may end before the program it started.
+            if reaped && !signal::group(group, 0) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    stop_tree(child);
 }
 
 /// The variable the memory door (admit) reads to report its waits: `wait <id> <unix ms>` then `done <id> <unix ms>`.
@@ -198,6 +227,12 @@ pub fn run(shell: &[String], line: &str, dir: &Path, env: &[(String, String)], l
 
 /// `run`, the variables named in `without` kept from the command (then `env` applies: what it names wins).
 pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, env: &[(String, String)], limit: Duration) -> Result<Ran, String> {
+    run_while(&|| true, without, shell, line, dir, env, limit)
+}
+
+/// `run_without`, as long as `wanted` says yes (asked every `CALL_OFF_LOOK`): a no ends the tree, asked first
+/// (`call_off_tree`), and the run answers `called_off`.
+pub fn run_while(wanted: &dyn Fn() -> bool, without: &[&str], shell: &[String], line: &str, dir: &Path, env: &[(String, String)], limit: Duration) -> Result<Ran, String> {
     let mut c = command(shell, line)?;
     without.iter().for_each(|v| {
         c.env_remove(v);
@@ -218,7 +253,7 @@ pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, e
     };
     let out = pipe(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = pipe(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let mut timed_out = false;
+    let (mut timed_out, mut called_off, mut asked) = (false, false, start);
     let mut held = Vec::new();
     // The child's exit is what we wait for; the poll step only bounds how late the limit is noticed.
     let status = loop {
@@ -233,6 +268,14 @@ pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, e
             stop_tree(&mut child);
             break None;
         }
+        if asked.elapsed() >= CALL_OFF_LOOK {
+            asked = Instant::now();
+            if !wanted() {
+                called_off = true;
+                call_off_tree(&mut child);
+                break None;
+            }
+        }
         std::thread::sleep(Duration::from_millis(5));
     };
     // The time the run's own work took: a wait at the door is neither its limit's nor its budget's (C13).
@@ -245,7 +288,7 @@ pub fn run_without(without: &[&str], shell: &[String], line: &str, dir: &Path, e
     if timed_out {
         output.push_str(&cut_line(limit.as_millis() as u64, elapsed_ms, waited, &held, short));
     }
-    Ok(Ran { code: status.and_then(|s| s.code()), timed_out, millis, short_of_cores: short, output })
+    Ok(Ran { code: status.and_then(|s| s.code()), timed_out, millis, short_of_cores: short, called_off, output })
 }
 
 /// A machine-wide exclusive lock on `path`, held while the value lives. `None` = someone holds it.

@@ -102,6 +102,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `remote` | C36: WHERE the command runs: a template holding `{run}` (the command line as one shell word), e.g. `ssh build@host cd /srv/x '&&' {run}`; absent = here. Read as it is: a template between quotes is refused (it would name one unknown program). The word is quoted for the project's `shell` (sh family or `cmd`; another shell is refused). The tree is sent by `before`; verdicts are written here. |
 | `remote-for` | C36: `all` (default: every run uses `remote`) or `background` (queue step: the detached queue alone runs remotely, the foreground stays here). Refused without `remote`. |
 | `remote-limit` | C36: milliseconds of ONE remote call (required with `remote`, never 0): a remote machine is prepared before it plays, so the step's `limit` would cut it. The detached queue sends all its tests in one call. |
+| `remote-superseded` | C36 (queue step with `remote`): milliseconds under which a remote call of the detached queue ENDS when a newer tree's queue waits for it; it is asked to end first, so the template's program can give back the machine it took. An older call, or no setting: it goes to its end. |
 
 A queue's runner prints `assay: <test> green|red|unknown <ms> [<preparation ms>]` per test played (`<ms>` = all it held its
 lane; the preparation, a VM copy for example, is part of it and never a regression of the test), and `assay-red: <test> <message>`

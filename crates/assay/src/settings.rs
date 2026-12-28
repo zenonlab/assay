@@ -96,6 +96,8 @@ pub struct StepSettings {
     pub remote_background: Option<String>,
     /// C36 `remote-limit`: milliseconds of ONE remote call, required with `remote` (`remote::remote_limit_of`).
     pub remote_limit_ms: Option<u64>,
+    /// C36 `remote-superseded`: the age (ms) under which a remote queue call ends for a newer tree (`remote::still_wanted`).
+    pub remote_superseded_ms: Option<u64>,
 }
 
 impl StepSettings {
@@ -208,6 +210,7 @@ fn step(s: &Step, shell: &[String]) -> Result<StepSettings, String> {
         },
     };
     let remote_limit_ms = crate::remote::remote_limit_of(&s.name, remote.is_some(), opt(s, "remote-limit").as_deref())?;
+    let remote_superseded_ms = crate::remote::superseded_of(&s.name, remote.is_some() && matches!(kind, Kind::Queue), opt(s, "remote-superseded").as_deref())?;
     let (remote, remote_background) = crate::remote::remote_split(remote, remote_for);
     let on_request = match (s.has("on-request"), &kind) {
         (false, _) => None,
@@ -290,6 +293,7 @@ fn step(s: &Step, shell: &[String]) -> Result<StepSettings, String> {
         remote,
         remote_background,
         remote_limit_ms,
+        remote_superseded_ms,
         on_request,
         // C1: at most this many selector calls per pass at the `marks test` level (default MAX_BASES).
         marks_bases: match (s.has("marks-bases"), &kind) {

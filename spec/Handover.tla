@@ -14,6 +14,8 @@
 (* on with it, none = it exits. Benches come one after the other (they     *)
 (* hold `bench.lock`). The service manager refuses a second process while  *)
 (* the first one has not exited: that bench SAYS its tests wait.           *)
+(* A project may let a wish end the older tree's remote call before its    *)
+(* end (`remote-superseded`, C36): only a WRITTEN wish does (CallOff).     *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -41,6 +43,9 @@ Init == /\ next = 0 /\ lock = TRUE /\ qpc = "play" /\ tree = 0
 Play == /\ qpc = "play" /\ played' = played \cup {tree}
         /\ qpc' = IF ReleaseFirst THEN "release" ELSE "read"
         /\ UNCHANGED <<next, lock, tree, bpc, cur, free, said>>
+CallOff == /\ qpc = "play" /\ next # 0
+           /\ qpc' = IF ReleaseFirst THEN "release" ELSE "read"
+           /\ UNCHANGED <<next, lock, tree, bpc, cur, free, played, said>>
 Release == /\ qpc = "release" /\ lock' = FALSE
            /\ qpc' = IF ReleaseFirst THEN "read" ELSE "exit"
            /\ UNCHANGED <<next, tree, bpc, cur, free, played, said>>
@@ -73,8 +78,8 @@ Decide == /\ cur <= N /\ bpc = "decide" /\ bpc' = "begin" /\ cur' = cur + 1
 
 Done == /\ cur > N /\ qpc = "off" /\ UNCHANGED vars
 
-Next == Play \/ Release \/ Read \/ Exit \/ Wish \/ Ask \/ Decide \/ Done
-Spec == Init /\ [][Next]_vars /\ WF_vars(Play \/ Release \/ Read \/ Exit \/ Wish \/ Ask \/ Decide)
+Next == Play \/ CallOff \/ Release \/ Read \/ Exit \/ Wish \/ Ask \/ Decide \/ Done
+Spec == Init /\ [][Next]_vars /\ WF_vars(Play \/ CallOff \/ Release \/ Read \/ Exit \/ Wish \/ Ask \/ Decide)
 
 (* Once everything ended, the LAST bench's queue was played, or the bench said that its tests wait: never a silent
    loss. (An earlier bench's wish may be replaced: its tests are in the queue the later one chose.) *)
