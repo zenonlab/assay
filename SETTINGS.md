@@ -72,6 +72,13 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `mutate-copy` | Folder of the bench's own copy where mutants play (default: `mutants` beside the bench state, on the project's own disk: never the system's temporary folder, which under WSL is a Linux path Windows tools cannot run from). One per project, kept between runs so its build stays warm; only files that differ are rewritten. Never the working folder. A relative path is read from the project root: `../<name>-mutants` keeps `../sibling` path dependencies valid (a copy inside `.git` breaks them, so the default is refused by name when a manifest has one). |
 | `mutate-env` | `NAME=value` words given to every command played in that copy (e.g. its own build folder, and `FORGE_PRIORITY=0`: mutants play in the background, so a build somebody waits for, a commit gate first, never queues behind them). The copy's own git index is always given (`GIT_INDEX_FILE`). |
 
+## Declared defects (C41): every test seen red once on a real defect
+| Setting | Value |
+|---|---|
+| `defects` | The file of the defects, one line each: `<test> @@ <file> @@ <text there exactly once> @@ <text put in its place>`; `#` opens a comment line. Optional; with it `defects-proof` is required. |
+| `defects-proof` | `refuse`: a green pass plays the missing proofs, a test blind to its defect ends it red and holds `assay proven`; `warn`: played and said, the verdict unchanged; `off`: only `assay run --mutate defects` plays them. |
+| `defects-no-proof` | Words of a red message that prove nothing (e.g. `'cut: no end'`, what a launcher says of a test it cut). Optional. |
+
 ## Steps
 | Setting | Value |
 |---|---|
@@ -103,6 +110,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `remote-for` | C36: `all` (default: every run uses `remote`) or `background` (queue step: the detached queue alone runs remotely, the foreground stays here). Refused without `remote`. |
 | `remote-limit` | C36: milliseconds of ONE remote call (required with `remote`, never 0): a remote machine is prepared before it plays, so the step's `limit` would cut it. The detached queue sends all its tests in one call. |
 | `remote-superseded` | C36 (queue step with `remote`): milliseconds under which a remote call of the detached queue ENDS when a newer tree's queue waits for it; it is asked to end first, so the template's program can give back the machine it took. An older call, or no setting: it goes to its end. |
+| `remote-start` | C36 (queue step with `remote`, under `remote-limit`): milliseconds a call of the detached queue waits for a remote machine to START it, given to the template as `ASSAY_REMOTE_START_MS`. The template then prints `assay-remote: none <why>` and the queue plays here. Absent: it never comes back here. |
 
 A queue's runner prints `assay: <test> green|red|unknown <ms> [<preparation ms>]` per test played (`<ms>` = all it held its
 lane; the preparation, a VM copy for example, is part of it and never a regression of the test), and `assay-red: <test> <message>`

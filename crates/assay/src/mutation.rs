@@ -17,16 +17,22 @@ pub(crate) fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32,
     if p.hunks.is_empty() {
         return mutate_in_copy(b, chosen, base, p, &before, &live);
     }
+    in_mutants_copy(b, |b| mutate_in_copy(b, chosen, base, p, &before, &live))?
+}
+
+/// C14, C41: `work` done in the bench's copy, brought to exactly its tree first; then the bench is the folder's again.
+pub(crate) fn in_mutants_copy<T>(b: &mut Bench, work: impl FnOnce(&mut Bench) -> T) -> Result<T, String> {
+    let (live, tree) = (b.root.clone(), b.tree.clone());
     let project = live.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Some(refusal) = assay_select::copy_refusal(b.s.mutate_copy.as_deref(), &cargo_manifests(&live, &before)?, &project) {
+    if let Some(refusal) = assay_select::copy_refusal(b.s.mutate_copy.as_deref(), &cargo_manifests(&live, &tree)?, &project) {
         return Err(refusal);
     }
-    let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &b.root, &b.state.path(assay_state::name::MUTANTS));
-    assay_git::sync_copy(&b.root, &before, &copy)?;
-    say(&format!("AUTOMATIC MUTATION: mutants play in the bench's copy {} (the working folder is never written)", copy.display()));
-    let r = within_copy(b, copy, |b| mutate_in_copy(b, chosen, base, p, &before, &live));
+    let copy = plan::mutants_copy(b.s.mutate_copy.as_deref(), &live, &b.state.path(assay_state::name::MUTANTS));
+    assay_git::sync_copy(&live, &tree, &copy)?;
+    say(&format!("MUTATION: mutants play in the bench's copy {} (the working folder is never written)", copy.display()));
+    let r = within_copy(b, copy, work);
     let _ = measure(b);
-    r
+    Ok(r)
 }
 
 /// Every Cargo manifest of `tree`: (its folder, its text).

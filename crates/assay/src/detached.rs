@@ -331,9 +331,11 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
         }
     };
     let mut stopped = std::collections::HashSet::new();
+    // C36: the steps no remote machine took: they play here until this run ends, the next one asks again.
+    let mut here = std::collections::HashSet::new();
     loop {
         let Some((name, waiting)) = assay_queue::next_owner(&memory(&b.state).queued, &owners, &stopped) else { break };
-        let Some(st) = b.s.step(&name).cloned() else { break };
+        let Some(st) = b.s.step(&name).cloned().map(|st| if here.contains(&name) { st.here() } else { st }) else { break };
         // C36: here one test per call; remote, the whole queue in one call (`remote::queue_call`).
         let batch = remote::queue_call(&waiting, st.remote_background.is_some());
         let t = remote::queue_label(&batch);
@@ -372,6 +374,12 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
         if r.called_off {
             journal(&b, &format!("SUPERSEDED: {t} called off after {} s: a newer tree's queue waits, its tests play there", sent.elapsed().as_secs()), &r.output);
             return GREEN;
+        }
+        // 2026-12-31: the remote runners were in an outage, a call stayed queued 94 minutes and 105 tests waited for nothing.
+        if let Some(why) = remote::no_machine(st.remote_background.as_ref().and(st.remote_start_ms), &r.output) {
+            journal(&b, &format!("no remote machine for {t} after {} s ({why}): played here", sent.elapsed().as_secs()), &r.output);
+            here.insert(name);
+            continue;
         }
         // A bench that took over shares THIS machine with a test played here (its verdict is worth nothing), never with
         // one played away: 25 minutes of remote verdicts are kept, the queue yields right after.
@@ -687,6 +695,29 @@ mod tests {
             let said = state.read(assay_state::name::BACKGROUND_JOURNAL).unwrap();
             assert_eq!((said.contains("SUPERSEDED: 2 tests from a"), marks(&state).is_empty()), (within.is_some(), within.is_some()), "{said}");
             assert!(state.exists(assay_state::name::BACKGROUND_NEXT), "the wish is still there to be read");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Sabotages: the queue waits for a machine that never comes; it comes back without the setting; its time here lost.
+    #[test]
+    fn a_queue_no_remote_machine_took_plays_here_only_when_the_project_says_so() {
+        let told = if cfg!(windows) { "%ASSAY_REMOTE_START_MS%" } else { "$ASSAY_REMOTE_START_MS" };
+        for start in ["", "remote-start 700\n"] {
+            let (d, state) = waiting(&format!("none-{}", start.len()), true, &format!("echo assay-remote: none waited {told}"));
+            let conf = std::fs::read_to_string(d.join("assay.conf")).unwrap();
+            std::fs::write(d.join("assay.conf"), format!("{}{start}", conf.replace("run echo x", "run echo assay: {tests} green 1700"))).unwrap();
+            background(&d, "q");
+            let said = state.read(assay_state::name::BACKGROUND_JOURNAL).unwrap();
+            let mut times = state.lines(assay_state::name::DURATIONS);
+            times.sort();
+            if start.is_empty() {
+                assert_eq!((state.lines(assay_state::name::QUEUED), marks(&state).is_empty()), (vec!["a".to_string(), "b".to_string()], true), "{said}");
+            } else {
+                assert!(said.contains("(waited 700): played here"), "the template is told how long to wait: {said}");
+                assert_eq!((marks(&state), times), (vec!["a".to_string(), "b".to_string()], vec!["a 1700".to_string(), "b 1700".to_string()]), "{said}");
+                assert!(state.lines(assay_state::name::QUEUED).is_empty() && !state.exists(assay_state::name::BACKGROUND_AWAY));
+            }
             let _ = std::fs::remove_dir_all(&d);
         }
     }

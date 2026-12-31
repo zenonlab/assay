@@ -33,6 +33,7 @@ pub fn machine_paths(text: &str) -> Vec<usize> {
 }
 
 pub mod concurrency;
+pub mod copied;
 pub mod groupkill;
 pub mod heavy;
 pub mod netrest;

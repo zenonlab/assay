@@ -296,7 +296,11 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     against that ceiling, which only goes down: over it, under it (lower it), or back under the limit (remove it) =
     red. A ceiling is typed (`ceiling` for `file-size` only, a number above the limit). Why: assay's `main.rs` reached
     2,929 lines unbounded, one module per command never written.
-    Tests: `crates/assay-gates` (`personal`, `scan`, `heavy`, `powershell`, `yieldwake`, `netrest`, `groupkill`, `the_repository_passes_its_own_gates`,
+    Gate `copied-code`: the blocks copied inside the repository (C23, 3 lines and 40 tokens at least) are ONE number,
+    zero unless declared `copied-code . ceiling <copies> <reason>`; it only goes down (over, under or back to zero =
+    red). A file kept as a copy on purpose is excused by type. Red names the blocks that touch the change. Not seen:
+    the same rule in other words, or a shorter expression (a type built by one function closes that one).
+    Tests: `crates/assay-gates` (`personal`, `scan`, `copied`, `heavy`, `powershell`, `yieldwake`, `netrest`, `groupkill`, `the_repository_passes_its_own_gates`,
     `a_script_lock_is_declared_in_every_repository_or_the_gate_is_red`,
     `a_big_code_file_is_red_unless_its_ceiling_holds_it_and_the_ceiling_only_goes_down`,
     `a_code_file_over_the_limit_is_red_and_a_ceiling_only_goes_down`).
@@ -519,6 +523,14 @@ C36 REMOTE: a step says WHERE its command runs. `remote <template>` (read as it 
     `a_remote_call_is_ended_only_by_a_newer_tree_that_waits_and_while_it_is_young`,
     `a_stale_remote_call_ends_for_the_newer_tree_only_when_the_project_says_so`,
     `a_run_no_longer_wanted_is_asked_to_end_and_says_so`; model `spec/Handover.tla` (`CallOff`).
+    `remote-start N` (milliseconds; queue step with `remote`, under `remote-limit`; absent = never): how long a call of the
+    detached queue waits for a machine to START it. assay hands it to the template (`ASSAY_REMOTE_START_MS`), the only one
+    that can ask; a template left without a machine gives its call back and prints `assay-remote: none <why>`: the queue
+    then plays HERE for the rest of that run, by the rules of a local queue (one test per call, the step's `limit`, its
+    times kept, a load again), and the journal says so (2026-12-31: an outage of the remote runners held 105 tests for 94
+    minutes). Another failure stays unknown. Tests
+    `a_queue_comes_back_here_only_when_the_project_allows_it_and_the_template_says_none`,
+    `a_queue_no_remote_machine_took_plays_here_only_when_the_project_says_so`.
     Pure (`remote::remote_line`, `remote::remote_refusal`, `remote::remote_split`, `remote::remote_for_of`, `remote::remote_limit_of`,
     `remote::call_limit`, `remote::queue_call`). Tests:
     `a_remote_queue_plays_every_queued_test_in_one_call_bounded_by_its_own_limit`,
@@ -587,6 +599,31 @@ C40 OBSERVED READS: `assay reads <folder> <list> -- <program> [args...]` runs th
     `a_program_is_seen_opening_its_files_by_any_name_and_its_code_is_kept`,
     `the_kernels_events_are_read_whole_and_a_dropped_one_is_said`, `a_file_is_named_from_the_folder_and_nothing_outside_is`,
     `a_list_nobody_could_make_is_never_an_empty_list`, `the_program_is_what_follows_the_separator_or_the_form_is_refused`.
+C41 DECLARED DEFECTS: a test nobody ever saw fail protects nothing. The project's `defects <file>` holds one line per
+    defect, `<test> @@ <file> @@ <text there exactly once> @@ <text put in its place>` (`#` opens a comment line; any
+    other line, or one naming no test, is refused by name). A pass with nothing red, slow or unknown plays, before its
+    verdict, each test never seen red on its line: the defect is placed in the bench's own copy (C14, never the working
+    folder), the test plays in its own step (`--mutate <test>`), the text is put back, and once all are played the build
+    and the preparations run again on the healthy code, so no later test meets a broken target; each build starts from the
+    tree of the defect before it, never from its green mark (a broken programme would stay on the target). The proof (state
+    `defects-seen`) is the object of the test's own file plus the line: rewriting either asks for a new one, nothing
+    else does (a step by crates has no test file: its manifest stands for it). It is written at once, under
+    `state.lock`: a run cut short resumes. Only the test's OWN red proves it: green = blind; a defect that does not
+    build, or whose text is no longer there once, is a line to rewrite; no verdict, or a red message holding a word of
+    `defects-no-proof` (a launcher's « cut »: a frozen machine says as much), is unknown, asked again. A test not green on
+    the healthy code waits for its green, one whose step this pass does not play waits for that step: said, never
+    counted against the pass. `defects-proof`: `refuse` = a blind test ends the pass RED, an unknown one UNKNOWN, and `assay
+    proven` without `--steps` names every missing proof; `warn` = played and said, verdict unchanged; `off` = nothing by
+    itself. `assay run --mutate defects` asks for them by name, a missing proof always counts. `assay defects` names the
+    tests of the committed tree without a proof (0 none, 1 some, 2 cannot judge); `--placed` asks only whether each
+    defect still has its place, in the folder as it is. Why: three tests had shipped that nobody ever saw fail, found
+    because a person asked (2026-12-31). Tests:
+    `a_green_pass_plays_each_test_on_its_defect_until_it_was_seen_red_once`, `a_blind_test_ends_the_pass_as_the_setting_says`,
+    `a_defect_in_a_built_programme_leaves_the_target_before_the_next_test_and_at_the_end`,
+    `a_cut_a_lost_place_and_an_unknown_test_are_no_proof`, `only_the_tests_own_red_proves_it`,
+    `the_defects_are_asked_only_after_an_ordinary_pass_with_nothing_against_it`,
+    `the_setting_decides_what_a_missing_proof_costs`, `a_defect_is_placed_only_where_its_text_stands_once`,
+    `a_line_that_is_no_defect_is_refused_by_its_number`, `the_two_settings_go_together_and_know_three_words`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

@@ -8,6 +8,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+assay-copies = { path = "../assay-copies" }
 assay-locks = { path = "../assay-locks" }
 assay-model = { path = "../assay-model" }
 assay-mutate = { path = "../assay-mutate" }

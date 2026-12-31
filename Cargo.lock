@@ -46,6 +46,7 @@ version = "0.0.0"
 name = "assay-gates"
 version = "0.0.0"
 dependencies = [
+ "assay-copies",
  "assay-locks",
  "assay-model",
  "assay-mutate",

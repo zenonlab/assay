@@ -7,12 +7,12 @@
 //! `<path>` is a file, or a folder when it ends with `/`. The type is a CLOSED list (`EXCEPTION_TYPES`);
 //! an exception that excuses nothing is DEAD and RED: an excuse outliving its cause hides the next leak.
 
-use crate::{foreign_letters, machine_paths, personal};
+use crate::{copied, foreign_letters, machine_paths, personal};
 use std::path::Path;
 use std::process::Command;
 
 /// The gates, by the name an exception gives them.
-pub const GATES: [&str; 20] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "secret", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "network-rest", "group-kill", "lock-discipline", "concurrency-model", "file-size"];
+pub const GATES: [&str; 21] = ["english", "machine-path", "email", "fleet-ip", "phone", "iban", "identity", "private-word", "secret", "heavy-door", "ps-exit-code", "ps-param-shadow", "ps-drive-variable", "ps-function-dashdash", "yield-wake", "network-rest", "group-kill", "lock-discipline", "concurrency-model", "file-size", "copied-code"];
 
 /// Why a file may hold what a gate refuses (closed list):
 /// - `translation`: a catalogue or a localized file written in another language on purpose;
@@ -21,7 +21,8 @@ pub const GATES: [&str; 20] = ["english", "machine-path", "email", "fleet-ip", "
 /// - `oracle`: a frozen copy kept to compare against, never edited;
 /// - `serialized`: one point serializes every process that touches the state (named in the reason: a single
 ///   daemon bound to its port, one kernel lock around the only writer), so there is no protocol to model (C37).
-/// - `ceiling`: `file-size` only: a code file above the limit, its reason starting with its line ceiling (only lowered).
+/// - `ceiling`: a number that only goes down, first word of the reason: the lines of a big code file (`file-size`), the
+///   copied blocks of the whole repository (`copied-code .`).
 pub const EXCEPTION_TYPES: [&str; 6] = ["translation", "fixture", "covered", "oracle", "serialized", "ceiling"];
 
 /// Files over this size are not read (generated data, never written by hand).
@@ -60,12 +61,23 @@ pub fn parse_exceptions(text: &str) -> Result<Vec<Exception>, String> {
         if path.is_empty() || reason.is_empty() {
             return Err(format!(".assay-gates:{}: `<gate> <path> <type> <reason>`, the reason is required", n + 1));
         }
-        if (gate == "file-size") != (kind == "ceiling") || (kind == "ceiling" && crate::size::ceiling_of(reason).is_none()) {
-            return Err(format!(".assay-gates:{}: `file-size <path> ceiling <lines above {}> <reason>`, and `ceiling` is for `file-size` only", n + 1, crate::size::MAX_CODE_LINES));
+        if !ceiling_is_typed(gate, path, kind, reason) {
+            return Err(format!(".assay-gates:{}: `file-size <path> ceiling <lines above {}> <reason>` or `copied-code . ceiling <copies above 0> <reason>`, and `ceiling` is for these two only", n + 1, crate::size::MAX_CODE_LINES));
         }
         out.push(Exception { gate: gate.into(), path: path.into(), kind: kind.into(), reason: reason.into() });
     }
     Ok(out)
+}
+
+/// Is a line that declares a ceiling, or should, well formed? `file-size` is never excused otherwise; `copied-code` has
+/// its number for the whole repository (`.`) and excuses a file by any other type.
+fn ceiling_is_typed(gate: &str, path: &str, kind: &str, reason: &str) -> bool {
+    match (gate, kind) {
+        ("file-size", "ceiling") => crate::size::ceiling_of(reason).is_some(),
+        ("copied-code", "ceiling") => path == copied::WHOLE && copied::ceiling_of(reason).is_some(),
+        ("copied-code", _) => path != copied::WHOLE,
+        _ => gate != "file-size" && kind != "ceiling",
+    }
 }
 
 /// Every finding of the gates on `files` (path, text), then every dead exception.
@@ -150,6 +162,21 @@ pub fn judge_only(files: &[(String, String)], terms: &[String], identity: &[Stri
             }
         }
     }
+    // copied-code: one number for the repository, which only goes down.
+    if selected.contains(&"copied-code") {
+        let excused = |path: &str| ex.iter().position(|e| e.covers("copied-code", path));
+        for i in files.iter().filter_map(|(p, _)| excused(p)) {
+            used[i] = true;
+        }
+        let whole = excused(copied::WHOLE);
+        if let Some(i) = whole {
+            used[i] = true;
+        }
+        let copies = copied::blocks(files.iter().filter(|(p, _)| excused(p).is_none())).len();
+        if let Some(v) = copied::verdict(copies, whole.and_then(|i| copied::ceiling_of(&ex[i].reason))) {
+            out.push(format!("{}:0: copied-code ({v})", copied::WHOLE));
+        }
+    }
     for (e, u) in ex.iter().zip(used) {
         if !u {
             out.push(format!("dead exception: {} {} {} (excuses nothing: remove it)", e.gate, e.path, e.kind));
@@ -201,6 +228,17 @@ pub fn tracked(dir: &Path) -> Result<(String, Vec<(String, String)>), String> {
         return Err("the repository tracks no readable file".into());
     }
     Ok((root, files))
+}
+
+/// The files the working tree changes from the last commit, new ones included (empty when git cannot say: the caller
+/// then shows everything).
+fn changed(root: &str) -> Vec<String> {
+    let names = |args: &[&str]| {
+        let o = Command::new("git").args(["-c", "safe.directory=*", "-C", root]).args(args).output();
+        o.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
+    let all = names(&["diff", "--name-only", "-z", "HEAD"]) + &names(&["ls-files", "-z", "--others", "--exclude-standard"]);
+    all.split('\0').filter(|p| !p.is_empty()).map(String::from).collect()
 }
 
 /// The whole command: (exit code, report lines). Settings come from the environment, never guessed:
@@ -260,6 +298,10 @@ pub fn run_only(dir: &Path, env: &dyn Fn(&str) -> Option<String>, selected: &[&s
         (0, notes)
     } else {
         notes.push(format!("assay gates: {} finding(s) in {} tracked files (a private term is never printed)", found.len(), files.len()));
+        if found.iter().any(|f| f.contains(": copied-code (")) {
+            let judged = files.iter().filter(|(p, _)| !ex.iter().any(|e| e.covers("copied-code", p)));
+            notes.extend(copied::shown(&copied::blocks(judged), &changed(&root)));
+        }
         notes.extend(found);
         (1, notes)
     }
@@ -306,6 +348,23 @@ mod tests {
         assert!(parse_exceptions(&format!("file-size src/main.rs ceiling {m} at the limit\n")).is_err());
         assert!(parse_exceptions("file-size src/main.rs fixture 1000 big on purpose\n").is_err());
         assert!(parse_exceptions("english src/main.rs ceiling 1000 wrong gate\n").is_err());
+    }
+
+    #[test]
+    fn copied_code_is_one_number_for_the_repository_and_a_file_is_excused_by_type() {
+        let only = ["copied-code"];
+        let block = "fn a(w: u32, h: u32) -> u32 {\n    let s = w.saturating_mul(2);\n    let t = h.saturating_mul(3);\n    let u = s.saturating_add(t);\n    u.saturating_sub(w).saturating_add(h)\n}\n";
+        let two = [f("src/a.rs", block), f("old/b.rs", block)];
+        let judge = |ex: &str| judge_only(&two, &[], &[], &parse_exceptions(ex).unwrap(), &only);
+        assert!(judge("")[0].contains("over 0"), "undeclared: red");
+        assert!(judge("copied-code . ceiling 1 to extract\n").is_empty(), "held by its number");
+        assert!(judge("copied-code . ceiling 2 to extract\n")[0].contains("lower it to 1"));
+        assert!(judge("copied-code old/ oracle frozen copy compared against\n").is_empty(), "a file kept as a copy on purpose");
+        assert_eq!(judge("copied-code old/ oracle frozen\ncopied-code gone/ oracle frozen\n").len(), 1, "a dead excuse is red");
+        assert!(judge_only(&two, &[], &[], &[], &["english"]).is_empty(), "not selected: judges nothing");
+        for bad in ["copied-code src/a.rs ceiling 3 not the repository\n", "copied-code . ceiling many\n", "copied-code . oracle everything\n"] {
+            assert!(parse_exceptions(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

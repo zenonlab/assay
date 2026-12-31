@@ -122,13 +122,19 @@ pub fn call_limit(remote: Option<&str>, limit_ms: u64, remote_limit_ms: Option<u
 /// C36: `remote-superseded N` (milliseconds) read: a remote queue call younger than N ends when a newer tree's queue
 /// waits for it. Absent = a call always goes to its end. Refused by name where no detached queue leaves, and at 0.
 pub fn superseded_of(step: &str, queue_leaves: bool, value: Option<&str>) -> Result<Option<u64>, String> {
-    match (queue_leaves, value) {
-        (_, None) => Ok(None),
-        (false, Some(_)) => Err(format!("REFUSED: step {step}: `remote-superseded` is for a queue step with `remote` (only its detached queue waits for another machine)")),
-        (true, Some(v)) => match v.parse::<u64>() {
-            Ok(n) if n > 0 => Ok(Some(n)),
-            _ => Err(format!("REFUSED: step {step}: `remote-superseded {v}` is not a whole number of milliseconds above 0 (absent = never ended)")),
-        },
+    queue_time(step, "remote-superseded", queue_leaves, None, value)
+}
+
+/// C36: a time (milliseconds) only the detached queue of a step with `remote` reads: absent = never, 0 or `under` (`remote-limit`) and more
+/// refused by name, like the setting where no queue leaves.
+fn queue_time(step: &str, key: &str, queue_leaves: bool, under: Option<u64>, value: Option<&str>) -> Result<Option<u64>, String> {
+    let Some(v) = value else { return Ok(None) };
+    if !queue_leaves {
+        return Err(format!("REFUSED: step {step}: `{key}` is for a queue step with `remote` (only its detached queue waits for another machine)"));
+    }
+    match v.parse::<u64>() {
+        Ok(n) if n > 0 && under.is_none_or(|u| n < u) => Ok(Some(n)),
+        _ => Err(format!("REFUSED: step {step}: `{key} {v}` is not a whole number of milliseconds above 0{} (absent = never)", if under.is_some() { " and under `remote-limit`" } else { "" })),
     }
 }
 
@@ -138,6 +144,28 @@ pub fn superseded_of(step: &str, queue_leaves: bool, value: Option<&str>) -> Res
 /// the verdicts for nothing.
 pub fn still_wanted(within: Option<u64>, elapsed_ms: u64, newer: bool, wish: bool) -> bool {
     !(newer && wish && within.is_some_and(|w| elapsed_ms < w))
+}
+
+/// C36: the variable that hands `remote-start` to the template: only it can ask its machine whether the line started.
+pub const REMOTE_START_VAR: &str = "ASSAY_REMOTE_START_MS";
+
+/// C36: the line by which a template says that no machine took the call: `assay-remote: none <why>`.
+pub const REMOTE_NONE: &str = "assay-remote: none";
+
+/// C36: `remote-start N` (milliseconds) read: how long a call of the detached queue waits for a machine to START it; past
+/// it, or as soon as the template says there is none, the queue plays HERE. Absent = never played here. Refused by name
+/// where no detached queue leaves, at 0, and from `remote-limit` on (the call would be cut before it could say so).
+pub fn start_of(step: &str, queue_leaves: bool, limit_ms: Option<u64>, value: Option<&str>) -> Result<Option<u64>, String> {
+    queue_time(step, "remote-start", queue_leaves, limit_ms, value)
+}
+
+/// C36: why no machine took this call, when the project lets its queue come back here (`remote-start`) and the template
+/// said so. WARNING: only that line counts, never a silence nor an exit code: a call that failed for another reason
+/// stays unknown.
+pub fn no_machine(start_ms: Option<u64>, output: &str) -> Option<String> {
+    start_ms?;
+    let why = output.lines().find_map(|l| l.trim_end().strip_prefix(REMOTE_NONE))?.trim();
+    Some(if why.is_empty() { "no reason given".to_string() } else { why.to_string() })
 }
 
 /// C36: what ONE queue call plays. Here: the first queued test (a red names its test, a bench takes the machine back
@@ -219,6 +247,21 @@ mod tests {
         assert!(superseded_of("vm", false, Some("5")).unwrap_err().contains("queue step with `remote`"));
         for bad in ["0", "soon"] {
             assert!(superseded_of("vm", true, Some(bad)).unwrap_err().contains("above 0"));
+        }
+    }
+
+    #[test]
+    fn a_queue_comes_back_here_only_when_the_project_allows_it_and_the_template_says_none() {
+        let said = "assay-remote: none run 7 still queued\r\nother\n";
+        assert_eq!(no_machine(Some(5), said).as_deref(), Some("run 7 still queued"));
+        assert_eq!(no_machine(None, said), None, "not allowed: unknown, as before");
+        assert_eq!(no_machine(Some(5), "UNKNOWN: remote: token refused\n"), None, "another failure is not a missing machine");
+        assert_eq!(no_machine(Some(5), "assay-remote: none").as_deref(), Some("no reason given"));
+        assert_eq!((start_of("vm", true, Some(9), None), start_of("vm", false, None, None)), (Ok(None), Ok(None)));
+        assert_eq!(start_of("vm", true, Some(300_001), Some("300000")), Ok(Some(300_000)));
+        assert!(start_of("vm", false, None, Some("5")).unwrap_err().contains("queue step with `remote`"));
+        for bad in ["0", "soon", "9"] {
+            assert!(start_of("vm", true, Some(9), Some(bad)).unwrap_err().contains("under `remote-limit`"));
         }
     }
 

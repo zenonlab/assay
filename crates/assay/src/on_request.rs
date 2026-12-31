@@ -70,15 +70,10 @@ mod tests {
     /// for one changed file. The real chain: a repository, its assay.conf, its runner, real passes.
     #[test]
     fn a_step_on_request_plays_only_when_named_and_is_never_queued() {
-        let d = std::env::temp_dir().join(format!("assay-on-request-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git").arg("-C").arg(&d).args(["-c", "user.name=t", "-c", "user.email=t"]).args(args).output().unwrap();
-            assert!(out.status.success(), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
-        };
-        let write = |f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();
-        git(&["init", "-q"]);
+        let repo = crate::scratch::Scratch::new("on-request");
+        let d = repo.0.clone();
+        let git = |args: &[&str]| repo.git(args);
+        let write = |f: &str, t: &str| repo.write(f, t);
         write("assay.conf", &format!("{CONF}{}{}", step("q", "*.q", ""), step("k", "*.k", "on-request 'long'\n")));
         write("a.q", "# covers: x\n");
         write("trial.k", "# covers: y\n");
@@ -125,6 +120,5 @@ mod tests {
         write("y", "2\n");
         run(&d, &words(&["--steps", "k"]));
         assert_eq!(played(), ["trial"], "only what the change touches");
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

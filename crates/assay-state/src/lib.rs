@@ -88,6 +88,8 @@ pub mod name {
     /// C13: each step's budget as last accepted, lines `<step> <ms> <proof>`: a higher budget needs a NEW proof.
     pub const BUDGETS: Name = Name(Cow::Borrowed("budgets"));
     pub const CHANGED_TMP: Name = Name(Cow::Borrowed("changed.tmp"));
+    /// C41: one line per declared defect a test was seen red on: the object of the test's file, then the defect.
+    pub const DEFECTS_SEEN: Name = Name(Cow::Borrowed("defects-seen"));
     pub const DURATIONS: Name = Name(Cow::Borrowed("durations"));
     pub const FLAKY: Name = Name(Cow::Borrowed("flaky"));
     pub const FLAKY_JOURNAL: Name = Name(Cow::Borrowed("flaky.journal"));
@@ -126,7 +128,7 @@ pub mod name {
     /// C30: the result store, one line per test keyed by the tree it judged (`assay_select::results_after`).
     pub const RESULTS: Name = Name(Cow::Borrowed("results"));
     pub const TEST_MARKS: Name = Name(Cow::Borrowed("test-marks"));
-    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BACKGROUND_NEXT, BACKGROUND_AWAY, QUEUED_FOR, BENCH_LOCK, BENCH_LOG, BODY_ASKED, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, STATE_LOCK, BUDGETS, CHANGED_TMP, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BACKGROUND_NEXT, BACKGROUND_AWAY, QUEUED_FOR, BENCH_LOCK, BENCH_LOG, BODY_ASKED, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, STATE_LOCK, BUDGETS, CHANGED_TMP, DEFECTS_SEEN, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.

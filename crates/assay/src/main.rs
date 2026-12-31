@@ -1,5 +1,5 @@
 //! `assay`: the bench. It only assembles the crates; every decision is in a crate with its tests.
-//!   assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...]   the bench (exit 0 green, 1 red, 2 refused,
+//!   assay run [--steps a,b] [--mutate auto|defects|<test>] [--again <step>:<test>,...]   the bench (exit 0 green, 1 red, 2 refused,
 //!                                                     3 unknown, 4 quota refusal: C15)
 //!   assay start [run options]                         the bench detached, log in the state directory
 //!   assay status                                      verdict, reds, ORDER and END of the detached bench
@@ -23,12 +23,15 @@ mod plan;
 mod remote;
 mod settings;
 mod commands;
+mod defects;
 mod detached;
 mod mutation;
 mod on_request;
 mod passes;
 mod proven;
 mod reads;
+#[cfg(test)]
+mod scratch;
 mod selection;
 mod steps;
 
@@ -68,6 +71,8 @@ struct Bench {
     mutation: Option<String>,
     /// The tree BEFORE an automatic mutation: what a proof of it certifies (C14, `mutation-proof`).
     mutation_base: Option<String>,
+    /// The tree the last declared defect was built from (C41): the next build starts from it, never from the green mark.
+    built_from: Option<String>,
     queue_step: Option<String>,
     /// The queue steps this bench chose: its full suite is all of them (C12).
     queue_steps: Vec<String>,
@@ -107,7 +112,7 @@ struct Bench {
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, unjudged: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default(), unshipped_read: Default::default() }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, built_from: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, unjudged: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default(), unshipped_read: Default::default() }
     }
 }
 
@@ -139,7 +144,9 @@ fn shell_queue(b: &Bench, st: &StepSettings, line: &str, remote: Option<&str>) -
 
 /// `shell_queue`, as long as `wanted` says yes (C36: the detached queue's remote call, superseded by a newer tree).
 fn shell_queue_while(b: &Bench, st: &StepSettings, line: &str, remote: Option<&str>, wanted: &dyn Fn() -> bool) -> Result<assay_os::Ran, String> {
-    shell_while(b, line, remote::call_limit(remote, st.limit_ms, st.remote_limit_ms), vec![("ASSAY_LANES".to_string(), st.lanes.to_string())], wanted)
+    let mut env = vec![("ASSAY_LANES".to_string(), st.lanes.to_string())];
+    env.extend(remote.and(st.remote_start_ms).map(|ms| (remote::REMOTE_START_VAR.to_string(), ms.to_string())));
+    shell_while(b, line, remote::call_limit(remote, st.limit_ms, st.remote_limit_ms), env, wanted)
 }
 
 /// Every project command sees the bench's tree, state folder and steps; a selector also sees its base.
@@ -253,6 +260,8 @@ fn main() {
         Some("result") => result(&dir, &args[1..]),
         // C38: does a green still hold for every test of the committed tree (asked before a publication)?
         Some("proven") => proven::proven(&dir, &args[1..]),
+        // C41: which tests were never seen red on their declared defect?
+        Some("defects") => defects::defects(&dir, &args[1..]),
         Some("next") => next(&dir),
         Some("background") if args.len() == 3 => background(Path::new(&args[1]), &args[2]),
         Some("flaky-fixed") if args.len() == 3 => flaky_fixed(&dir, &args[1], &args[2]),
@@ -330,7 +339,7 @@ fn main() {
             }
         },
         _ => {
-            say("usage: assay run [--steps a,b] [--mutate auto|<test>] [--again <step>:<test>,...] | start [run options] | status | wait [<seconds>] | result <step> <test> --tree <tree> | proven [--steps a,b] | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | reads <folder> <list> -- <program>... | model <model.tla>...");
+            say("usage: assay run [--steps a,b] [--mutate auto|defects|<test>] [--again <step>:<test>,...] | start [run options] | status | wait [<seconds>] | result <step> <test> --tree <tree> | proven [--steps a,b] | defects [--placed] | next | flaky-fixed <test> \"<cause>\" | between <step> <test|-> | each '<command with {}>' <name>... | check | init | agent <pre|post|post-failure|stop|start> [--harness h] | gates [--only a,b | --skip a,b | --list] | copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] <path>... | locks [<script>...] | reads <folder> <list> -- <program>... | model <model.tla>...");
             REFUSED
         }
     };
@@ -420,13 +429,13 @@ mod tests {
         // The binary's whole code: main.rs before its tests, then EVERY module it declares (a module left out would
         // hide a `save(` outside the lock): the count of `mod` lines is checked, a new module must be read here.
         let src = include_str!("main.rs");
-        let modules = [include_str!("agent.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("on_request.rs"), include_str!("plan.rs"), include_str!("proven.rs"), include_str!("reads.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs")];
+        let modules = [include_str!("agent.rs"), include_str!("defects.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("on_request.rs"), include_str!("plan.rs"), include_str!("proven.rs"), include_str!("reads.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs"), include_str!("scratch.rs")];
         let code = [&src[..src.find("mod tests {").unwrap()], &modules.concat()].concat();
         let code = code.as_str();
         let declared = src[..src.find("mod tests {").unwrap()].lines().filter(|l| l.starts_with("mod ")).count();
         assert_eq!(declared, modules.len(), "every module of the binary is read");
         assert_eq!(code.matches("save(").count() - code.matches("fn save(").count(), 1, "the memory is saved only inside with_memory");
-        for f in ["fn write_results", "fn write_test_marks", "fn with_memory"] {
+        for f in ["fn write_results", "fn write_proof", "fn write_test_marks", "fn with_memory"] {
             let body = &code[code.find(f).unwrap()..];
             let body = &body[..body.find("\n}\n").unwrap()];
             assert!(body.contains("STATE_LOCK"), "{f} holds state.lock");

@@ -199,6 +199,8 @@ pub(crate) fn bench(b: &mut Bench, chosen: &[StepSettings], mutate: Option<Strin
             queue_name.as_ref().ok_or("REFUSED: --mutate needs a queue step")?;
             return mutate_all(b, &chosen);
         }
+        // C41: every declared defect no test was seen red on, now; asked by name, a missing proof always counts.
+        Some("defects") => return defects::play_open(b, &chosen, defects::Proof::Refuse),
         Some(t) => {
             front = named(b, t)?;
         }
@@ -249,6 +251,13 @@ fn can_judge(kind: &Kind, declared: bool) -> bool {
     *kind == Kind::Queue || declared
 }
 
+/// C14, C41: this step BUILDS what a named test plays on, its own reds are no verdict. It starts from what the last
+/// declared defect left built; without one, from its green mark.
+pub(crate) fn build_for(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, String> {
+    let base = b.built_from.clone().or(b.state.read(assay_state::Name::step(&st.name)?));
+    batch(b, st, base, false)
+}
+
 /// The steps of one bench (or of one mutant, `front`), in order; the first verdict ends it.
 pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Result<i32, String> {
     report(b);
@@ -293,9 +302,7 @@ pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Re
             }
             // C14: it BUILDS what the named test plays on. 🛑 Paid 2026-12-23: skipped here while the deployment only
             // places what it built (since 2026-12-08), every named mutation of a route ended « programme missing ».
-            (Kind::Batch, Front::Named(_)) if st.judges_mutation => {
-                batch(b, st, b.state.read(assay_state::Name::step(&st.name)?), false)?
-            }
+            (Kind::Batch, Front::Named(_)) if st.judges_mutation => build_for(b, st)?,
             (Kind::Batch, _) => None,
             (Kind::Prepare, _) => prepare(b, st)?,
             (Kind::Queue, f) => queue(b, st, f)?,
@@ -327,6 +334,12 @@ pub(crate) fn play(b: &mut Bench, chosen: &[&StepSettings], front: &Front) -> Re
         say(&format!("MUTATION BLIND ({}): no step saw it", b.mutation.clone().unwrap_or_default()));
         b.fate.get_or_insert(Fate::Survived);
         return Ok(RED);
+    }
+    // C41: only after a pass with nothing to say against it, before its verdict.
+    if defects::asked_now(matches!(front, Front::Normal), [b.slow.len(), b.load.len(), b.unknown.len()]) {
+        if let Some(code) = defects::after_green(b, chosen)? {
+            return Ok(code);
+        }
     }
     recall_findings(b);
     if !b.slow.is_empty() {
@@ -583,7 +596,7 @@ mod tests {
     #[test]
     fn a_test_is_never_called_blind_on_a_folder_where_nothing_is_broken() {
         let mut b = small_bench("unbroken");
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&b.root).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap().status.success(), "{args:?}");
+        let git = |args: &[&str]| crate::scratch::git(&b.root, args);
         git(&["add", "-A"]);
         git(&["commit", "-q", "--allow-empty", "-m", "base"]);
         measure(&mut b).unwrap();
