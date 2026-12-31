@@ -159,6 +159,28 @@ pub fn start_of(step: &str, queue_leaves: bool, limit_ms: Option<u64>, value: Op
     queue_time(step, "remote-start", queue_leaves, limit_ms, value)
 }
 
+/// C36: `remote-check <command>` read: asked here before each call of the detached queue (`cause::not_sent`). Refused by
+/// name where no detached queue leaves, and empty.
+pub fn check_of(step: &str, queue_leaves: bool, value: Option<String>) -> Result<Option<String>, String> {
+    match value {
+        Some(_) if !queue_leaves => Err(format!("REFUSED: step {step}: `remote-check` is for a queue step with `remote` (only its detached queue leaves by itself)")),
+        Some(v) if v.trim().is_empty() => Err(format!("REFUSED: step {step}: `remote-check` takes its command")),
+        v => Ok(v),
+    }
+}
+
+/// C36 `assay known`: the settings of a project (`<name>` or `step <step>: <name>`) that the assay described by `doc`,
+/// its `SETTINGS.md`, does not read: it refuses the whole `assay.conf` (C17). A text that names none of them is no such
+/// document: refused, never « all unknown ».
+pub fn unknown_there(settings: &[String], doc: &str) -> Result<Vec<String>, String> {
+    let name = |s: &String| s.rsplit(": ").next().unwrap_or(s).to_string();
+    let missing = assay_gates::undocumented(&settings.iter().map(name).collect::<Vec<_>>(), doc);
+    if missing.len() == settings.len() {
+        return Err("REFUSED: this text names no setting of assay.conf: it is not the SETTINGS.md of an assay".into());
+    }
+    Ok(settings.iter().filter(|s| missing.contains(&name(s))).cloned().collect())
+}
+
 /// C36: why no machine took this call, when the project lets its queue come back here (`remote-start`) and the template
 /// said so. WARNING: only that line counts, never a silence nor an exit code: a call that failed for another reason
 /// stays unknown.
@@ -216,6 +238,18 @@ mod tests {
         assert!(remote_refusal("vm", "ssh host cd /x", &shell("sh -c")).unwrap().contains("{run}"));
         assert_eq!((remote_refusal("vm", "ssh host {run}", &shell("cmd /C")), remote_refusal("vm", "'sh x.sh {run}'", &shell("sh -c")).is_some()), (None, true));
         assert!(remote_refusal("vm", "ssh host {run}", &shell("fish -c")).unwrap().contains("`shell fish -c`"), "an unproven shell");
+    }
+
+    /// Paid 2026-12-31: two runs of the remote machine, built from the published assay, refused a setting newer than it.
+    #[test]
+    fn a_setting_the_other_assay_does_not_read_is_named_before_anything_leaves() {
+        let conf: Vec<String> = ["shell", "step vm: remote", "step vm: remote-start"].map(String::from).to_vec();
+        assert_eq!(unknown_there(&conf, "| `shell` | x |\n| `remote` | y |"), Ok(vec!["step vm: remote-start".to_string()]));
+        assert_eq!(unknown_there(&conf, "`shell` `remote` `remote-start`"), Ok(vec![]));
+        assert!(unknown_there(&conf, "<html>not found</html>").unwrap_err().contains("not the SETTINGS.md"));
+        let check = |leaves, v: Option<&str>| check_of("vm", leaves, v.map(String::from));
+        assert_eq!((check(true, Some("sh c.sh")), check(true, None), check(false, None)), (Ok(Some("sh c.sh".into())), Ok(None), Ok(None)));
+        assert!(check(false, Some("sh c.sh")).is_err() && check(true, Some(" ")).is_err());
     }
 
     #[test]

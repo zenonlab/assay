@@ -100,6 +100,8 @@ pub struct StepSettings {
     pub remote_superseded_ms: Option<u64>,
     /// C36 `remote-start`: milliseconds a call waits for a machine before the queue plays here (`remote::no_machine`).
     pub remote_start_ms: Option<u64>,
+    /// C36 `remote-check`: the command asked here before each call of the detached queue (`cause::not_sent`).
+    pub remote_check: Option<String>,
 }
 
 impl StepSettings {
@@ -126,6 +128,8 @@ pub struct Settings {
     pub work_list: String,
     pub work_item: String,
     pub refusal_skips: Vec<String>,
+    /// C19 `cause-words`: what opens the line of a cause in a command's output (`cause::of`).
+    pub cause_words: Vec<String>,
     pub order_skips: Vec<String>,
     pub on_exit: Option<String>,
     pub detach: Vec<String>,
@@ -148,7 +152,7 @@ pub struct Settings {
     /// C14: `NAME=value` given to every command played in that copy (`mutate-env`), e.g. its own build folder.
     pub mutate_env: Vec<(String, String)>,
     pub blind_note: String,
-    /// C41: the declared defects each test must have been seen red on (`defects`, `defects-proof`, `defects-no-proof`).
+    /// C41: the declared defects each test must have been seen red on (`defects`, `defects-proof`, `defects-when`, `defects-no-proof`).
     pub defects: Option<crate::defects::Policy>,
     /// C28: what a test did beyond its verdict, and what to do about it.
     pub findings: assay_findings::Policy,
@@ -221,6 +225,7 @@ fn step(s: &Step, shell: &[String]) -> Result<StepSettings, String> {
     let remote_limit_ms = crate::remote::remote_limit_of(&s.name, remote.is_some(), opt(s, "remote-limit").as_deref())?;
     let remote_superseded_ms = crate::remote::superseded_of(&s.name, remote.is_some() && matches!(kind, Kind::Queue), opt(s, "remote-superseded").as_deref())?;
     let remote_start_ms = crate::remote::start_of(&s.name, remote.is_some() && matches!(kind, Kind::Queue), remote_limit_ms, opt(s, "remote-start").as_deref())?;
+    let remote_check = crate::remote::check_of(&s.name, remote.is_some() && matches!(kind, Kind::Queue), opt(s, "remote-check"))?;
     let (remote, remote_background) = crate::remote::remote_split(remote, remote_for);
     let on_request = match (s.has("on-request"), &kind) {
         (false, _) => None,
@@ -305,6 +310,7 @@ fn step(s: &Step, shell: &[String]) -> Result<StepSettings, String> {
         remote_limit_ms,
         remote_superseded_ms,
         remote_start_ms,
+        remote_check,
         on_request,
         // C1: at most this many selector calls per pass at the `marks test` level (default MAX_BASES).
         marks_bases: match (s.has("marks-bases"), &kind) {
@@ -381,6 +387,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         work_list: c.text("work-list")?.to_string(),
         work_item: c.text("work-item")?.to_string(),
         refusal_skips: c.words("refusal-skips"),
+        cause_words: crate::cause::words(c.text("cause-words").is_ok(), c.words("cause-words"))?,
         order_skips: c.words("order-skips"),
         on_exit: c.text("on-exit").ok().map(str::to_string),
         background_copy: c.text("background-copy").ok().map(str::to_string),
@@ -405,7 +412,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         mutate_env: assignments(&c.words("mutate-env"), "mutate-env")?,
         mutate_history: if c.words("mutate-swaps").is_empty() { 0 } else { c.number("mutate-history")? },
         blind_note: c.text("blind-note").map(str::to_string).unwrap_or_default(),
-        defects: crate::defects::policy(c.text("defects").ok(), c.text("defects-proof").ok(), c.words("defects-no-proof"))?,
+        defects: crate::defects::policy(c.text("defects").ok(), c.text("defects-proof").ok(), c.text("defects-when").ok(), c.words("defects-no-proof"))?,
         steps,
     };
     // C17: a setting nothing reads changes nothing: refused by name (a global setting written after a `step`

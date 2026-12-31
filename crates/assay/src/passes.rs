@@ -97,7 +97,7 @@ pub(crate) fn run(dir: &Path, args: &[String]) -> i32 {
             return REFUSED;
         }
     };
-    let Ok(Some(_lock)) = assay_os::try_lock(&state.path(assay_state::name::BENCH_LOCK)) else {
+    let Some(_lock) = defects_queue::turn(&state, args, &s.steps) else {
         say("REFUSED: another bench runs on this repository");
         return REFUSED;
     };

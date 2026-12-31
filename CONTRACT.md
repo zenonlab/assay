@@ -234,6 +234,15 @@ C19 A queue with nothing to play runs no preparation (no deployment for nothing;
     last word (`a_step_without_its_target_never_stops_another_queue_step`); a preparation whose
     target is unreachable (`unknown-code`) = unknown, never green; the same code means unknown for every step kind,
     batch included (one decision, `plan::exit_of`; 2026-12-15 a batch step ignored it and ended the bench red).
+    The cause of a run without a verdict (`cause::of`, the one rule: bench, queue, baseline) is the FIRST line that opens
+    with a word of `cause-words` (default `REFUSED:` `UNKNOWN:`), else the last line that is no protocol line. `assay cause`
+    answers it for the text on stdin: a `remote` template asks it for a machine's log. A detached queue that stops, is not
+    sent, or finds a defect no test sees keeps its line in the state (`background-said`): the next pass and `assay
+    status` say it (`BACKGROUND queue: ...` while tests wait, `BACKGROUND defects: ...` until they are played again); the next
+    queue starts from nothing (2026-12-31: « the runner gave no verdict », the refusal read by hand on the remote machine).
+    Tests `a_run_without_a_verdict_says_the_line_written_for_its_cause`,
+    `a_queue_without_a_verdict_keeps_the_cause_its_machine_wrote`,
+    `a_stop_of_the_queue_is_said_while_tests_wait_and_the_defects_until_they_play`.
 C20 The bench a project used before assay keeps its rules: each one (foreground choice, queue memory,
     quota, full suite due, sabotaged line) is ported as-is into `crates/assay/src/old_bench.rs` and compared with
     assay on 20,000 drawn cases, every kind of answer drawn more than 1,000 times; a gap is declared in its header,
@@ -531,6 +540,14 @@ C36 REMOTE: a step says WHERE its command runs. `remote <template>` (read as it 
     minutes). Another failure stays unknown. Tests
     `a_queue_comes_back_here_only_when_the_project_allows_it_and_the_template_says_none`,
     `a_queue_no_remote_machine_took_plays_here_only_when_the_project_says_so`.
+    `remote-check <command>` (queue step with `remote`; absent = none): asked HERE before each call of the detached queue;
+    another code than 0 = nothing leaves, the tests stay queued and its cause is said (C19). Its first use:
+    `assay known <SETTINGS.md|->` answers 1 and names each setting of this `assay.conf` that the assay of that document
+    does not read (0 none, 2 no such document): a remote machine that builds the published assay refuses the whole file
+    (C17) after minutes of preparation (2026-12-31, two runs lost). It compares NAMES: a new value of an old setting is not
+    seen. Tests `a_queue_the_check_refuses_is_not_sent_and_its_cause_is_said`,
+    `a_setting_the_other_assay_does_not_read_is_named_before_anything_leaves`,
+    `a_project_newer_than_the_other_assay_is_told_by_its_exit_code`.
     Pure (`remote::remote_line`, `remote::remote_refusal`, `remote::remote_split`, `remote::remote_for_of`, `remote::remote_limit_of`,
     `remote::call_limit`, `remote::queue_call`). Tests:
     `a_remote_queue_plays_every_queued_test_in_one_call_bounded_by_its_own_limit`,
@@ -624,6 +641,14 @@ C41 DECLARED DEFECTS: a test nobody ever saw fail protects nothing. The project'
     `the_defects_are_asked_only_after_an_ordinary_pass_with_nothing_against_it`,
     `the_setting_decides_what_a_missing_proof_costs`, `a_defect_is_placed_only_where_its_text_stands_once`,
     `a_line_that_is_no_defect_is_refused_by_its_number`, `the_two_settings_go_together_and_know_three_words`.
+    `defects-when queue` (default `pass`): a test that waited for its green gets it from the detached queue, minutes after
+    the pass; its defect then plays at once, by the run `--mutate defects` the queue starts, never at the next pass only. A
+    queue that turned none of them green starts nothing. That run holds `bench.lock` as any bench: a bench started
+    meanwhile is never refused, it asks for its turn (`bench-waits`) and gets it after the one defect that plays, its
+    target healthy again; the rest is its own to play (`spec/Turn.tla`, three counter-examples). Tests
+    `a_test_the_queue_turned_green_plays_its_defect_at_once_when_the_project_says_so`,
+    `a_blind_test_found_after_the_queue_is_said_by_the_next_pass`, `the_defects_leave_their_turn_to_a_bench_that_waits`,
+    `a_bench_waits_for_a_defect_of_the_queue_and_is_refused_beside_another_bench`, `the_moment_of_the_defects_knows_two_words`.
 
 ## Publishing
 English only, zero personal data, zero external crate, no machine path: `crates/assay-gates` (run by

@@ -30,6 +30,7 @@ state folder, `.git/assay`), `ASSAY_STEPS` (the steps of this bench) and, for a 
 | `background-copy` | Command run before the queue leaves (`ASSAY_TREE` set); its last line = a frozen copy of the tree, with `.git` reaching the real state. The queue plays THAT folder: editing the working folder no longer stops it. Optional. |
 | `idle`, `idle-seconds` | Command run when the background queue has been empty that long (stop a VM). Optional. |
 | `red-message-chars` | How many characters of a red message are kept (C10), so a flaky test keeps the whole cause its red named (default 2000, 0 refused). |
+| `cause-words` | What opens the line of a cause in a command's output (C19): the first such line is said for a run without a verdict, else its last line. Default `REFUSED:` `UNKNOWN:`; a list replaces them. |
 | `first-rank-budgets` | Queue: how many budgets a never-measured or changed test may take in the foreground. |
 | `blind-note` | Task written to `work-list` when a mutation goes unseen; `{mutation}` and `{tests}` filled. |
 
@@ -77,6 +78,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 |---|---|
 | `defects` | The file of the defects, one line each: `<test> @@ <file> @@ <text there exactly once> @@ <text put in its place>`; `#` opens a comment line. Optional; with it `defects-proof` is required. |
 | `defects-proof` | `refuse`: a green pass plays the missing proofs, a test blind to its defect ends it red and holds `assay proven`; `warn`: played and said, the verdict unchanged; `off`: only `assay run --mutate defects` plays them. |
+| `defects-when` | `pass` (default): after a green pass; `queue`: also as soon as the detached queue turns such a test green. A bench started meanwhile waits for the one defect that plays. |
 | `defects-no-proof` | Words of a red message that prove nothing (e.g. `'cut: no end'`, what a launcher says of a test it cut). Optional. |
 
 ## Steps
@@ -111,6 +113,7 @@ stays queued). Print the probe from an exit trap, so a test that exits by itself
 | `remote-limit` | C36: milliseconds of ONE remote call (required with `remote`, never 0): a remote machine is prepared before it plays, so the step's `limit` would cut it. The detached queue sends all its tests in one call. |
 | `remote-superseded` | C36 (queue step with `remote`): milliseconds under which a remote call of the detached queue ENDS when a newer tree's queue waits for it; it is asked to end first, so the template's program can give back the machine it took. An older call, or no setting: it goes to its end. |
 | `remote-start` | C36 (queue step with `remote`, under `remote-limit`): milliseconds a call of the detached queue waits for a remote machine to START it, given to the template as `ASSAY_REMOTE_START_MS`. The template then prints `assay-remote: none <why>` and the queue plays here. Absent: it never comes back here. |
+| `remote-check` | C36 (queue step with `remote`): command asked here before each call of the detached queue; another code than 0 = nothing is sent, the tests stay queued, its cause is said. E.g. a script that fetches the `SETTINGS.md` of the assay the remote machine builds and asks `assay known -`. Optional. |
 
 A queue's runner prints `assay: <test> green|red|unknown <ms> [<preparation ms>]` per test played (`<ms>` = all it held its
 lane; the preparation, a VM copy for example, is part of it and never a regression of the test), and `assay-red: <test> <message>`

@@ -184,7 +184,7 @@ const VERDICT_CHARS: usize = 1500;
 
 /// What `assay status` shows of an ended bench: its verdict lines, and every hunk a mutation could not prove (2026-12-23:
 /// « 3 of 12 hunks no test sees » named none, the proof file had to be opened).
-fn verdict_lines(log: &str) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn verdict_lines(log: &str) -> impl Iterator<Item = String> + '_ {
     let shown = ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION", "   BLIND ", "   UNBUILT ", "STOPPED"];
     log.lines().filter(move |l| shown.iter().any(|p| l.starts_with(p))).map(|l| l.chars().take(VERDICT_CHARS).collect())
 }
@@ -210,7 +210,35 @@ pub(crate) fn status(dir: &Path) -> i32 {
         say("Read the verdict with `assay status` once that task is done.");
         return UNKNOWN;
     }
+    cause::noted(&state).iter().for_each(|l| say(l));
     GREEN
+}
+
+/// C36 `assay known <SETTINGS.md|->`: 0 the assay of that document reads every setting of this project, 1 it does not
+/// (named, with the remedy), 2 cannot judge.
+pub(crate) fn known(dir: &Path, rest: &[String]) -> i32 {
+    let [from] = rest else {
+        say("REFUSED: assay known <SETTINGS.md|-> (one document, `-` = stdin)");
+        return REFUSED;
+    };
+    let mut said = String::new();
+    let read = match from.as_str() {
+        "-" => std::io::Read::read_to_string(&mut std::io::stdin(), &mut said).map(|_| said),
+        f => std::fs::read_to_string(dir.join(f)),
+    };
+    let conf = assay_git::toplevel(dir).and_then(|r| std::fs::read_to_string(Path::new(&r).join("assay.conf")).map_err(|e| format!("REFUSED: assay.conf unreadable ({e})")));
+    let asked = read.map_err(|e| format!("REFUSED: {from} unreadable ({e})")).and_then(|doc| remote::unknown_there(&assay_config::parse(&conf?)?.unread(), &doc));
+    match asked {
+        Ok(missing) if missing.is_empty() => GREEN,
+        Ok(missing) => {
+            say(&format!("REFUSED: that assay is older than this assay.conf, it does not read: {}. Publish (or install) the assay that does, then ask again", missing.join(", ")));
+            RED
+        }
+        Err(e) => {
+            say(&e);
+            REFUSED
+        }
+    }
 }
 
 /// What `assay gates` was asked (C21), read from its words alone: pure, so a test sees each form (a comparison
@@ -584,6 +612,20 @@ mod tests {
         let shown: Vec<String> = verdict_lines(log).collect();
         assert_eq!(shown.len(), 4, "{shown:?}");
         assert!(shown[0].contains("a.rs:1") && shown[1].contains("b.rs:2") && shown[3] == "END 1");
+    }
+
+    /// Sabotages: an older assay answered as reading everything; an unreadable document answered as an old assay.
+    #[test]
+    fn a_project_newer_than_the_other_assay_is_told_by_its_exit_code() {
+        let p = crate::scratch::Scratch::new("known");
+        p.write("assay.conf", "ratio 30\nstep vm\nremote-start 5\n");
+        for (doc, code) in [("`ratio` `remote-start`", GREEN), ("`ratio`", RED), ("nothing", REFUSED)] {
+            p.write("doc.md", doc);
+            assert_eq!(known(&p.0, &["doc.md".into()]), code, "{doc}");
+        }
+        assert_eq!(known(&p.0, &["absent.md".into()]), REFUSED);
+        p.write("doc.md", "`ratio` `remote-start`");
+        assert_eq!(known(&p.0, &["doc.md".into(), "doc.md".into()]), REFUSED, "one document at a time");
     }
 
     #[test]

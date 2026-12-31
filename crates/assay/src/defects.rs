@@ -21,16 +21,17 @@ pub struct Policy {
     /// The file of the defects, one line each (`rows`).
     pub table: String,
     pub proof: Proof,
+    pub when: defects_queue::When,
     /// Words of a red message that prove nothing (a test CUT by its launcher says as much of a frozen machine).
     pub no_proof: Vec<String>,
 }
 
 /// The settings read together: one without the other is refused, never a default (C17).
-pub fn policy(table: Option<&str>, proof: Option<&str>, no_proof: Vec<String>) -> Result<Option<Policy>, String> {
+pub fn policy(table: Option<&str>, proof: Option<&str>, when: Option<&str>, no_proof: Vec<String>) -> Result<Option<Policy>, String> {
     let (table, proof) = match (table, proof) {
-        (None, None) if no_proof.is_empty() => return Ok(None),
+        (None, None) if no_proof.is_empty() && when.is_none() => return Ok(None),
         (Some(t), Some(p)) if !t.trim().is_empty() => (t.trim().to_string(), p),
-        _ => return Err("REFUSED: assay.conf: `defects <file>` and `defects-proof refuse|warn|off` go together (`defects-no-proof` only with them)".into()),
+        _ => return Err("REFUSED: assay.conf: `defects <file>` and `defects-proof refuse|warn|off` go together (`defects-when`, `defects-no-proof` only with them)".into()),
     };
     let proof = match proof {
         "refuse" => Proof::Refuse,
@@ -38,7 +39,7 @@ pub fn policy(table: Option<&str>, proof: Option<&str>, no_proof: Vec<String>) -
         "off" => Proof::Off,
         o => return Err(format!("REFUSED: assay.conf: `defects-proof {o}`: the values are refuse, warn or off")),
     };
-    Ok(Some(Policy { table, proof, no_proof }))
+    Ok(Some(Policy { table, proof, when: defects_queue::when_of(when)?, no_proof }))
 }
 
 /// One declared defect: `<test> @@ <file> @@ <text there exactly once> @@ <text put in its place>`.
@@ -231,6 +232,7 @@ fn put_back(b: &mut Bench, chosen: &[&StepSettings]) -> Result<Option<i32>, Stri
 /// without the defect « sees » it for nothing). The others wait, said.
 pub(crate) fn play_open(b: &mut Bench, chosen: &[&StepSettings], proof: Proof) -> Result<i32, String> {
     let p = b.s.defects.clone().ok_or("REFUSED: assay.conf declares no `defects` file")?;
+    cause::forget_defects(&b.state);
     let (mut blind, mut unknown, mut todo) = (0, 0, vec![]);
     let mut waiting: std::collections::HashMap<String, Vec<String>> = Default::default();
     for o in open(b, &p)? {
@@ -257,6 +259,10 @@ pub(crate) fn play_open(b: &mut Bench, chosen: &[&StepSettings], proof: Proof) -
         let results = in_mutants_copy(b, |b| {
             let mut results = vec![];
             for o in &todo {
+                // C41: a bench waits for this turn (`defects_queue::bench_turn`): it plays the rest itself.
+                if b.state.exists(assay_state::name::BENCH_WAITS) {
+                    break;
+                }
                 say(&format!("\n=== defect of {} ({})", o.row.test, o.row.file));
                 let s = play_one(b, chosen, o, &p.no_proof)?;
                 if matches!(s, Seen::Red(_)) {
@@ -267,7 +273,12 @@ pub(crate) fn play_open(b: &mut Bench, chosen: &[&StepSettings], proof: Proof) -
             Ok::<_, String>(results)
         })?;
         let ended = put_back(b, chosen)?;
-        for (o, s) in todo.iter().zip(results?) {
+        let results = results?;
+        if results.len() < todo.len() {
+            say("MUTATION: a bench waits for its turn, the other defects are left to it");
+        }
+        unknown += todo.len() - results.len();
+        for (o, s) in todo.iter().zip(results) {
             let said = match &s {
                 Seen::Red(m) => format!("seen red ({m})"),
                 Seen::Blind => "BLIND: green on the broken code, repair the test".to_string(),
@@ -289,6 +300,7 @@ pub(crate) fn play_open(b: &mut Bench, chosen: &[&StepSettings], proof: Proof) -
 /// After a pass with nothing red, slow or unknown: the open defects, none left = nothing played, nothing said.
 pub(crate) fn after_green(b: &mut Bench, chosen: &[&StepSettings]) -> Result<Option<i32>, String> {
     let Some(p) = b.s.defects.clone().filter(|p| p.proof != Proof::Off) else { return Ok(None) };
+    cause::forget_defects(&b.state);
     if open(b, &p)?.is_empty() {
         return Ok(None);
     }
@@ -331,7 +343,7 @@ pub(crate) fn defects(dir: &Path, args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn row(test: &str, old: &str, new: &str) -> Row {
@@ -340,12 +352,13 @@ mod tests {
 
     #[test]
     fn the_two_settings_go_together_and_know_three_words() {
-        let ask = |t, p, n: &[&str]| policy(t, p, n.iter().map(|w| w.to_string()).collect());
+        let ask = |t, p, n: &[&str]| policy(t, p, None, n.iter().map(|w| w.to_string()).collect());
         assert_eq!(ask(None, None, &[]), Ok(None));
-        assert_eq!(ask(Some("t"), Some("warn"), &["cut"]), Ok(Some(Policy { table: "t".into(), proof: Proof::Warn, no_proof: vec!["cut".into()] })));
+        assert_eq!(ask(Some("t"), Some("warn"), &["cut"]), Ok(Some(Policy { table: "t".into(), proof: Proof::Warn, when: defects_queue::When::Pass, no_proof: vec!["cut".into()] })));
         for (word, proof) in [("refuse", Proof::Refuse), ("off", Proof::Off)] {
             assert_eq!(ask(Some("t"), Some(word), &[]).unwrap().unwrap().proof, proof);
         }
+        assert!(policy(None, None, Some("queue"), vec![]).is_err(), "a moment without defects");
         for bad in [ask(Some("t"), None, &[]), ask(None, Some("warn"), &[]), ask(None, None, &["cut"]), ask(Some(" "), Some("warn"), &[]), ask(Some("t"), Some("on"), &[])] {
             assert!(bad.unwrap_err().starts_with("REFUSED: assay.conf"));
         }
@@ -402,7 +415,7 @@ mod tests {
     }
 
     /// A small repository whose target (`held`) holds what was deployed; `log` = the tests played on a defect.
-    struct Project(crate::scratch::Scratch);
+    pub(crate) struct Project(pub(crate) crate::scratch::Scratch);
 
     impl std::ops::Deref for Project {
         type Target = crate::scratch::Scratch;
@@ -412,7 +425,7 @@ mod tests {
     }
 
     impl Project {
-        fn new(name: &str, table: &str) -> Project {
+        pub(crate) fn new(name: &str, table: &str) -> Project {
             let p = Project(crate::scratch::Scratch::new(&format!("defects-{name}")));
             p.conf("refuse");
             p.write("play", "c=0\nfor t; do grep -q sound \"$ASSAY_STATE/held\" || echo \"$t\" >> \"$ASSAY_STATE/log\"; if m=$(sh $t.q \"$ASSAY_STATE/held\"); then echo \"assay: $t green 5\"; else echo \"assay: $t red 5\"; echo \"assay-red: $t $m\"; c=1; fi; done\nexit $c\n");
@@ -426,21 +439,21 @@ mod tests {
             p
         }
 
-        fn conf(&self, proof: &str) {
+        pub(crate) fn conf(&self, proof: &str) {
             self.write("assay.conf", &format!("shell sh -c\nratio 30\nfull 1\nquota off\nfindings state=off contagion=off mute=off stale=off\ndetach true\nwork-list todo\nwork-item -\nfirst-rank-budgets 4\nneutral assay.conf table\ndefects table\ndefects-proof {proof}\ndefects-no-proof cut:\nstep put\nkind prepare\nfingerprint cat x\nrun cp x \"$ASSAY_STATE/held\"\nbudget 20000\nlimit 60000\nstep after\nkind prepare\nfingerprint cat x\nrun cp x \"$ASSAY_STATE/held-after\"\nbudget 20000\nlimit 60000\nstep q\nkind queue\nselect covers\ntests *.q\ncovers-tag '# covers:'\nceiling-tag '# seconds:'\nall-word all\nrun sh play {{tests}}\nunknown-code 3\nbudget 20000\nreserve 0\nceiling 20000\nlimit 60000\nforeground all\n"));
         }
 
-        fn state(&self, f: &str) -> String {
+        pub(crate) fn state(&self, f: &str) -> String {
             std::fs::read_to_string(self.0.0.join(".git/assay").join(f)).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")
         }
 
         /// One pass: its code, the tests it played on a defect.
-        fn pass(&self, args: &[&str]) -> (i32, String) {
+        pub(crate) fn pass(&self, args: &[&str]) -> (i32, String) {
             let _ = std::fs::remove_file(self.0.0.join(".git/assay/log"));
             (run(&self.0.0, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()), self.state("log"))
         }
 
-        fn asked(&self, args: &[&str]) -> i32 {
+        pub(crate) fn asked(&self, args: &[&str]) -> i32 {
             defects(&self.0.0, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
         }
     }

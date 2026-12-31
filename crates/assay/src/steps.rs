@@ -95,10 +95,10 @@ use crate::plan::red_lines;
 /// 2026-12-22, « the tests that judge main.rs are RED » named none, and the same tests were green a minute later.
 /// 2026-12-23: a run cut at its limit names no red test; the line then says HOW it ended and its last word, else a
 /// machine short of memory reads as a red code.
-fn reds_said(outcomes: &[Outcome], ended: &str, output: &str) -> String {
+fn reds_said(outcomes: &[Outcome], ended: &str, output: &str, words: &[String]) -> String {
     let red = outcomes.iter().filter(|o| o.verdict == Verdict::Red);
     let said: Vec<String> = red.map(|o| format!("{} after {} ms ({})", o.test, o.millis, if o.message.is_empty() { "no message" } else { &o.message })).collect();
-    if said.is_empty() { format!("no test named itself red, the run ended by {ended}; its last word: {}", unknown_cause(output)) } else { said.join("; ") }
+    if said.is_empty() { format!("no test named itself red, the run ended by {ended}; its last word: {}", cause::of(output, words)) } else { said.join("; ") }
 }
 
 /// C14: a mutant seen red, `reds` = by what. Its proof is written by `mutate_all` once EVERY hunk is judged, never here.
@@ -111,7 +111,7 @@ pub(crate) fn seen_red(b: &mut Bench, reds: String) -> Result<(), String> {
 /// A step cut at its limit, or whose target was unreachable, judged nothing: kept for the baseline (C14).
 fn note_unjudged(b: &mut Bench, st: &StepSettings, r: &assay_os::Ran) {
     if r.timed_out || plan::exit_of(r, st.unknown_code) == plan::Exit::Unknown {
-        b.unjudged = Some(format!("step {} ended by {}, its last word: {}", st.name, cause_of(r, st.limit_ms), unknown_cause(&r.output)));
+        b.unjudged = Some(format!("step {} ended by {}, its last word: {}", st.name, cause_of(r, st.limit_ms), cause::of(&r.output, &b.s.cause_words)));
     }
 }
 
@@ -240,13 +240,6 @@ pub(crate) fn prepare(b: &mut Bench, st: &StepSettings) -> Result<Option<i32>, S
         b.state.remove(assay_state::Name::step(&step)?).map_err(|e| e.to_string())?;
     }
     Ok(None)
-}
-
-/// C19: why a queue step gave no verdict, said on the BENCH UNKNOWN line: the runner's last line that is not a
-/// protocol line (`assay: <test> unknown`), else « no output ».
-pub(crate) fn unknown_cause(output: &str) -> String {
-    let said = output.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("assay: ") && !l.starts_with("assay-red: "));
-    said.unwrap_or("no output").chars().take(300).collect()
 }
 
 /// What the queue step plays in the foreground.
@@ -398,7 +391,7 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
         plan::Exit::Red => RED,
     };
     if code == UNKNOWN {
-        b.unknown.push(format!("{} ({})", st.name, unknown_cause(&r.output)));
+        b.unknown.push(format!("{} ({})", st.name, cause::of(&r.output, &b.s.cause_words)));
     }
     say(&format!("tests played ({ms} ms)"));
     let (outcomes, refused) = if matches!(front_kind, Front::Auto(_) | Front::Named(_)) { (plan::outcomes(&r.output), false) } else { judge_run(b, st, plan::outcomes(&r.output))? };
@@ -427,7 +420,7 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
                 }
                 Fate::Killed => {
                     say(&format!("{} ({m}, played by {})", fate_label(&m, &Fate::Killed), front.join(" ")));
-                    seen_red(b, reds_said(&outcomes, &cause_of(&r, st.limit_ms), &r.output))?;
+                    seen_red(b, reds_said(&outcomes, &cause_of(&r, st.limit_ms), &r.output, &b.s.cause_words))?;
                     return Ok(Some(GREEN));
                 }
                 Fate::Survived => {
@@ -553,6 +546,7 @@ pub(crate) fn order(b: &Bench) {
 }
 
 pub(crate) fn report(b: &Bench) {
+    cause::noted(&b.state).iter().for_each(|l| say(l));
     let m = memory(&b.state);
     if !m.queued_red.is_empty() {
         say(&format!("BACKGROUND REDS: {}", m.queued_red.join(" ")));
@@ -654,17 +648,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_unknown_step_says_its_runners_last_word() {
-        assert_eq!(unknown_cause("start\nassay model: CANNOT MEASURE: no TLC\nassay: Remote unknown 12\n\n"), "assay model: CANNOT MEASURE: no TLC");
-        assert_eq!(unknown_cause("assay: Remote unknown 12\n"), "no output");
-    }
-
-    #[test]
     fn a_red_baseline_names_its_tests_and_their_cause() {
         let o = plan::outcomes("assay: door red 9012\nassay: config green 12\nassay: slow red 40\nassay-red: door panicked at door.rs:12");
-        assert_eq!(reds_said(&o, "exit code 1", ""), "door after 9012 ms (panicked at door.rs:12); slow after 40 ms (no message)");
+        assert_eq!(reds_said(&o, "exit code 1", "", &[]), "door after 9012 ms (panicked at door.rs:12); slow after 40 ms (no message)");
         let cut = "assay: config green 12\nforge: waiting at the door";
-        let said = reds_said(&plan::outcomes(cut), "time limit 60000 ms reached", cut);
+        let said = reds_said(&plan::outcomes(cut), "time limit 60000 ms reached", cut, &[]);
         assert!(said.contains("time limit 60000 ms reached") && said.contains("waiting at the door"), "{said}");
     }
 

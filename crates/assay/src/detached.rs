@@ -257,6 +257,7 @@ fn background_once(dir: &Path, step: &str) -> (i32, Option<assay_state::State>) 
     let Ok(Some(lock)) = assay_os::try_lock(&state.path(assay_state::name::BACKGROUND_LOCK)) else { return (GREEN, None) };
     let Ok(kept) = assay_state::State::new(state.dir()) else { return (REFUSED, None) };
     let _ = state.remove(assay_state::name::BACKGROUND_AWAY);
+    let _ = state.remove(assay_state::name::BACKGROUND_SAID);
     // Its own wish is granted by this run; another root's stays for the end.
     if state.read(assay_state::name::BACKGROUND_NEXT).is_some_and(|t| t.lines().nth(1).is_some_and(|r| Path::new(r.trim()) == dir)) {
         let _ = state.remove(assay_state::name::BACKGROUND_NEXT);
@@ -331,6 +332,12 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
         }
     };
     let mut stopped = std::collections::HashSet::new();
+    // C41: the tests this run turned green: their defects can play.
+    let mut greens = std::collections::BTreeSet::new();
+    let stop = |b: &Bench, title: String, out: &str| {
+        cause::note(&b.state, cause::QUEUE, &title);
+        journal(b, &title, out);
+    };
     // C36: the steps no remote machine took: they play here until this run ends, the next one asks again.
     let mut here = std::collections::HashSet::new();
     loop {
@@ -345,6 +352,11 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
         if newer(&b) {
             journal(&b, "queue ended: a newer bench chose the waiting tests for its own tree", "");
             return GREEN;
+        }
+        if let Some(why) = cause::not_sent(&b, &st) {
+            stop(&b, format!("queue not sent, {t}: {why}; tests kept for the next bench"), "");
+            stopped.insert(name);
+            continue;
         }
         let _ = b.state.write(assay_state::name::LAST_RUN, &date());
         let line = remote::remote_line(&b.s.shell, st.remote_background.as_deref(), &plan::command_line(&st.run, Some(&batch), &st.test_arg, &st.all_args));
@@ -366,7 +378,7 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
         let r = match ran {
             Ok(r) => r,
             Err(e) => {
-                journal(&b, &format!("queue stopped before {t}: the runner could not start ({e}); tests kept for the next bench"), "");
+                stop(&b, format!("queue stopped before {t}: the runner could not start ({e}); tests kept for the next bench"), "");
                 stopped.insert(name);
                 continue;
             }
@@ -388,7 +400,7 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
         }
         let outcomes = plan::outcomes(&r.output);
         if plan::queue_stops(outcomes.len(), plan::exit_of(&r, st.unknown_code)) {
-            journal(&b, &format!("queue stopped before {t}: {}", unknown_cause(&r.output)), &r.output);
+            stop(&b, format!("queue stopped before {t}: {}", cause::of(&r.output, &b.s.cause_words)), &r.output);
             stopped.insert(name);
             continue;
         }
@@ -416,6 +428,7 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
         if let Err(e) = write_results(&b, &st.name, &played) {
             journal(&b, &format!("result store not written after {t}: {e}"), "");
         }
+        greens.extend(played.iter().filter(|o| o.verdict == Verdict::Green).map(|o| o.test.clone()));
         if played.iter().any(|o| o.verdict == Verdict::Red) {
             let _ = mark_red(&b.state, &b.root, &b.key);
         }
@@ -434,28 +447,22 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
             break;
         }
         if played.iter().all(|o| o.verdict == Verdict::Unknown) {
-            journal(&b, &format!("queue stopped after {t}: the runner gave no verdict (unknown); tests kept for the next bench"), "");
+            stop(&b, format!("queue stopped after {t}: the runner gave no verdict (unknown): {}; tests kept for the next bench", cause::of(&r.output, &b.s.cause_words)), "");
             stopped.insert(name);
         }
     }
-    if !plan::queue_done(b.state.exists(assay_state::name::FRONT), moved, b.state.lines(assay_state::name::QUEUED).len()) {
-        return GREEN;
+    let done = plan::queue_done(b.state.exists(assay_state::name::FRONT), moved, b.state.lines(assay_state::name::QUEUED).len());
+    if done {
+        end_full_suite(&b, &journal);
     }
-    if let Some(r) = b.state.read(assay_state::name::FULL_RUNNING) {
-        let w: Vec<&str> = r.split_whitespace().collect();
-        if let (Some(c), Some(Ok(start))) = (w.first(), w.get(1).map(|s| s.parse::<u64>())) {
-            let end = assay_os::now();
-            let mixed = b.state.exists(assay_state::name::FULL_MIXED);
-            let id = if mixed { plan::MIXED } else { c };
-            let _ = b.state.write(assay_state::name::FULL, &format!("{id} {end} {}", end.saturating_sub(start)));
-            if mixed {
-                journal(&b, "full suite NOT certified: the tree changed while it ran (the next one is due after the pause)", "");
-            } else if b.state.lines(assay_state::name::QUEUED_RED).is_empty() {
-                let _ = b.state.write(assay_state::name::FULL_GREEN, c);
-            }
+    // C41: a tree that moved is no longer the one these greens hold for.
+    if !moved {
+        if let Some((title, text)) = defects_queue::after_queue(&mut b, &greens) {
+            journal(&b, &title, &text);
         }
-        let _ = b.state.remove(assay_state::name::FULL_RUNNING);
-        let _ = b.state.remove(assay_state::name::FULL_MIXED);
+    }
+    if !done {
+        return GREEN;
     }
     let Some(idle) = b.s.idle.clone() else { return GREEN };
     let ended = assay_os::now();
@@ -473,6 +480,26 @@ fn play_queue(root: PathBuf, state: assay_state::State, s: Settings, lock: assay
         let _ = shell(&b, &idle, 600_000);
     }
     GREEN
+}
+
+/// C12: the queue is empty: the full suite it carried ends here, certified for its tree, or mixed.
+fn end_full_suite(b: &Bench, journal: &dyn Fn(&Bench, &str, &str)) {
+    if let Some(r) = b.state.read(assay_state::name::FULL_RUNNING) {
+        let w: Vec<&str> = r.split_whitespace().collect();
+        if let (Some(c), Some(Ok(start))) = (w.first(), w.get(1).map(|s| s.parse::<u64>())) {
+            let end = assay_os::now();
+            let mixed = b.state.exists(assay_state::name::FULL_MIXED);
+            let id = if mixed { plan::MIXED } else { c };
+            let _ = b.state.write(assay_state::name::FULL, &format!("{id} {end} {}", end.saturating_sub(start)));
+            if mixed {
+                journal(b, "full suite NOT certified: the tree changed while it ran (the next one is due after the pause)", "");
+            } else if b.state.lines(assay_state::name::QUEUED_RED).is_empty() {
+                let _ = b.state.write(assay_state::name::FULL_GREEN, c);
+            }
+        }
+        let _ = b.state.remove(assay_state::name::FULL_RUNNING);
+        let _ = b.state.remove(assay_state::name::FULL_MIXED);
+    }
 }
 
 pub(crate) fn outcomes_have(o: &[Outcome], t: &str) -> bool {
@@ -593,7 +620,7 @@ pub(crate) fn body(dir: &Path, log: &str, args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// C35: `assay each` never keeps a green whose shell wrote an error (a step that did not run), for every project.
@@ -614,7 +641,7 @@ mod tests {
 
     /// A project whose queue step `q` holds the tests a and b, both waiting; `call` = what one queue call runs, here or
     /// `remote`. The same words in `sh -c` and `cmd /C`.
-    fn waiting(name: &str, remote: bool, call: &str) -> (PathBuf, assay_state::State) {
+    pub(crate) fn waiting(name: &str, remote: bool, call: &str) -> (PathBuf, assay_state::State) {
         let d = std::env::temp_dir().join(format!("assay-queue-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -635,7 +662,7 @@ mod tests {
         state.lines(assay_state::name::TEST_MARKS).iter().map(|l| l.split_whitespace().nth(1).unwrap().to_string()).collect()
     }
 
-    const BOTH: &str = "echo assay: a green 1700&& echo assay: b green 1600";
+    pub(crate) const BOTH: &str = "echo assay: a green 1700&& echo assay: b green 1600";
 
     /// Sabotages: the background's greens write no mark (every bench queues them again); their remote time kept.
     #[test]
