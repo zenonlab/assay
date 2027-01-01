@@ -422,8 +422,9 @@ C30 THE RESULT STORE: every verdict (foreground and background queue, one write 
     queue's last test ends (C11), so a project whose tests share the state a probe reads MUST serialise its
     `between` calls itself (a Linux desktop project: the lock its routes hold, test, probe and `between` included).
 
-C31 STOP: `assay stop` ends the detached bench (`assay start`) with every program it started (Unix: its own process
-    group, Windows: `taskkill /T`), puts a running mutant's original back (`assay_mutate::restore`), and writes
+C31 STOP: `assay stop` ends the detached bench (`assay start`) with every program it started (Unix: each program
+    under it, held first, and the group each leads, since every `assay` under it starts its commands in their own group,
+    `assay_os::tree::Held`, the same for a step cut at its limit; Windows: `taskkill /T`), puts a running mutant's original back (`assay_mutate::restore`), and writes
     `STOPPED by assay stop: no verdict` in the bench log (`assay status` shows it). The body holds the kernel lock
     `body.lock` for its whole life and writes its run's pid `body.pid` under it: a pid is ended only while that lock
     is held, never a number left by a dead body. The proof of the stop is the BODY'S END (its lock released, waited

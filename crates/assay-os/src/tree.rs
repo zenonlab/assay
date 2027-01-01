@@ -1,4 +1,5 @@
-//! Which programs a run cut at its limit still held (C16): the process table read once, its tree walked.
+//! The programs a run started: those it still held when cut at its limit (C16), and ALL of them when it is ended
+//! (C31): the process table read, its tree walked.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -46,6 +47,72 @@ fn deepest(all: &[Process], root: u32, asker: u32) -> Vec<String> {
         leaves.extend(all.iter().find(|p| p.0 == root));
     }
     leaves.iter().rev().take(NAMED).map(|p| p.2.chars().take(LINE_CHARS).collect()).collect()
+}
+
+/// `root` and every program under it, `asker` left out: whatever group each of them leads.
+#[cfg(any(unix, test))]
+fn under(all: &[Process], root: u32, asker: u32) -> Vec<u32> {
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    all.iter().filter(|p| p.0 != asker).for_each(|p| children.entry(p.1).or_default().push(p.0));
+    let (mut found, mut seen, mut at) = (vec![root], std::collections::HashSet::from([root]), 0);
+    while at < found.len() {
+        found.extend(children.get(&found[at]).into_iter().flatten().filter(|p| seen.insert(**p)));
+        at += 1;
+    }
+    found
+}
+
+/// The ONE way to end what a run started (Unix), whoever asks: a limit, a call-off, `assay stop`.
+///
+/// WARNING: NEVER the root's group alone. Every `assay` under the run starts its own commands in THEIR own group: a
+/// stopped mutation left its model checker running, on every core (2027-01-01). The tree is HELD first (`SIGSTOP`, read
+/// again until nothing new shows): a program that starts another while the table is read would leave it behind.
+#[cfg(unix)]
+pub(crate) struct Held(Vec<u32>);
+
+#[cfg(unix)]
+impl Held {
+    pub(crate) fn of(root: u32) -> Held {
+        use crate::signal::{STOP, group, one};
+        let (mut held, mut known) = (vec![root], std::collections::HashSet::from([root]));
+        group(root, STOP);
+        // Ends: each turn holds at least one program more, and a held program starts none. No table = the group alone.
+        while let Some((asker, text)) = read_within(reader(), READ_LIMIT) {
+            let before = held.len();
+            held.extend(under(&table(&text), root, asker).into_iter().filter(|p| known.insert(*p)));
+            if held.len() == before {
+                break;
+            }
+            held[before..].iter().for_each(|p| {
+                one(*p, STOP);
+            });
+        }
+        Held(held)
+    }
+
+    /// Sends `sig` to each of them and to the group each leads, then lets them go on (a held program hears only `KILL`).
+    /// `false`: the root was gone already.
+    pub(crate) fn signal(&self, sig: i32) -> bool {
+        let root = self.each(sig);
+        self.each(crate::signal::CONT);
+        root
+    }
+
+    /// The root answers for its group: a root already collected by its parent may leave programs in it.
+    fn each(&self, sig: i32) -> bool {
+        use crate::signal::{group, one};
+        self.0[1..].iter().for_each(|p| {
+            one(*p, sig);
+            group(*p, sig);
+        });
+        group(self.0[0], sig)
+    }
+
+    /// Is any of them, or of the groups they lead, still there? Signal 0 asks the kernel.
+    pub(crate) fn any_left(&self) -> bool {
+        use crate::signal::{group, one};
+        group(self.0[0], 0) || self.0[1..].iter().any(|p| one(*p, 0) || group(*p, 0))
+    }
 }
 
 /// The words that print the process table here.
@@ -103,6 +170,30 @@ mod tests {
         assert_eq!(deepest(&table(t), 99, 0), Vec::<String>::new(), "gone already");
         assert_eq!((named.len(), named[0].as_str()), (NAMED, "z"));
         assert_eq!(deepest(&table(&long[..LINE_CHARS + 13]), 4, 0)[0].len(), LINE_CHARS);
+    }
+
+    /// Sabotages: a level missed; another tree's program; the reader itself; a loop never ended.
+    #[test]
+    fn a_tree_is_its_root_and_every_program_under_it() {
+        let t = table("10 1 a\n11 10 b\n12 11 c\n13 11 d\n14 10 ps\n20 1 e\n21 20 f\n");
+        assert_eq!(under(&t, 10, 14), [10, 11, 12, 13]);
+        assert_eq!(under(&t, 99, 0), [99], "gone already");
+        assert_eq!(under(&table("3 2 a\n2 3 b\n"), 2, 0), [2, 3]);
+    }
+
+    /// Sabotages: only a group's leader counted; a program gone still counted.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_program_that_leads_no_group_is_still_seen() {
+        let _s = crate::tests::serial();
+        let start = |line: &str| Command::new("sleep").arg(line).spawn().unwrap();
+        let (mut root, mut member) = (start("0"), start("30"));
+        root.wait().unwrap();
+        let held = Held(vec![root.id(), member.id()]);
+        let seen = held.any_left();
+        member.kill().unwrap();
+        member.wait().unwrap();
+        assert_eq!((seen, held.any_left()), (true, false));
     }
 
     /// Sabotages: a reader waited for without end; its answer dropped.

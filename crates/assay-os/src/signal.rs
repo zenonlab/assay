@@ -7,6 +7,11 @@
 pub const KILL: i32 = 9;
 #[cfg(unix)]
 pub const TERM: i32 = 15;
+/// Holds a program where it is, and lets it go on: numbers Linux and macOS do not share.
+#[cfg(unix)]
+pub const STOP: i32 = if cfg!(target_os = "linux") { 19 } else { 17 };
+#[cfg(unix)]
+pub const CONT: i32 = if cfg!(target_os = "linux") { 18 } else { 19 };
 
 /// What a signal is sent to: `pid`, or the group it leads (a negative number, kill(2)). `None` = refused: 0 is the
 /// caller's OWN group, -1 every process, and a number too big for a pid would turn negative.

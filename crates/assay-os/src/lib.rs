@@ -83,7 +83,7 @@ fn own_group(c: &mut Command) {
 /// Stops the child's whole tree, and only it.
 fn stop_tree(child: &mut Child) {
     #[cfg(unix)]
-    signal::group(child.id(), signal::KILL);
+    tree::Held::of(child.id()).signal(signal::KILL);
     #[cfg(windows)]
     let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     let _ = child.kill();
@@ -103,16 +103,17 @@ const CALL_OFF_LOOK: Duration = Duration::from_secs(1);
 fn call_off_tree(child: &mut Child) {
     #[cfg(unix)]
     {
-        let (group, start, mut reaped) = (child.id(), Instant::now(), false);
-        signal::group(group, signal::TERM);
+        let (held, start) = (tree::Held::of(child.id()), Instant::now());
+        held.signal(signal::TERM);
         while start.elapsed() < CALL_OFF_GRACE {
-            reaped = reaped || !matches!(child.try_wait(), Ok(None));
+            let reaped = !matches!(child.try_wait(), Ok(None));
             // Signal 0 asks the kernel whether anyone is left: the shell may end before the program it started.
-            if reaped && !signal::group(group, 0) {
+            if reaped && !held.any_left() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        held.signal(signal::KILL);
     }
     stop_tree(child);
 }
@@ -361,11 +362,11 @@ pub fn own_tree(c: &mut Command) {
 }
 
 /// Ends process `pid` and every program it started (C31). `pid` MUST be a process started through `own_tree`
-/// (Unix: the leader of its group) and read under the same proof as `terminate`. Ending the root alone would leave
-/// its children running (a test binary holding the build lock, a shell holding the log).
+/// (Unix: the leader of its group) and read under the same proof as `terminate`. Ending the root alone, or its group
+/// alone (`tree::Held`), would leave its children running (a test binary holding the build lock, a shell holding the log).
 pub fn terminate_tree(pid: u32) -> Result<(), String> {
     #[cfg(unix)]
-    return if signal::group(pid, signal::TERM) { Ok(()) } else { Err(format!("cannot end process tree {pid}")) };
+    return if tree::Held::of(pid).signal(signal::TERM) { Ok(()) } else { Err(format!("cannot end process tree {pid}")) };
     #[cfg(windows)]
     match Command::new("taskkill").args(["/F", "/T", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status() {
         Ok(s) if s.success() => Ok(()),

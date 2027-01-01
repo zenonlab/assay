@@ -133,6 +133,8 @@ fn a_run_no_longer_wanted_is_asked_to_end_and_says_so() {
         let polite = run_while(&|| false, &[], &sh(), &line, &d, &[], limit).unwrap();
         assert!(polite.called_off && polite.output.contains("given back"), "{polite:?}");
         assert!(polite.millis < 10_000, "waited past the end of the whole group: {} ms", polite.millis);
+        // Asked at 1 s, its own end takes 1 s more: back at once = the shell's end taken for everyone's.
+        assert!(polite.millis >= 1_900, "did not wait for the program the shell started: {} ms", polite.millis);
     }
 }
 
@@ -244,11 +246,13 @@ mod tree_tests {
 
     /// A child that started a grandchild: ending the TREE ends both. The grandchild holds the output pipe, so the read
     /// ends only when it is gone too. Red with the root alone ended (`terminate`): the read waits for the grandchild.
+    /// Unix: the grandchild leads its OWN group (`set -m`), as each command of an `assay` under the run does: red with
+    /// the root's group alone ended.
     #[test]
     fn ending_a_tree_ends_the_programs_its_root_started() {
         let _s = serial();
         #[cfg(unix)]
-        let mut c = { let mut c = Command::new("sh"); c.args(["-c", "sleep 30 & echo up; wait"]); c };
+        let mut c = { let mut c = Command::new("sh"); c.args(["-c", "set -m; sleep 30 & echo up; wait"]); c };
         #[cfg(windows)]
         let mut c = { let mut c = Command::new("cmd"); c.args(["/c", "powershell", "-NoProfile", "-Command", "'up';[Threading.Thread]::Sleep(30000)"]); c };
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
