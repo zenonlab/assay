@@ -134,7 +134,25 @@ pub(crate) fn selector_refusal(step: &str, r: &assay_os::Ran, limit_ms: u64) -> 
 /// the changed paths on its input and the base in `ASSAY_BASE`.
 pub(crate) fn select(b: &Bench, st: &StepSettings, base: Option<&str>) -> Result<Choice, String> {
     let Some(paths) = changed(b, base) else { return Ok(Choice::All) };
-    select_paths(b, st, paths_with_mutated(paths, b.mutation.as_deref()), base)
+    let choice = select_paths(b, st, paths_with_mutated(paths, b.mutation.as_deref()), base)?;
+    Ok(match choice {
+        Choice::These(names) if on_original(b) => Choice::These(names.into_iter().filter(|n| !b.sane.contains(&(st.name.clone(), n.clone()))).collect()),
+        other => other,
+    })
+}
+
+/// C14: the unmutated baseline is playing. Its code is the same for every file, so a test green there once in a run is
+/// not played again for the next file. Paid 2027-01-01: one project's baseline played the same suites file after file,
+/// 115 times the longest, 42 min before its first mutant. NEVER true for a mutant: its code is its own.
+pub(crate) fn on_original(b: &Bench) -> bool {
+    b.mutation.as_deref().is_some_and(|m| m.ends_with(BASELINE))
+}
+
+/// C14: what the baseline just saw green.
+pub(crate) fn keep_sane(b: &mut Bench, st: &StepSettings, names: &[String]) {
+    if on_original(b) {
+        b.sane.extend(names.iter().map(|n| (st.name.clone(), n.clone())));
+    }
 }
 
 /// C14: during a mutation, a mutant OR the unmutated baseline of its file, the mutated file is a changed path even

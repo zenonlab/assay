@@ -20,6 +20,7 @@
 mod agent;
 mod cause;
 mod init;
+mod joined;
 #[cfg(test)]
 mod old_bench;
 mod plan;
@@ -90,6 +91,8 @@ struct Bench {
     fate: Option<Fate>,
     /// C14: how the last step that gave NO verdict ended (cut at its limit, target unreachable), read by the baseline.
     unjudged: Option<String>,
+    /// C14: `(step, test)` already green on the original code in this run: the baseline of the next file leaves them out.
+    sane: std::collections::BTreeSet<(String, String)>,
     /// C14: the tests that played the mutant under play (`{tests}` of `blind-note`).
     mutant_tests: String,
     /// C11: the kernel lock held while `front` exists (released on exit or death): what the queue reads.
@@ -116,7 +119,7 @@ struct Bench {
 impl Bench {
     /// The ONE way to build a bench: every field starts empty, the run fills it (a literal per command drifted).
     fn new(root: PathBuf, state: State, s: Settings) -> Bench {
-        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, built_from: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, unjudged: None, mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default(), unshipped_read: Default::default() }
+        Bench { root, state, s, tree: String::new(), key: String::new(), slow: vec![], load: vec![], load_start: String::new(), remeasure: vec![], played: vec![], mutation: None, mutation_base: None, built_from: None, queue_step: None, queue_steps: vec![], unknown: vec![], steps: String::new(), findings: vec![], fate: None, unjudged: None, sane: Default::default(), mutant_tests: String::new(), front_lock: None, copy_env: vec![], in_copy: false, again: vec![], machine: None, coverage_said: Default::default(), tests_read: Default::default(), crates_read: Default::default(), unshipped_read: Default::default() }
     }
 }
 
@@ -436,7 +439,7 @@ mod tests {
         // The binary's whole code: main.rs before its tests, then EVERY module it declares (a module left out would
         // hide a `save(` outside the lock): the count of `mod` lines is checked, a new module must be read here.
         let src = include_str!("main.rs");
-        let modules = [include_str!("agent.rs"), include_str!("cause.rs"), include_str!("defects.rs"), include_str!("defects_queue.rs"), include_str!("init.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("on_request.rs"), include_str!("plan.rs"), include_str!("proven.rs"), include_str!("reads.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs"), include_str!("scratch.rs")];
+        let modules = [include_str!("agent.rs"), include_str!("cause.rs"), include_str!("defects.rs"), include_str!("defects_queue.rs"), include_str!("init.rs"), include_str!("joined.rs"), include_str!("mutation.rs"), include_str!("old_bench.rs"), include_str!("on_request.rs"), include_str!("plan.rs"), include_str!("proven.rs"), include_str!("reads.rs"), include_str!("remote.rs"), include_str!("settings.rs"), include_str!("selection.rs"), include_str!("steps.rs"), include_str!("passes.rs"), include_str!("detached.rs"), include_str!("commands.rs"), include_str!("scratch.rs")];
         let code = [&src[..src.find("mod tests {").unwrap()], &modules.concat()].concat();
         let code = code.as_str();
         let declared = src[..src.find("mod tests {").unwrap()].lines().filter(|l| l.starts_with("mod ")).count();
@@ -488,10 +491,13 @@ mod tests {
         // instant failed). DECLARED time: no event says « every forked neighbour has exec'd »; 2 s at most, never
         // a pass when the front stays held (the sabotage, reading `front` alone, never frees).
         let t = std::time::Instant::now();
-        while front_holder(&st) != Some(false) && t.elapsed() < std::time::Duration::from_secs(2) {
+        // 🛑 The answer that ended the wait is the one judged: read once more, a new fork answers « held » (2027-01-01).
+        let mut seen = front_holder(&st);
+        while seen != Some(false) && t.elapsed() < std::time::Duration::from_secs(2) {
             std::thread::yield_now();
+            seen = front_holder(&st);
         }
-        assert_eq!(front_holder(&st), Some(false), "a dead bench's front is free");
+        assert_eq!(seen, Some(false), "a dead bench's front is free");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -196,8 +196,7 @@ pub(crate) fn plan_on(b: &Bench, first: &[String], base: &str, only_first: bool)
 /// the change itself come back even when nothing can be broken.
 pub(crate) fn mutation_plan(b: &Bench) -> Result<(Option<String>, assay_mutate::Plan), String> {
     let first = first_ranked(b)?;
-    // C14: lines added since the last mutation SEEN RED (none yet: since the empty tree), never since the last green.
-    let base = plan::mutation_base(b.state.read(assay_mutate::PROOF).as_deref()).or_else(|| assay_git::empty_tree(&b.root));
+    let base = mutation::start_tree(b)?;
     let mut change = assay_mutate::Plan::default();
     if let Some(base) = base {
         if let Some(p) = plan_on(b, &first, &base, false) {
@@ -557,8 +556,17 @@ pub(crate) fn start(dir: &Path, args: &[String]) -> i32 {
             return REFUSED;
         }
     };
-    // C31: until its body holds the lock, this run is "asked": `assay wait` waits for it, never calls it dead.
-    let _ = b.state.write(assay_state::name::BODY_ASKED, "");
+    match joined::ask(&b, args) {
+        Ok(going) if !going => {}
+        Ok(_) => {
+            say("this very run is already going (same code, same arguments): joined, nothing started beside it. assay wait");
+            return GREEN;
+        }
+        Err(e) => {
+            say(&e);
+            return REFUSED;
+        }
+    }
     let r = if b.s.detach.first().map(String::as_str) == Some("native") {
         assay_os::detach(&me, &a, &b.root, &b.state.path(assay_state::name::BODY_LOG)).map(|_| ())
     } else {
@@ -570,7 +578,7 @@ pub(crate) fn start(dir: &Path, args: &[String]) -> i32 {
             GREEN
         }
         Err(e) => {
-            let _ = b.state.remove(assay_state::name::BODY_ASKED);
+            joined::forget(&b.state);
             say(&e);
             REFUSED
         }
@@ -582,6 +590,7 @@ pub(crate) fn start(dir: &Path, args: &[String]) -> i32 {
 /// the mark before the log (a waiter would read the previous verdict).
 pub(crate) fn begin(state: &assay_state::State, log: &Path) -> Result<(std::fs::File, assay_os::Lock), String> {
     let held = assay_os::lock(&state.path(assay_state::name::BODY_LOCK))?;
+    joined::keep_before(state, log);
     let out = std::fs::File::create(log).map_err(|e| format!("REFUSED: log {} ({e})", log.display()))?;
     let _ = state.remove(assay_state::name::BODY_ASKED);
     Ok((out, held))

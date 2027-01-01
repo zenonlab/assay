@@ -106,7 +106,7 @@ const RELEASE_LOOK: Duration = Duration::from_millis(50);
 
 /// C31: how long a body that was asked may take to hold its lock (declared: a process start on a loaded machine; past it
 /// with the lock free, the body died before it ran).
-const START_LIMIT: Duration = Duration::from_secs(20);
+pub(crate) const START_LIMIT: Duration = Duration::from_secs(20);
 
 /// Waits until the body that was asked holds its lock (its mark is gone). `None` = it does, or nothing was asked;
 /// else why it does not. The mark is read BEFORE the lock: a free lock alone says "ended" as well as "not begun".
@@ -130,9 +130,10 @@ fn not_begun(state: &assay_state::State, until: Instant, start_limit: Duration) 
 
 /// Before a stop: a run asked and not begun is waited for, `limit` at most ("nothing running" would be said of a run
 /// about to play). A body that holds its lock is there to be stopped: nothing is waited for.
-fn let_begin(state: &assay_state::State, limit: Duration) {
+pub(crate) fn let_begin(state: &assay_state::State, limit: Duration) {
     if assay_os::held(&state.path(assay_state::name::BODY_LOCK)) != Some(true) {
-        let _ = not_begun(state, Instant::now() + limit, limit);
+        // Twice: the lock must have been free for `limit` BEFORE the wait ends, or a dead body's mark stays (2027-01-01).
+        let _ = not_begun(state, Instant::now() + limit * 2, limit);
     }
 }
 
@@ -183,9 +184,10 @@ pub(crate) fn next(dir: &Path) -> i32 {
 const VERDICT_CHARS: usize = 1500;
 
 /// What `assay status` shows of an ended bench: its verdict lines, and every hunk a mutation could not prove (2026-12-23:
-/// « 3 of 12 hunks no test sees » named none, the proof file had to be opened).
+/// « 3 of 12 hunks no test sees » named none, the proof file had to be opened). A refusal is a verdict: 2027-01-01, a run
+/// refused after 33 min showed « END 2 » and not one word of why.
 pub(crate) fn verdict_lines(log: &str) -> impl Iterator<Item = String> + '_ {
-    let shown = ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION", "   BLIND ", "   UNBUILT ", "STOPPED"];
+    let shown = ["recall: RED", "SLOW", "LOAD", "BENCH ", "ORDER", "END ", "MUTATION", "   BLIND ", "   UNBUILT ", "STOPPED", "REFUSED", "UNKNOWN", "ALERT"];
     log.lines().filter(move |l| shown.iter().any(|p| l.starts_with(p))).map(|l| l.chars().take(VERDICT_CHARS).collect())
 }
 
@@ -208,6 +210,7 @@ pub(crate) fn status(dir: &Path) -> i32 {
         // the answer is the work to do meanwhile, never its progress.
         say(&format!("RUNNING: no verdict yet. Do NOT watch it (no polling, no sleep). Next task now: {}", next_free(&root, &s)));
         say("Read the verdict with `assay status` once that task is done.");
+        joined::before(&state).iter().for_each(|l| say(l));
         return UNKNOWN;
     }
     cause::noted(&state).iter().for_each(|l| say(l));
@@ -626,6 +629,14 @@ mod tests {
         assert_eq!(known(&p.0, &["absent.md".into()]), REFUSED);
         p.write("doc.md", "`ratio` `remote-start`");
         assert_eq!(known(&p.0, &["doc.md".into(), "doc.md".into()]), REFUSED, "one document at a time");
+    }
+
+    /// Sabotage: the refusal's own line left out, `END 2` alone.
+    #[test]
+    fn a_refused_run_says_why_in_its_status() {
+        for why in ["REFUSED: a mutation is already running", "UNKNOWN: q could not be prepared", "ALERT: mutation original missing"] {
+            assert_eq!(verdict_lines(&format!("== q\n{why}\nEND 2\n")).collect::<Vec<_>>(), [why, "END 2"]);
+        }
     }
 
     #[test]

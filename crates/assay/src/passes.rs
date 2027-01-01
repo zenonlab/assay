@@ -640,6 +640,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&b.root);
     }
 
+    /// C14 (2027-01-01): the original code is one code: its tests play once for all the files, a mutant's play each time.
+    /// Sabotages: a green not kept (batch, queue); a mutant's tests left out like the baseline's.
+    #[test]
+    fn a_test_green_on_the_original_code_plays_once_whatever_the_files() {
+        let mut b = bench_with_a_build("sane", "echo fine");
+        let steps = b.s.steps.clone();
+        let all: Vec<&StepSettings> = steps.iter().collect();
+        b.mutation_base = Some(b.tree.clone());
+        let before = Front::Auto(b.tree.clone());
+        let mut played = |mutation: String| {
+            b.mutation = Some(mutation);
+            (b.fate, b.unjudged) = (None, None);
+            b.played.clear();
+            let _ = std::fs::remove_file(b.root.join("built"));
+            play(&mut b, &all, &before).unwrap();
+            assert_eq!(b.fate, Some(Fate::Survived), "{:?}", b.mutation);
+            (b.root.join("built").exists(), b.played.len())
+        };
+        assert_eq!(played(format!("x{BASELINE}")), (true, 2), "the first file plays them");
+        assert_eq!(played(format!("x{BASELINE}")), (false, 0), "the next file finds them green");
+        assert_eq!(played("x:1 a => b".into()), (true, 2), "a mutant is its own code");
+        let _ = std::fs::remove_dir_all(&b.root);
+    }
+
     /// C14 (2026-12-23): a baseline cut at its limit, or whose machine is away, is UNKNOWN, never red nor unbuilt; one that
     /// ended by itself is judged. Sabotages: `timed_out` not read; the unknown code not read; the note of either step kind.
     #[test]

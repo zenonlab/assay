@@ -151,6 +151,7 @@ pub(crate) fn batch(b: &mut Bench, st: &StepSettings, base: Option<String>, judg
             b.fate = Some(Fate::Unbuilt);
             return Ok(Some(RED));
         }
+        keep_sane(b, st, names.as_deref().unwrap_or_default());
         say(&format!("step {} green despite the mutation: the next step judges", st.name));
         return Ok(None);
     }
@@ -270,8 +271,12 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
             Choice::These(n) if !n.is_empty() => n,
             // No test can even reach the mutated file: the hunk is blind, said by `mutate_all`.
             Choice::These(_) => {
-                say(&format!("MUTATION BLIND ({}): no test of step {} reaches this file", b.mutation.clone().unwrap_or_default(), st.name));
                 b.fate = Some(Fate::Survived);
+                if on_original(b) {
+                    say(&format!("step {}: no test left to play on the original code", st.name));
+                    return Ok(Some(RED));
+                }
+                say(&format!("MUTATION BLIND ({}): no test of step {} reaches this file", b.mutation.clone().unwrap_or_default(), st.name));
                 return Ok(Some(RED));
             }
             // ⚠️ The refusal NAMES the mutant, like the blind case above: an unnamed one left the hunk unknown (13/12/2026).
@@ -426,6 +431,9 @@ pub(crate) fn queue(b: &mut Bench, st: &StepSettings, front_kind: &Front) -> Res
                 Fate::Survived => {
                     b.fate = Some(Fate::Survived);
                     b.mutant_tests = front.join(" ");
+                    if code == GREEN {
+                        keep_sane(b, st, &front);
+                    }
                     say(&format!("{} ({m}, code {code}, played by {})", fate_label(&m, &Fate::Survived), b.mutant_tests));
                     return Ok(Some(RED));
                 }

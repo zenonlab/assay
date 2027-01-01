@@ -20,6 +20,20 @@ pub(crate) fn mutate_all(b: &mut Bench, chosen: &[&StepSettings]) -> Result<i32,
     in_mutants_copy(b, |b| mutate_in_copy(b, chosen, base, p, &before, &live))?
 }
 
+/// C14: the tree mutations start from: the last mutation SEEN RED, never the last green; while there is none, the commit
+/// the project declares (`mutate-from`), else the empty tree, every line then counts as added. Paid 2027-01-01: a
+/// project of 91,000 lines whose state was new to the machine mutated all of them for a change of 1,750, hours ahead.
+/// What is older than a declared start was never proven, and every run says so. An unknown commit is refused by name.
+pub(crate) fn start_tree(b: &Bench) -> Result<Option<String>, String> {
+    if let Some(proven) = plan::mutation_base(b.state.read(assay_mutate::PROOF).as_deref()) {
+        return Ok(Some(proven));
+    }
+    let Some(from) = &b.s.mutate_from else { return Ok(assay_git::empty_tree(&b.root)) };
+    let tree = assay_git::tree_of(&b.root, from).ok_or_else(|| format!("REFUSED: mutate-from {from}: no such commit in this repository"))?;
+    say(&format!("MUTATION: no proof yet, it starts from {from} (mutate-from): the code older than it was NEVER mutated"));
+    Ok(Some(tree))
+}
+
 /// C14, C41: `work` done in the bench's copy, brought to exactly its tree first; then the bench is the folder's again.
 pub(crate) fn in_mutants_copy<T>(b: &mut Bench, work: impl FnOnce(&mut Bench) -> T) -> Result<T, String> {
     let (live, tree) = (b.root.clone(), b.tree.clone());
@@ -83,6 +97,7 @@ pub(crate) fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Opti
     // judging tests play once on the original first (same selection as its mutants: `b.mutation` names the file, the
     // code is NOT swapped). ⚠️ NEVER remove it: a test red on the original « saw » every mutant (2026-12-21).
     let hunk_files: Vec<(String, bool)> = p.hunks.iter().filter_map(|h| Some((h.first()?.file.clone(), h.iter().any(|m| killed.contains(&assay_mutate::identity(m)))))).collect();
+    b.sane.clear();
     for file in plan::baseline_files(&hunk_files) {
         say(&format!("\n=== unmutated baseline of {file} (its mutants' tests, on the original code)"));
         b.mutation = Some(format!("{file}{BASELINE}"));
@@ -172,6 +187,25 @@ pub(crate) fn mutate_in_copy(b: &mut Bench, chosen: &[&StepSettings], base: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotages: the declared start not read (the whole code mutated), kept once a proof exists, an unknown one passed.
+    #[test]
+    fn a_first_mutation_starts_from_the_declared_commit_until_a_proof_exists() {
+        let p = crate::scratch::Scratch::new("mutate-from");
+        p.write("a.rs", "x");
+        for args in [&["add", "-A"][..], &["commit", "-q", "-m", "base"]] {
+            crate::scratch::git(&p.0, args);
+        }
+        let s = settings::read(&assay_config::parse(include_str!("../../../assay.conf")).unwrap()).unwrap();
+        let mut b = Bench::new(p.0.clone(), assay_state::State::new(&p.0.join(".git/assay")).unwrap(), s);
+        assert_eq!(start_tree(&b).unwrap(), assay_git::empty_tree(&p.0), "nothing declared: the whole code");
+        b.s.mutate_from = Some("HEAD".into());
+        assert_eq!(start_tree(&b).unwrap(), assay_git::tree_of(&p.0, "HEAD"));
+        b.s.mutate_from = Some("absent".into());
+        assert!(start_tree(&b).unwrap_err().starts_with("REFUSED: mutate-from absent"));
+        b.state.write(assay_mutate::PROOF, "abc\nred a.rs:3 == => !=\n").unwrap();
+        assert_eq!(start_tree(&b).unwrap().as_deref(), Some("abc"), "a proof moves it");
+    }
 
     /// C14: a command of the copy sees `mutate-env` and no caller's git repository; before and after, the bench is the
     /// working folder's. Sabotages: `in_copy` true in a new bench, never set for the work, or left set after it.

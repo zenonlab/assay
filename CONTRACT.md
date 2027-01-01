@@ -38,7 +38,9 @@ C1  "Last green" mark PER STEP = git tree of the folder's state, uncommitted wor
 C2  Code key = the tree WITHOUT the paths declared neutral (bench lists, docs): editing a list or a doc is
     never a "fix" (neither for flaky detection nor for repair).
 C3  PURE selection per step from the changed paths: by covered paths in test headers (path, directory,
-    pattern `*.css`, the project's "all" word); by the Cargo crate graph (touched crate + its dependents);
+    pattern `*.css`, the project's "all" word); by the Cargo crate graph (touched crate + its dependents; a
+    package at the repository's root holds its `src`, `tests`, `examples`, `benches` and `build.rs`, test
+    `the_package_at_the_root_holds_its_sources_and_nothing_else_of_the_root`);
     when in doubt, EVERYTHING; paths without effect (`*.md`) run nothing. A changed test file selects
     itself and the tests whose header names it by path (those that judge the other tests), never every test, even
     inside a path that selects everything (test `a_changed_test_also_plays_the_tests_that_judge_the_tests`). `assay select <step> [--tree <tree>] [--mutated <file>] [--each]` gives
@@ -166,7 +168,8 @@ C14 `--mutate <test>`: the test plays in the queue step that OWNS it, the other 
     `a_mutation_reaches_the_step_that_owns_or_sees_the_test`).
     Automatic mutation: (selector told `ASSAY_MUTATED_FILE`, the broken file, so it selects who can SEE that line,
     test `a_selector_is_told_the_mutated_file_only_during_a_mutation`; before any mutant, the UNMUTATED BASELINE:
-    each file's judging tests play once on the original code, red or unbuilt there = the run is refused, its
+    each file's judging tests play once on the original code (one green there is not played again for the next file,
+    the code being the same: test `a_test_green_on_the_original_code_plays_once_whatever_the_files`), red or unbuilt there = the run is refused, its
     red tests named with their cause (test `a_red_baseline_names_its_tests_and_their_cause`), and
     no proof is written, test `a_mutant_is_judged_only_by_tests_green_without_it`; cut at its limit or its target
     unreachable there = UNKNOWN (code 3), never red, test `a_baseline_that_gave_no_verdict_is_unknown_never_red`; code
@@ -178,7 +181,8 @@ C14 `--mutate <test>`: the test plays in the queue step that OWNS it, the other 
     test `a_negation_against_its_operand_is_dropped_and_nothing_else_is`) ONE mutant per HUNK (a run of consecutive lines of one file, cut every
     `LINES_PER_MUTANT` = 40 lines of code: a new file of 500 lines is broken in every part, not once, test
     `a_long_hunk_is_broken_once_per_slice_and_every_blind_place_shows_in_one_run`) ADDED since the last mutation
-    SEEN RED (the tree of a `red` proof; no such proof yet: since the empty tree; never since the last green, never a
+    SEEN RED (the tree of a `red` proof; no such proof yet: since the commit `mutate-from` declares, what is older being said
+    never mutated, else since the empty tree, test `a_first_mutation_starts_from_the_declared_commit_until_a_proof_exists`; never since the last green, never a
     `none` proof), outside comments and tests: the hunk's first line carrying a swappable operator from the project's
     list (chain swaps refused on binding lines; a symbol only where an operand ends before it, so `move || x` or
     `f(|| x)` opens a closure and is never swapped); a mutant that does not build (the step's build fails, or every red
@@ -314,7 +318,8 @@ C21 `assay gates`: the SHARED gates, one verdict for every project, on every fil
     `a_big_code_file_is_red_unless_its_ceiling_holds_it_and_the_ceiling_only_goes_down`,
     `a_code_file_over_the_limit_is_red_and_a_ceiling_only_goes_down`).
 C22 A running bench is never watched: `status` before its END answers UNKNOWN (3) with the next task without a
-    bench (as C8), never its progress; `assay next` prints that task alone, for any tool that must name it.
+    bench (as C8), never its progress; after it, the verdict lines, a refusal's own words included (test
+    `a_refused_run_says_why_in_its_status`); `assay next` prints that task alone, for any tool that must name it.
 C23 `assay copies [--min-lines N] [--min-tokens N] [--ignore a,b*] [--list] [--jscpd-limits] <path>...`: copied blocks between
     files (Rust, shell, PowerShell), jscpd 4.3.0's verdict exactly: its own grammars and Prism engine, its
     Rabin-Karp detector, its finder order (named files first, folders breadth-first). First line = number of
@@ -436,6 +441,12 @@ C31 STOP: `assay stop` ends the detached bench (`assay start`) with every progra
     the body takes its lock, empties the log, then removes that mark. `assay wait`, `status` and `stop` read the mark
     first: a free lock beside it means "not begun", the log's END is the previous run's. A body that never takes its
     lock (20 s, declared) is said "never began". Test `a_run_asked_and_not_begun_is_waited_for_never_called_dead`.
+    Two starts of the same run (same tree, same arguments) are ONE run: while it goes or waits for its turn, the second
+    `assay start` joins it, starts nothing, and exits 0. Other code, other arguments, an ended or a dead run: a new run.
+    A new run keeps the log of the one before (`bench-before.log`, one run), and `assay status` says its verdict until
+    the new one has its own. Model `spec/Start.tla` (every order of two starts and their bodies; four counter-examples
+    MUST fail). Tests `two_starts_of_the_same_run_are_one_run`,
+    `a_start_beside_the_same_run_starts_nothing`, `a_new_run_keeps_the_verdict_of_the_one_before`.
     Tests: `stop_ends_only_a_run_written_under_a_held_lock`, `ending_a_tree_ends_the_programs_its_root_started`,
     `a_stop_is_proven_by_the_bodys_end_never_by_the_kills_code`.
 C32 LOCK DISCIPLINE: `assay locks [<script>...]` judges the shell scripts of a project (default: every `*.sh` of the

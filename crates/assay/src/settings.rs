@@ -144,6 +144,8 @@ pub struct Settings {
     pub mutate_paths: Vec<String>,
     pub mutate_first: Option<String>,
     pub mutate_history: u64,
+    /// The commit mutations start from while no proof exists (`mutate-from`); none = the whole code (C14).
+    pub mutate_from: Option<String>,
     /// Paths whose commits make the history window (`mutate-history-paths`, default `mutate-paths`).
     pub mutate_history_paths: Vec<String>,
     /// C14: the folder of the bench's own copy where mutants play (`mutate-copy`; default: `mutants` beside the
@@ -409,6 +411,7 @@ pub fn read(c: &Config) -> Result<Settings, String> {
         mutate_history_paths: match c.words("mutate-history-paths") { w if w.is_empty() => c.words("mutate-paths"), w => w },
         mutate_first: c.text("mutate-first").ok().map(str::to_string),
         mutate_copy: c.text("mutate-copy").ok().map(str::to_string),
+        mutate_from: c.text("mutate-from").ok().map(str::to_string),
         mutate_env: assignments(&c.words("mutate-env"), "mutate-env")?,
         mutate_history: if c.words("mutate-swaps").is_empty() { 0 } else { c.number("mutate-history")? },
         blind_note: c.text("blind-note").map(str::to_string).unwrap_or_default(),

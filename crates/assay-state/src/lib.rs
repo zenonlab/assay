@@ -79,12 +79,16 @@ pub mod name {
     pub const QUEUED_FOR: Name = Name(Cow::Borrowed("queued-for"));
     pub const BENCH_LOCK: Name = Name(Cow::Borrowed("bench.lock"));
     pub const BENCH_LOG: Name = Name(Cow::Borrowed("bench.log"));
+    /// C31: the log of the run before this one, kept when a new run empties `BENCH_LOG` (one run kept, never more).
+    pub const BENCH_BEFORE: Name = Name(Cow::Borrowed("bench-before.log"));
     pub const BODY_LOG: Name = Name(Cow::Borrowed("body.log"));
     /// Held by a detached bench body for its whole life (C31): its holder is the bench `assay stop` ends.
     pub const BODY_LOCK: Name = Name(Cow::Borrowed("body.lock"));
     /// A detached bench was asked and its body does not hold `BODY_LOCK` yet: written by `assay start` before it starts
     /// the body, removed by the body once it holds that lock and emptied the log (C31).
     pub const BODY_ASKED: Name = Name(Cow::Borrowed("body.asked"));
+    /// C31: what the last run asked plays (its tree, then its arguments), written with `BODY_ASKED` under `STATE_LOCK`.
+    pub const BODY_KEY: Name = Name(Cow::Borrowed("body.key"));
     /// The run a detached body started, written under `BODY_LOCK` (C31).
     pub const BODY_PID: Name = Name(Cow::Borrowed("body.pid"));
     /// Held by `assay stop` while it reads and ends the run, and by the body while it removes `BODY_PID` BEFORE it
@@ -136,7 +140,7 @@ pub mod name {
     /// C30: the result store, one line per test keyed by the tree it judged (`assay_select::results_after`).
     pub const RESULTS: Name = Name(Cow::Borrowed("results"));
     pub const TEST_MARKS: Name = Name(Cow::Borrowed("test-marks"));
-    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BACKGROUND_NEXT, BACKGROUND_AWAY, BACKGROUND_SAID, BACKGROUND_DEFECTS, BACKGROUND_DEFECTS_LOG, BENCH_WAITS, QUEUED_FOR, BENCH_LOCK, BENCH_LOG, BODY_ASKED, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, STATE_LOCK, BUDGETS, CHANGED_TMP, DEFECTS_SEEN, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
+    pub const ALL: &[Name] = &[TEST_MARKS, RESULTS, BACKGROUND_PLAYED_TMP, BACKGROUND_JOURNAL, BACKGROUND_LOCK, BACKGROUND_LOG, BACKGROUND_NEXT, BACKGROUND_AWAY, BACKGROUND_SAID, BACKGROUND_DEFECTS, BACKGROUND_DEFECTS_LOG, BENCH_WAITS, QUEUED_FOR, BENCH_LOCK, BENCH_LOG, BENCH_BEFORE, BODY_ASKED, BODY_KEY, BODY_LOCK, BODY_LOG, BODY_PID, STOP_LOCK, STATE_LOCK, BUDGETS, CHANGED_TMP, DEFECTS_SEEN, DURATIONS, FLAKY, FLAKY_JOURNAL, FRONT, FRONT_LOCK, FULL, FULL_GREEN, FULL_MIXED, FULL_RUNNING, IDLE, IDLE_LOCK, LAST_RUN, MUTATION_KILLED, MUTATION_ORIGINAL, MUTATION_PROOF, MUTATION_RUNNING, MUTATION_WHERE, MUTANTS, PROBE, PLAYED_TMP, QUEUED, QUEUED_RED, QUOTA, RED_COMMIT, RED_KEY, RED_KEYS, REPAIRED];
 }
 
 /// A project's bench state directory. One file = one list of lines.

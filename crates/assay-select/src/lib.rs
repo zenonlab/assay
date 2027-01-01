@@ -217,12 +217,22 @@ pub fn by_command(output: &str, all_word: &str) -> Choice {
     if names.iter().any(|n| n == all_word) { Choice::All } else { Choice::These(names) }
 }
 
+/// Is `file` the package's, `dir` its folder? The package at the root of the repository (`dir` empty) holds its Cargo
+/// target folders and its build script, never the rest of the root: a tool or the workspace's manifest reruns
+/// everything. Paid 2027-01-01: one changed line of a root `src/main.rs` selected all, the whole mutation was refused.
+fn holds(dir: &str, file: &str) -> bool {
+    if dir.is_empty() {
+        return file == "build.rs" || ["src/", "tests/", "examples/", "benches/"].iter().any(|d| file.starts_with(d));
+    }
+    file.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Selection by the Cargo graph: the crate of each changed path PLUS every crate depending on it, even
 /// remotely. A path outside every crate (root manifest, Cargo.lock, a tool) reruns everything.
 pub fn by_crates(changed: &[String], crates: &[Crate], no_effect: &[String]) -> Choice {
     let mut touched = BTreeSet::new();
     for f in changed.iter().filter(|f| !any_of(no_effect, f)) {
-        match crates.iter().filter(|c| f.starts_with(&format!("{}/", c.dir))).max_by_key(|c| c.dir.len()) {
+        match crates.iter().filter(|c| holds(&c.dir, f)).max_by_key(|c| c.dir.len()) {
             Some(c) => {
                 touched.insert(c.dir.clone());
             }
@@ -405,6 +415,23 @@ pub fn result_of(text: &str, step: &str, test: &str, tree: &str) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sabotages: the root package never matched (all, as before), or matched for every file of the repository.
+    #[test]
+    fn the_package_at_the_root_holds_its_sources_and_nothing_else_of_the_root() {
+        let c = |name: &str, dir: &str, on: &[&str]| Crate { name: name.into(), dir: dir.into(), depends_on: on.iter().map(|d| d.to_string()).collect() };
+        let all = [c("app", "", &["crates/a"]), c("a", "crates/a", &[]), c("ab", "crates/ab", &[])];
+        let of = |f: &str| by_crates(&[f.to_string()], &all, &[]);
+        let these = |n: &[&str]| Choice::These(n.iter().map(|x| x.to_string()).collect());
+        for f in ["src/main.rs", "tests/end.rs", "examples/e.rs", "benches/b.rs", "build.rs"] {
+            assert_eq!(of(f), these(&["app"]), "{f}");
+        }
+        assert_eq!(of("crates/a/src/lib.rs"), these(&["app", "a"]));
+        assert_eq!(of("crates/ab/src/lib.rs"), these(&["ab"]), "a name that only begins like another");
+        for f in ["Cargo.toml", "Cargo.lock", "tools/build.rs", "srcs/x.rs"] {
+            assert_eq!(of(f), Choice::All, "{f}");
+        }
+    }
 
     /// Deterministic generator (xorshift64*): the same seed replays the same cases, zero dependency.
     struct Gen(u64);
