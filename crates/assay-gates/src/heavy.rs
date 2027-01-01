@@ -332,16 +332,29 @@ pub fn findings(path: &str, text: &str) -> Vec<usize> {
     }
 }
 
-/// Script files a typed command runs (`sh x.sh`, `powershell -File x.ps1`, `& .\x.ps1`, `./x.sh`): every
-/// word with a judged script extension, quotes and a trailing `;` removed. The caller reads them (one level).
+/// Script files a typed command runs outside every door (`sh x.sh`, `powershell -File x.ps1`, `& .\x.ps1`,
+/// `./x.sh`): every word with a judged script extension, quotes and a trailing `;` removed. The caller reads them
+/// (one level). A script started THROUGH a door in its own simple command is counted whole by that door, so it is
+/// not named (2027-01-01: `admit run ... -- bash build.sh`, the very form the refusal asks for, was refused).
+/// WARNING: a door covers its own simple command only, never the one after `;` `|` `&` `(` or a new line.
 pub fn scripts_named(command: &str) -> Vec<String> {
     const SCRIPTS: [&str; 6] = ["sh", "bash", "ps1", "psm1", "bat", "cmd"];
-    command
-        .split_whitespace()
-        .map(|w| w.trim_matches(|c| c == '"' || c == '\'' || c == ';' || c == ')' || c == '('))
-        .filter(|w| w.rsplit_once('.').is_some_and(|(s, e)| !s.is_empty() && SCRIPTS.contains(&e.to_ascii_lowercase().as_str())))
-        .map(str::to_string)
-        .collect()
+    let doors = parse(LIST).map(|(_, d)| d).unwrap_or_default();
+    let joined = command.replace("\\\n", " ").replace("`\n", " ");
+    let mut named = Vec::new();
+    for simple in joined.split(['\n', ';', '|', '&', '(', '`']) {
+        let mut before = String::new();
+        for word in simple.split_whitespace() {
+            let w = word.trim_matches(|c| c == '"' || c == '\'' || c == ')');
+            let script = w.rsplit_once('.').is_some_and(|(s, e)| !s.is_empty() && SCRIPTS.contains(&e.to_ascii_lowercase().as_str()));
+            if script && !holds_door(&before, &doors) {
+                named.push(w.to_string());
+            }
+            before.push_str(word);
+            before.push(' ');
+        }
+    }
+    named
 }
 
 /// The refusal of a command an agent is about to run (CONTRACT C24): a heavy program launched outside a
@@ -396,6 +409,19 @@ mod tests {
         // A PowerShell string holding a launch (a test fixture) is text; the token's own quote still launches.
         assert!(bad("t.ps1", "'Write-Output x; & powershell -File $d\\installer-linux.ps1' | Out-File j.ps1").is_empty());
         assert_eq!(bad("t.ps1", "& \"$Bin\\llama-server.exe\" -m x"), vec![1]);
+    }
+
+    #[test]
+    fn a_script_started_through_a_door_is_counted_by_that_door() {
+        // Started through a door: that door counts the whole script. It covers its own simple command, and only what
+        // comes after it.
+        assert!(scripts_named("cd x && admit run --name b --max 6400 -- bash tools/build.sh all > b.log 2>&1").is_empty());
+        assert!(scripts_named("admit run --name b \\\n  -- bash build.sh").is_empty());
+        assert!(scripts_named("admit run --name b `\n  -- powershell -File build.ps1").is_empty());
+        for after in ["; bash y.sh", " && bash y.sh", " | bash y.sh", "\nbash y.sh", " $(bash y.sh)", " `bash y.sh`"] {
+            assert_eq!(scripts_named(&format!("admit run --name b -- true{after}")), vec!["y.sh"], "{after}");
+        }
+        assert_eq!(scripts_named("bash y.sh admit run"), vec!["y.sh"]);
     }
 
     #[test]

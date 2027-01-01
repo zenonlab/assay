@@ -334,6 +334,8 @@ C24 `assay agent <pre|post|post-failure|stop|start> [--harness claude|codex|gemi
     read (`assay_json::parse`, test `a_leading_byte_order_mark_is_skipped`); one that cannot be read is said on
     stderr, never a silent allow. `pre` FIRST refuses any command that
     starts a heavy program outside a memory door, in the command itself or in a script it names (read one level,
+    unless the same simple command starts that script through a door, which then counts it whole
+    (`a_script_started_through_a_door_is_counted_by_that_door`);
     `heavy::command_refusal`, the SAME list and matcher as the `heavy-door` gate; test
     `a_typed_command_or_a_script_it_runs_is_refused_outside_the_door`). `pre` REFUSES a command that renders
     a verdict (`verdicts.txt`, data) when the same signature already went green on the exact state of the folders
