@@ -129,8 +129,13 @@ fn a_run_no_longer_wanted_is_asked_to_end_and_says_so() {
     #[cfg(unix)]
     {
         // The shell that carries the line ends at once; the program it started gives its own back a little later.
-        let line = format!("sh -c 'trap \"{}; echo given back; exit\" TERM; {}'; true", rest(1), rest(20));
-        let polite = run_while(&|| false, &[], &sh(), &line, &d, &[], limit).unwrap();
+        // It says itself that it listens, and only then is it asked to end (2027-01-01, a slow Mac: asked after one second,
+        // before its `trap` was read, it died without a word).
+        let listens = d.join(format!("assay-listens-{}", std::process::id()));
+        let _ = std::fs::remove_file(&listens);
+        let line = format!("sh -c 'trap \"{}; echo given back; exit\" TERM; : > \"{}\"; {}'; true", rest(1), listens.display(), rest(20));
+        let polite = run_while(&|| !listens.exists(), &[], &sh(), &line, &d, &[], limit).unwrap();
+        let _ = std::fs::remove_file(&listens);
         assert!(polite.called_off && polite.output.contains("given back"), "{polite:?}");
         assert!(polite.millis < 10_000, "waited past the end of the whole group: {} ms", polite.millis);
         // Asked at 1 s, its own end takes 1 s more: back at once = the shell's end taken for everyone's.
